@@ -19,6 +19,7 @@ export interface ResolvedAuth {
   budgetUsd: number;
   budgetPeriod: string;
   oidc?: ResolvedAuthOidc;
+  oidcPolicy?: string;
 }
 
 interface ApiKeyRow {

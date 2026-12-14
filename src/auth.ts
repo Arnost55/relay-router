@@ -77,6 +77,7 @@ async function authenticateOidc(token: string): Promise<ResolvedAuth | null> {
         email: verified.email || undefined,
         groups: verified.groups,
       },
+      oidcPolicy: access.policy ?? undefined,
     };
   } catch {
     return null;

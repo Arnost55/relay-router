@@ -293,13 +293,17 @@ export interface LogInput {
   costUsd?: number;
   cached?: boolean;
   requestId?: string | null;
+  principalSub?: string | null;
+  principalEmail?: string | null;
+  principalGroups?: string | null;
+  policyName?: string | null;
 }
 
 export function insertLog(input: LogInput): number {
   const result = db.run(
     `INSERT INTO logs
-       (ts, method, path, model, upstream_model, provider, status, ok, latency_ms, stream, input_tokens, output_tokens, error, attempt, key_id, key_name, error_body, cost_usd, cached, request_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (ts, method, path, model, upstream_model, provider, status, ok, latency_ms, stream, input_tokens, output_tokens, error, attempt, key_id, key_name, error_body, cost_usd, cached, request_id, principal_sub, principal_email, principal_groups, policy_name)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       new Date().toISOString(),
       input.method,
@@ -321,6 +325,10 @@ export function insertLog(input: LogInput): number {
       input.costUsd ?? 0,
       input.cached ? 1 : 0,
       input.requestId ?? null,
+      input.principalSub ?? null,
+      input.principalEmail ?? null,
+      input.principalGroups ?? null,
+      input.policyName ?? null,
     ],
   );
   invalidateAggregates();
@@ -372,7 +380,7 @@ export function pruneLogs(): number {
 
 /** List views omit the (potentially large) error_body; fetch it via getLog(id). */
 const LOG_LIST_COLUMNS =
-  "id, ts, method, path, model, upstream_model, provider, status, ok, latency_ms, stream, input_tokens, output_tokens, error, attempt, key_id, key_name, cost_usd, cached, request_id";
+  "id, ts, method, path, model, upstream_model, provider, status, ok, latency_ms, stream, input_tokens, output_tokens, error, attempt, key_id, key_name, cost_usd, cached, request_id, principal_sub, principal_email, principal_groups, policy_name";
 
 export interface LogQuery {
   limit?: number;

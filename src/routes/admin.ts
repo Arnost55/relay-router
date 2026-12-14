@@ -697,6 +697,8 @@ admin.get("/logs/export.csv", (c) => {
     "output_tokens",
     "attempt",
     "key_name",
+    "principal_email",
+    "policy_name",
     "error",
     "error_body",
   ];

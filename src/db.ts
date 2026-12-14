@@ -66,7 +66,11 @@ db.exec(`
     error_body     TEXT,
     cost_usd       REAL NOT NULL DEFAULT 0,
     cached         INTEGER NOT NULL DEFAULT 0,
-    request_id     TEXT
+    request_id     TEXT,
+    principal_sub    TEXT,
+    principal_email  TEXT,
+    principal_groups TEXT,
+    policy_name      TEXT
   );
 
   CREATE TABLE IF NOT EXISTS provider_keys (
@@ -111,6 +115,10 @@ ensureColumn("logs", "error_body", "error_body TEXT");
 ensureColumn("logs", "cost_usd", "cost_usd REAL NOT NULL DEFAULT 0");
 ensureColumn("logs", "cached", "cached INTEGER NOT NULL DEFAULT 0");
 ensureColumn("logs", "request_id", "request_id TEXT");
+ensureColumn("logs", "principal_sub", "principal_sub TEXT");
+ensureColumn("logs", "principal_email", "principal_email TEXT");
+ensureColumn("logs", "principal_groups", "principal_groups TEXT");
+ensureColumn("logs", "policy_name", "policy_name TEXT");
 ensureColumn(
   "providers",
   "priority",

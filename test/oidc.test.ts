@@ -162,6 +162,18 @@ beforeAll(async () => {
           ],
         });
       }
+      if (url.pathname === "/v1/messages") {
+        return Response.json({
+          id: "msg_oidc",
+          type: "message",
+          role: "assistant",
+          model: "claude-sonnet-mock",
+          content: [{ type: "text", text: "ok" }],
+          stop_reason: "end_turn",
+          stop_sequence: null,
+          usage: { input_tokens: 2, output_tokens: 1 },
+        });
+      }
       return new Response("not found", { status: 404 });
     },
   });
@@ -345,6 +357,43 @@ describe("OIDC authentication", () => {
     await expect(verifyOidcToken(token, { nonce: "wrong" })).rejects.toThrow(
       "nonce",
     );
+  });
+
+  test("allowed OIDC requests succeed and logs carry principal + policy attribution", async () => {
+    await configureOidc([
+      { name: "eng", groups: ["eng"], allowed_models: ["claude-*"] },
+    ]);
+    const token = await mint({
+      groups: ["eng"],
+      sub: "attr-user",
+      email: "attr@acme.test",
+    });
+    const response = await app.request("/v1/messages", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-mock",
+        max_tokens: 16,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(response.status).toBe(200);
+
+    const logs = (await (
+      await app.request("/admin/logs?limit=20&model=claude-sonnet-mock", {
+        headers: master,
+      })
+    ).json()) as any;
+    const row = logs.logs.find((log: any) => log.key_id === "oidc:attr-user");
+    expect(row).toBeDefined();
+    expect(row.key_name).toBe("attr@acme.test");
+    expect(row.principal_sub).toBe("attr-user");
+    expect(row.principal_email).toBe("attr@acme.test");
+    expect(JSON.parse(row.principal_groups)).toEqual(["eng"]);
+    expect(row.policy_name).toBe("eng");
   });
 
   test("deny_models globs override allowed_models", async () => {

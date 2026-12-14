@@ -284,6 +284,24 @@ async function throwUpstreamError(
   throw new UpstreamError(message, res.status, retryable, rawBody, contentType);
 }
 
+function authAttribution(clientKey?: ResolvedAuth | null) {
+  const oidc = clientKey?.oidc;
+  if (!oidc) {
+    return {
+      principalSub: null,
+      principalEmail: null,
+      principalGroups: null,
+      policyName: null,
+    };
+  }
+  return {
+    principalSub: oidc.sub,
+    principalEmail: oidc.email ?? null,
+    principalGroups: JSON.stringify(oidc.groups),
+    policyName: clientKey?.oidcPolicy ?? null,
+  };
+}
+
 function toAttempt(model: CatalogModel): Attempt | null {
   const provider = getProvider(model.providerId);
   if (!provider) return null;
@@ -618,6 +636,7 @@ function logEntry(
       costUsd,
       cached,
       requestId: meta.requestId ?? null,
+      ...authAttribution(meta.clientKey),
     });
     recordRequest({
       model: typeof body.model === "string" ? body.model : "",
@@ -812,6 +831,7 @@ async function dispatchMessages(
           costUsd: 0,
           cached: true,
           requestId: meta.requestId ?? null,
+          ...authAttribution(meta.clientKey),
         });
         recordRequest({
           model: body.model,

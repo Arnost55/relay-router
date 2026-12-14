@@ -78,7 +78,7 @@ Claude filters to IDs containing `claude`/`anthropic` and reads:
 - Empty allow-list denies (for SSO-derived principals); explicit deny globs win over allow.
 - Record `principal_sub`, `email`, `groups` hash, `policy_id`, `key_id` in logs/audit.
 
-**Implemented:** ordered first-match policies with `groups` (including `*`), `email_domains`, `allowed_models` globs, `deny_models` globs (override allows), `budget_usd`/`budget_period`, and `admin`; no match denies all; `/v1/models` filters by the policy allow/deny lists, `/v1/messages` returns `403 permission_error` for denied models, and fallback-chain attempts respect deny globs. Remaining follow-up: persisting `policy_id`/group hash into log rows.
+**Implemented:** ordered first-match policies with `groups` (including `*`), `email_domains`, `allowed_models` globs, `deny_models` globs (override allows), `budget_usd`/`budget_period`, and `admin`; no match denies all; `/v1/models` filters by the policy allow/deny lists, `/v1/messages` returns `403 permission_error` for denied models, and fallback-chain attempts respect deny globs. Request log rows now persist `principal_sub`, `principal_email`, `principal_groups`, and `policy_name` for OIDC principals.
 
 ### E6 — Per-user keys and attribution from SSO
 **Status:** Partial (core paths done) · **Complexity:** medium
@@ -155,7 +155,7 @@ Reality check: **the Gateway panel does not define tools/MCP**. The gateway only
 | --- | --- | --- | --- |
 | O1 | Group → model enforcement | Done | Server-side in `/v1/models` and `/v1/messages` (see E5). |
 | O2 | Per-user spend / budgets | Done | Key budgets + OIDC policy `budget_usd`/`budget_period`; over-budget returns `402 billing_error`. |
-| O3 | Audit / telemetry | Partial | Request logs attribute `oidc:<sub>` / email + `/metrics`; auth audit table (`audit_events`, `/admin/audit`, Settings → Auth audit); OTLP export and explicit principal columns remain. |
+| O3 | Audit / telemetry | Partial | Request logs persist `key_id=oidc:<sub>`, `key_name`, `principal_sub`, `principal_email`, `principal_groups`, `policy_name`; `/metrics`; audit table (`audit_events`, `/admin/audit`, Settings → Auth audit). OTLP export remains. |
 | O4 | OIDC login audit | Done | `audit_events` records OIDC sign-in success/denied/failure, admin login/logout, device authorize/approve/deny, token issuance/refresh, and revocation with principal, email, groups, policy, detail, and IP. |
 | O5 | Session revocation | Done | Rotating `ROUTER_MASTER_KEY` rotates dashboard sessions; `POST /admin/oauth/revoke-all` revokes every device-flow key and refresh token. |
 

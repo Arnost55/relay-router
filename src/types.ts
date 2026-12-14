@@ -72,4 +72,8 @@ export interface RequestLog {
   cost_usd: number;
   cached: number;
   request_id: string | null;
+  principal_sub?: string | null;
+  principal_email?: string | null;
+  principal_groups?: string | null;
+  policy_name?: string | null;
 }
