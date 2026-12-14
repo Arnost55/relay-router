@@ -12,10 +12,19 @@ import {
 } from "../device-flow";
 import { getOidcConfig } from "../oidc";
 import { publicOrigin } from "../oidc-login";
+import { insertAudit } from "../store";
 
 type Dict = Record<string, unknown>;
 
 export const oauth = new Hono();
+
+function clientIp(c: any): string {
+  return (
+    c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
+    c.req.header("x-real-ip") ||
+    "unknown"
+  );
+}
 
 async function readParams(c: any): Promise<Record<string, string>> {
   const contentType = c.req.header("content-type") || "";
@@ -85,6 +94,12 @@ oauth.post("/oauth/device_authorization", async (c) => {
     scope: params.scope,
     verificationUri: `${origin}/device`,
   });
+  insertAudit({
+    event: "oauth.device.authorize",
+    outcome: "success",
+    detail: params.client_id || "anonymous",
+    ip: clientIp(c),
+  });
   c.header("cache-control", "no-store");
   return c.json(result);
 });
@@ -98,13 +113,27 @@ oauth.post("/oauth/token", async (c) => {
       if (!params.device_code) {
         return oauthError(c, 400, "invalid_request", "device_code is required");
       }
-      return c.json(pollDeviceToken(params.device_code));
+      const tokens = pollDeviceToken(params.device_code);
+      insertAudit({
+        event: "oauth.token",
+        outcome: "success",
+        detail: "device_code",
+        ip: clientIp(c),
+      });
+      return c.json(tokens);
     }
     if (grantType === "refresh_token") {
       if (!params.refresh_token) {
         return oauthError(c, 400, "invalid_request", "refresh_token is required");
       }
-      return c.json(refreshAccessToken(params.refresh_token));
+      const tokens = refreshAccessToken(params.refresh_token);
+      insertAudit({
+        event: "oauth.token",
+        outcome: "success",
+        detail: "refresh_token",
+        ip: clientIp(c),
+      });
+      return c.json(tokens);
     }
     return oauthError(
       c,
@@ -114,6 +143,12 @@ oauth.post("/oauth/token", async (c) => {
     );
   } catch (error) {
     if (error instanceof DeviceFlowError) {
+      insertAudit({
+        event: "oauth.token",
+        outcome: "failure",
+        detail: error.code,
+        ip: clientIp(c),
+      });
       return oauthError(c, 400, error.code, error.message);
     }
     throw error;
@@ -125,6 +160,12 @@ oauth.post("/oauth/revoke", async (c) => {
   if (params.token) {
     try {
       revokeToken(params.token);
+      insertAudit({
+        event: "oauth.revoke",
+        outcome: "success",
+        detail: "token",
+        ip: clientIp(c),
+      });
     } catch {
       /* RFC 7009: always return 200 */
     }
@@ -146,6 +187,12 @@ oauth.post("/oauth/device/approve", adminAuth, async (c) => {
   try {
     if (decision === "deny" || decision === "denied") {
       denyDevice(userCode);
+      insertAudit({
+        event: "oauth.device.approve",
+        outcome: "denied",
+        detail: userCode,
+        ip: clientIp(c),
+      });
       return c.json({ ok: true, status: "denied" });
     }
     const auth = await authenticate(c);
@@ -167,9 +214,24 @@ oauth.post("/oauth/device/approve", adminAuth, async (c) => {
             scope: "inference",
           };
     approveDevice(userCode, grant);
+    insertAudit({
+      event: "oauth.device.approve",
+      outcome: "success",
+      principal: grant.sub,
+      email: grant.email,
+      groups: grant.groups,
+      detail: userCode,
+      ip: clientIp(c),
+    });
     return c.json({ ok: true, status: "approved" });
   } catch (error) {
     if (error instanceof DeviceFlowError) {
+      insertAudit({
+        event: "oauth.device.approve",
+        outcome: "failure",
+        detail: error.code,
+        ip: clientIp(c),
+      });
       return oauthError(c, 400, error.code, error.message);
     }
     throw error;

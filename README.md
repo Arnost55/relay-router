@@ -226,6 +226,8 @@ Configure in **Settings → Enterprise SSO** (or env `OIDC_ISSUER`, `OIDC_AUDIEN
 
 **Dashboard sign-in:** set a Client ID (and secret if your IdP requires one) and register `<PUBLIC_URL>/admin/oidc/callback` as an allowed redirect URI. When enabled, the login screen shows **Sign in with SSO**. Relay sends an authorization-code + PKCE (`S256`) request with `state` and `nonce`, exchanges the code server-side, verifies the `id_token` (audience = Client ID, nonce, signature, `iss`/`exp`), and only creates a dashboard session when the account matches a policy with `"admin": true`. Set `PUBLIC_URL` when running behind a proxy so the redirect URI stays stable.
 
+Auth events (OIDC sign-in success/denied/failure, admin login/logout, device authorize/approve/deny, token issuance/refresh, and revocation) are stored in `audit_events`, exposed at `GET /admin/audit?event=&outcome=&limit=&before=`, and shown under **Settings → Auth audit**. Audit rows carry principal, email, groups, policy, detail, and IP, and are pruned with `LOG_RETENTION_DAYS`.
+
 ### Interactive sign-in (device flow)
 
 When Claude Desktop is configured with `inferenceCredentialKind: "interactive"` (no OIDC block), Relay acts as the authorization server (RFC 8628 device flow + RFC 8414 metadata):

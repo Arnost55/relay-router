@@ -344,6 +344,14 @@ export function pruneLogs(): number {
       deleted += n;
       if (n < 5000) break;
     }
+    try {
+      db.run(
+        "DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events WHERE ts < ? LIMIT 5000)",
+        [cutoff],
+      );
+    } catch {
+      /* ignore */
+    }
   }
 
   if (config.logMaxRows > 0) {
@@ -702,4 +710,117 @@ export function getProviderHealth(minutes = 60): ProviderHealth[] {
 export function clearLogs(): void {
   db.run("DELETE FROM logs");
   invalidateAggregates();
+}
+
+/* -------------------------------------------------------------------------- */
+/* Auth / governance audit events                                             */
+/* -------------------------------------------------------------------------- */
+
+export interface AuditInput {
+  event: string;
+  outcome: "success" | "failure" | "denied";
+  principal?: string | null;
+  email?: string | null;
+  groups?: string[];
+  policy?: string | null;
+  detail?: string | null;
+  ip?: string | null;
+}
+
+export interface AuditEvent {
+  id: number;
+  ts: string;
+  event: string;
+  outcome: string;
+  principal: string | null;
+  email: string | null;
+  groups: string[];
+  policy: string | null;
+  detail: string | null;
+  ip: string | null;
+}
+
+function parseAuditGroups(raw: unknown): string[] {
+  if (typeof raw !== "string") return [];
+  try {
+    const value = JSON.parse(raw);
+    return Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function insertAudit(input: AuditInput): void {
+  try {
+    db.run(
+      `INSERT INTO audit_events
+         (ts, event, outcome, principal, email, groups, policy, detail, ip)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        new Date().toISOString(),
+        input.event.slice(0, 80),
+        input.outcome,
+        input.principal ?? null,
+        input.email ?? null,
+        JSON.stringify(input.groups ?? []),
+        input.policy ?? null,
+        input.detail ? input.detail.slice(0, 500) : null,
+        input.ip ?? null,
+      ],
+    );
+  } catch {
+    /* audit must never break request handling */
+  }
+}
+
+export function queryAudit(
+  options: {
+    limit?: number;
+    beforeId?: number;
+    event?: string;
+    outcome?: string;
+  } = {},
+): AuditEvent[] {
+  const rawLimit = Number(options.limit);
+  const limit = Number.isFinite(rawLimit)
+    ? Math.min(Math.max(Math.trunc(rawLimit), 1), 1000)
+    : 100;
+  const clauses: string[] = [];
+  const params: (string | number)[] = [];
+  if (options.beforeId && Number.isFinite(options.beforeId)) {
+    clauses.push("id < ?");
+    params.push(options.beforeId);
+  }
+  if (options.event) {
+    clauses.push("event = ?");
+    params.push(options.event);
+  }
+  if (options.outcome) {
+    clauses.push("outcome = ?");
+    params.push(options.outcome);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const rows = db
+    .query<Record<string, any>, any[]>(
+      `SELECT * FROM audit_events ${where} ORDER BY id DESC LIMIT ?`,
+    )
+    .all(...params, limit);
+  return rows.map((row) => ({
+    id: row.id,
+    ts: row.ts,
+    event: row.event,
+    outcome: row.outcome,
+    principal: row.principal ?? null,
+    email: row.email ?? null,
+    groups: parseAuditGroups(row.groups),
+    policy: row.policy ?? null,
+    detail: row.detail ?? null,
+    ip: row.ip ?? null,
+  }));
+}
+
+export function clearAudit(): void {
+  db.run("DELETE FROM audit_events");
 }

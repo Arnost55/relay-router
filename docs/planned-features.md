@@ -155,8 +155,8 @@ Reality check: **the Gateway panel does not define tools/MCP**. The gateway only
 | --- | --- | --- | --- |
 | O1 | Group → model enforcement | Done | Server-side in `/v1/models` and `/v1/messages` (see E5). |
 | O2 | Per-user spend / budgets | Done | Key budgets + OIDC policy `budget_usd`/`budget_period`; over-budget returns `402 billing_error`. |
-| O3 | Audit / telemetry | Partial | Request logs attribute `oidc:<sub>` / email + `/metrics`; OTLP export and explicit principal columns remain. |
-| O4 | OIDC login audit | Planned | Sign-in/denied/refresh events are not persisted to a separate audit table yet. |
+| O3 | Audit / telemetry | Partial | Request logs attribute `oidc:<sub>` / email + `/metrics`; auth audit table (`audit_events`, `/admin/audit`, Settings → Auth audit); OTLP export and explicit principal columns remain. |
+| O4 | OIDC login audit | Done | `audit_events` records OIDC sign-in success/denied/failure, admin login/logout, device authorize/approve/deny, token issuance/refresh, and revocation with principal, email, groups, policy, detail, and IP. |
 | O5 | Session revocation | Done | Rotating `ROUTER_MASTER_KEY` rotates dashboard sessions; `POST /admin/oauth/revoke-all` revokes every device-flow key and refresh token. |
 
 ---

@@ -33,6 +33,9 @@ import {
   updateProvider,
   type LogQuery,
   type ProviderInput,
+  clearAudit,
+  insertAudit,
+  queryAudit,
 } from "../store";
 import { getCatalog, invalidateCatalog, probeProvider } from "../catalog";
 import { executeMessages } from "../core";
@@ -77,6 +80,14 @@ import type { Provider } from "../types";
 
 export const admin = new Hono();
 
+function clientIp(c: any): string {
+  return (
+    c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
+    c.req.header("x-real-ip") ||
+    "unknown"
+  );
+}
+
 /* -------------------------------------------------------------------------- */
 /* Login / logout (no auth)                                                   */
 /* -------------------------------------------------------------------------- */
@@ -89,21 +100,36 @@ admin.post("/login", async (c) => {
   } catch {
     return c.json({ error: { message: "invalid body" } }, 400);
   }
-  const ip =
-    c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
-    c.req.header("x-real-ip") ||
-    "unknown";
+  const ip = clientIp(c);
 
   if (loginBlocked(ip)) {
+    insertAudit({
+      event: "admin.login",
+      outcome: "failure",
+      detail: "rate limited",
+      ip,
+    });
     c.header("retry-after", "300");
     return c.json({ error: { message: "too many failed attempts" } }, 429);
   }
 
   if (!isValidMasterKey(key)) {
     recordLoginFailure(ip);
+    insertAudit({
+      event: "admin.login",
+      outcome: "failure",
+      detail: "invalid master key",
+      ip,
+    });
     return c.json({ error: { message: "invalid master key" } }, 401);
   }
   recordLoginSuccess(ip);
+  insertAudit({
+    event: "admin.login",
+    outcome: "success",
+    principal: "master",
+    ip,
+  });
   setCookie(c, SESSION_COOKIE_NAME, sessionToken, {
     httpOnly: true,
     sameSite: "Lax",
@@ -116,6 +142,7 @@ admin.post("/login", async (c) => {
 
 admin.post("/logout", (c) => {
   deleteCookie(c, SESSION_COOKIE_NAME, { path: "/" });
+  insertAudit({ event: "admin.logout", outcome: "success", ip: clientIp(c) });
   return c.json({ ok: true });
 });
 
@@ -142,11 +169,23 @@ admin.get("/oidc/callback", async (c) => {
   const idpError = c.req.query("error");
   if (idpError) {
     const description = c.req.query("error_description") || idpError;
+    insertAudit({
+      event: "oidc.login",
+      outcome: "failure",
+      detail: description,
+      ip: clientIp(c),
+    });
     return c.text(`OIDC sign-in was rejected: ${description}`, 400);
   }
   const code = c.req.query("code") || "";
   const state = c.req.query("state") || "";
   if (!code || !state) {
+    insertAudit({
+      event: "oidc.login",
+      outcome: "failure",
+      detail: "missing code or state",
+      ip: clientIp(c),
+    });
     return c.text("OIDC callback is missing code or state", 400);
   }
   try {
@@ -158,15 +197,34 @@ admin.get("/oidc/callback", async (c) => {
       maxAge: 60 * 60 * 24 * 7,
       secure: isSecureCookieEnabled(),
     });
+    insertAudit({
+      event: "oidc.login",
+      outcome: "success",
+      principal: result.email,
+      email: result.email,
+      groups: result.groups,
+      policy: result.policy,
+      ip: clientIp(c),
+    });
     return c.redirect(result.next || "/", 302);
   } catch (error) {
+    const message = error instanceof Error ? error.message : "OIDC sign-in failed";
     if (error instanceof OidcLoginError && error.code === "forbidden") {
+      insertAudit({
+        event: "oidc.login",
+        outcome: "denied",
+        detail: message,
+        ip: clientIp(c),
+      });
       return c.text(`OIDC sign-in is not authorized: ${error.message}`, 403);
     }
-    return c.text(
-      error instanceof Error ? error.message : "OIDC sign-in failed",
-      400,
-    );
+    insertAudit({
+      event: "oidc.login",
+      outcome: "failure",
+      detail: message,
+      ip: clientIp(c),
+    });
+    return c.text(message, 400);
   }
 });
 
@@ -183,6 +241,24 @@ admin.get("/me", async (c) => {
     version: config.version,
     masterKeyGenerated: config.generatedMasterKey,
   });
+});
+
+admin.get("/audit", (c) => {
+  const rawLimit = Number(c.req.query("limit"));
+  const before = Number(c.req.query("before"));
+  return c.json({
+    events: queryAudit({
+      limit: Number.isFinite(rawLimit) ? rawLimit : 100,
+      beforeId: Number.isFinite(before) && before > 0 ? before : undefined,
+      event: c.req.query("event") || undefined,
+      outcome: c.req.query("outcome") || undefined,
+    }),
+  });
+});
+
+admin.delete("/audit", (c) => {
+  clearAudit();
+  return c.json({ ok: true });
 });
 
 /* -------------------------------------------------------------------------- */

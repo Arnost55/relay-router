@@ -532,6 +532,10 @@
           <div id="settings-meta" class="muted" style="font-size:13px;display:flex;flex-direction:column;gap:10px"></div>
         </div>
         <div class="card" style="max-width:720px;margin-top:18px">
+          <div class="card-title"><h3>Auth audit</h3><span class="hint">latest sign-ins & device events</span></div>
+          <div id="audit-list" class="muted" style="font-size:12px;display:flex;flex-direction:column;gap:8px"></div>
+        </div>
+        <div class="card" style="max-width:720px;margin-top:18px">
           <div class="card-title"><h3>Model pricing</h3><span class="hint">USD per 1M tokens · estimates</span></div>
           <div id="price-list"></div>
           <div class="inline-flex" style="margin-top:10px;gap:8px;flex-wrap:wrap">
@@ -1787,6 +1791,20 @@ async function loadSettings() {
     $('#oidc-email-claim').value = oidc.emailClaim || 'email';
     $('#oidc-policies').value = JSON.stringify(settings.oidc_policies || [], null, 2);
     $('#oidc-state').textContent = oidc.enabled ? 'active' : 'disabled';
+
+    try {
+      const audit = await api('/admin/audit?limit=15');
+      const events = audit.events || [];
+      $('#audit-list').innerHTML = events.length
+        ? events.map((e) =>
+            '<div style="display:flex;gap:10px;justify-content:space-between"><span>' +
+              '<span class="mono">' + esc(e.event) + '</span> · ' + esc(e.outcome) +
+              (e.email || e.principal ? ' · ' + esc(e.email || e.principal) : '') +
+              (e.detail ? ' · ' + esc(e.detail) : '') +
+            '</span><span class="mono" style="white-space:nowrap">' + esc(new Date(e.ts).toLocaleString()) + '</span></div>'
+          ).join('')
+        : '<span class="muted">No auth events yet.</span>';
+    } catch {}
   } catch (e) { toast(e.message, true); }
 }
 

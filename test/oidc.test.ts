@@ -436,6 +436,56 @@ describe("OIDC authentication", () => {
     expect(((await me.json()) as any).authenticated).toBe(true);
   });
 
+  test("auth audit records OIDC sign-ins and admin login failures", async () => {
+    await configureOidc([
+      {
+        name: "admins",
+        groups: ["relay-admins"],
+        allowed_models: ["*"],
+        admin: true,
+      },
+    ]);
+    pendingGroups = ["relay-admins"];
+    const login = await app.request("/admin/oidc/login", {
+      redirect: "manual",
+    });
+    const location = new URL(login.headers.get("location")!);
+    pendingNonce = location.searchParams.get("nonce")!;
+    pendingChallenge = location.searchParams.get("code_challenge")!;
+    const state = location.searchParams.get("state")!;
+    const callback = await app.request(
+      `/admin/oidc/callback?code=test-code&state=${encodeURIComponent(state)}`,
+      { redirect: "manual" },
+    );
+    expect(callback.status).toBe(302);
+
+    const audit = (await (
+      await app.request("/admin/audit?event=oidc.login&limit=20", {
+        headers: master,
+      })
+    ).json()) as any;
+    expect(
+      audit.events.some(
+        (event: any) =>
+          event.outcome === "success" && event.email === "ada@acme.test",
+      ),
+    ).toBe(true);
+
+    await app.request("/admin/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key: "wrong-key" }),
+    });
+    const adminAudit = (await (
+      await app.request("/admin/audit?event=admin.login&limit=20", {
+        headers: master,
+      })
+    ).json()) as any;
+    expect(adminAudit.events.some((event: any) => event.outcome === "failure")).toBe(
+      true,
+    );
+  });
+
   test("dashboard OIDC login requires an admin policy", async () => {
     await configureOidc([
       { name: "eng", groups: ["eng"], allowed_models: ["*"] },

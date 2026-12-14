@@ -194,6 +194,45 @@ describe("OAuth device flow", () => {
     expect(refresh.status).toBe(400);
   });
 
+  test("device flow writes audit events", async () => {
+    const device = await startDevice();
+    await app.request("/oauth/device/approve", {
+      method: "POST",
+      headers: { ...master, "content-type": "application/json" },
+      body: JSON.stringify({ user_code: device.user_code, decision: "approve" }),
+    });
+    const tokenRes = await form("/oauth/token", {
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      device_code: device.device_code,
+    });
+    const tokens = (await tokenRes.json()) as any;
+    await form("/oauth/revoke", { token: tokens.access_token });
+
+    const audit = async (event: string) =>
+      ((await (
+        await app.request(`/admin/audit?event=${event}&limit=20`, {
+          headers: master,
+        })
+      ).json()) as any).events;
+
+    const approve = await audit("oauth.device.approve");
+    expect(
+      approve.some(
+        (event: any) =>
+          event.outcome === "success" && event.detail === device.user_code,
+      ),
+    ).toBe(true);
+    const token = await audit("oauth.token");
+    expect(
+      token.some(
+        (event: any) =>
+          event.outcome === "success" && event.detail === "device_code",
+      ),
+    ).toBe(true);
+    const revoke = await audit("oauth.revoke");
+    expect(revoke.some((event: any) => event.outcome === "success")).toBe(true);
+  });
+
   test("device page requires admin sign-in", async () => {
     const anon = await app.request("/device?user_code=ABCD-EFGH");
     expect(anon.status).toBe(200);

@@ -80,6 +80,19 @@ db.exec(`
     cooldown_until TEXT
   );
 
+  CREATE TABLE IF NOT EXISTS audit_events (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts        TEXT NOT NULL,
+    event     TEXT NOT NULL,
+    outcome   TEXT NOT NULL,
+    principal TEXT,
+    email     TEXT,
+    groups    TEXT NOT NULL DEFAULT '[]',
+    policy    TEXT,
+    detail    TEXT,
+    ip        TEXT
+  );
+
 `);
 
 /** Add a column to an existing table if a prior schema didn't have it. */
@@ -124,4 +137,6 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_logs_provider_ts ON logs(provider, ts);
   CREATE INDEX IF NOT EXISTS idx_keys_prefix ON api_keys(prefix);
   CREATE INDEX IF NOT EXISTS idx_provider_keys_provider ON provider_keys(provider_id);
+  CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(ts);
+  CREATE INDEX IF NOT EXISTS idx_audit_event_ts ON audit_events(event, ts);
 `);
