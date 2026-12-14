@@ -110,7 +110,7 @@ v1.get("/models", async (c) => {
   const family = buildFamilyMetadata(catalog.models, mode, getAliasTier());
   const auth = c.get("auth") as ResolvedAuth | undefined;
 
-  const data = catalog.models
+  const all = catalog.models
     .filter(
       (model) =>
         isModelExposed(model, mode, hidden) &&
@@ -118,11 +118,35 @@ v1.get("/models", async (c) => {
     )
     .map((model) => publicModel(model, mode, ids, family));
 
+  const rawLimit = Number(c.req.query("limit"));
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(Math.trunc(rawLimit), 1000)
+      : null;
+  const afterId = c.req.query("after_id");
+  const beforeId = c.req.query("before_id");
+
+  let start = 0;
+  let end = all.length;
+  if (afterId) {
+    const index = all.findIndex((model) => model.id === afterId);
+    if (index >= 0) start = index + 1;
+  }
+  if (beforeId) {
+    const index = all.findIndex((model) => model.id === beforeId);
+    if (index >= 0) end = Math.min(end, index);
+  }
+  const page = all.slice(
+    start,
+    limit === null ? end : Math.min(end, start + limit),
+  );
+  const hasMore = limit !== null && start + page.length < end;
+
   return c.json({
-    data,
-    has_more: false,
-    first_id: data[0]?.id ?? null,
-    last_id: data[data.length - 1]?.id ?? null,
+    data: page,
+    has_more: hasMore,
+    first_id: page[0]?.id ?? null,
+    last_id: page[page.length - 1]?.id ?? null,
   });
 });
 

@@ -769,6 +769,40 @@ describe("wire fidelity integration", () => {
     );
   });
 
+  test("/v1/models supports optional limit/after_id/before_id pagination", async () => {
+    const full = (await (
+      await app.request("/v1/models", { headers: auth })
+    ).json()) as any;
+    expect(full.data.length).toBeGreaterThanOrEqual(2);
+    expect(full.has_more).toBe(false);
+
+    const first = (await (
+      await app.request("/v1/models?limit=1", { headers: auth })
+    ).json()) as any;
+    expect(first.data).toHaveLength(1);
+    expect(first.first_id).toBe(full.data[0].id);
+    expect(first.has_more).toBe(true);
+
+    const second = (await (
+      await app.request(
+        `/v1/models?limit=1&after_id=${encodeURIComponent(first.last_id)}`,
+        { headers: auth },
+      )
+    ).json()) as any;
+    expect(second.data[0].id).toBe(full.data[1].id);
+
+    const before = (await (
+      await app.request(
+        `/v1/models?before_id=${encodeURIComponent(full.data[1].id)}`,
+        { headers: auth },
+      )
+    ).json()) as any;
+    expect(before.data.map((model: any) => model.id)).toEqual([
+      full.data[0].id,
+    ]);
+    expect(before.has_more).toBe(false);
+  });
+
   test("model discovery exposes family tiers and a family default", async () => {
     const set = (body: Record<string, unknown>) =>
       app.request("/admin/settings", {

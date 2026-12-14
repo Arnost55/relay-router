@@ -8,8 +8,8 @@ Scope decisions:
 
 ## Implementation status
 
-- **Done:** E1 helper script · E2 OIDC SSO (API tokens + dashboard PKCE login) · E3 interactive device flow · E4 model discovery metadata · E5 group → model policies (allow/deny/budgets) · E6 per-user keys/sessions/attribution · E7 MDM guide · T1 tool pass-through · O1, O2, O3 (logs + audit + metrics + OTLP traces), O4, O5 · D1–D5 · T3 boundary doc.
-- **Partial / remaining:** T2 actual execution of server-side tools (requires an Anthropic-native upstream or remote MCP; translated upstreams strip server tools); D6 pagination (optional).
+- **Done:** E1 helper script · E2 OIDC SSO (API tokens + dashboard PKCE login) · E3 interactive device flow · E4 model discovery metadata · E5 group → model policies (allow/deny/budgets) · E6 per-user keys/sessions/attribution · E7 MDM guide · T1 tool pass-through · O1, O2, O3 (logs + audit + metrics + OTLP traces), O4, O5 · D1–D6 · T3 boundary doc.
+- **Partial / remaining:** T2 actual execution of server-side tools (requires an Anthropic-native upstream or remote MCP; translated upstreams strip server tools).
 - **Not planned:** E8 managed-settings / MCP delivery (would require emulating Anthropic's managed bootstrap surface).
 - **Usage:** [README](../README.md) · **Deployment profiles:** [claude-desktop-mdm.md](./claude-desktop-mdm.md).
 
@@ -154,7 +154,7 @@ Reality check: **the Gateway panel does not define tools/MCP**. The gateway only
 | D3 | `supports_1m` / `max_input_tokens ≥ 1e6` | Done | Emitted from discovery. |
 | D4 | Discovery timeout / no redirects | Done | Keep `/v1/models` fast and non-redirecting. |
 | D5 | `display_name` / `description` | Done | Passed through from discovery. |
-| D6 | `/v1/models` pagination params | Optional | Claude sends `limit=1000`; we return all (≤1000), acceptable. |
+| D6 | `/v1/models` pagination params | Done | Optional `limit` (≤1000), `after_id`, `before_id`; no params returns the full list; `has_more`/`first_id`/`last_id` reflect the page. |
 
 ---
 
@@ -164,7 +164,7 @@ Reality check: **the Gateway panel does not define tools/MCP**. The gateway only
 | --- | --- | --- | --- |
 | O1 | Group → model enforcement | Done | Server-side in `/v1/models` and `/v1/messages` (see E5). |
 | O2 | Per-user spend / budgets | Done | Key budgets + OIDC policy `budget_usd`/`budget_period`; over-budget returns `402 billing_error`. |
-| O3 | Audit / telemetry | Partial | Request logs persist `key_id=oidc:<sub>`, `key_name`, `principal_sub`, `principal_email`, `principal_groups`, `policy_name`; `/metrics`; audit table (`audit_events`, `/admin/audit`, Settings → Auth audit). OTLP export remains. |
+| O3 | Audit / telemetry | Done | Request logs persist `key_id=oidc:<sub>`, `key_name`, `principal_sub`, `principal_email`, `principal_groups`, `policy_name`; `/metrics`; audit table (`audit_events`, `/admin/audit`, Settings → Auth audit); optional OTLP/HTTP JSON trace export (`src/otel.ts`) with W3C `traceparent`, 5 s / 64-span batching, 1024-span cap, deterministic sampling, and principal/policy span attributes. |
 | O4 | OIDC login audit | Done | `audit_events` records OIDC sign-in success/denied/failure, admin login/logout, device authorize/approve/deny, token issuance/refresh, and revocation with principal, email, groups, policy, detail, and IP. |
 | O5 | Session revocation | Done | Rotating `ROUTER_MASTER_KEY` rotates dashboard sessions; `POST /admin/oauth/revoke-all` revokes every device-flow key and refresh token. |
 

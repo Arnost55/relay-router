@@ -75,6 +75,11 @@ If `ROUTER_MASTER_KEY` is not set, a temporary key is generated and printed at s
 | `RESPONSE_CACHE_MAX_BYTES` | `33554432` | Max bytes held by the response cache (32 MB). |
 | `ROUTER_ENCRYPTION_KEY` | — | Enables AES-256-GCM encryption of provider keys at rest. |
 | `METRICS_TOKEN` | — | If set, `/metrics` requires `x-metrics-token` or `Authorization: Bearer`. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | — | OTLP/HTTP collector base URL; enables trace export. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | — | Optional full traces URL override (instead of `<endpoint>/v1/traces`). |
+| `OTEL_EXPORTER_OTLP_HEADERS` | — | Comma-separated `key=value` headers for the collector. |
+| `OTEL_SERVICE_NAME` | `relay` | `service.name` resource attribute. |
+| `OTEL_TRACES_SAMPLE_RATIO` | `1` | Deterministic trace-id sampling ratio (0–1). |
 | `MAX_CONCURRENT_REQUESTS` | `0` | Global in-flight cap (0 = unlimited). |
 | `RETRY_ATTEMPTS` | `2` | Retries per attempt for pre-stream 429/5xx/network errors. |
 | `RETRY_BASE_MS` | `250` | Exponential backoff base (capped at 2s, full jitter). |
@@ -161,12 +166,15 @@ Returns token counts so Claude Desktop’s context bar works instead of 404ing. 
 { "input_tokens": 23 }
 ```
 
+`GET /v1/models` returns the full list by default (Claude sends `limit=1000`). Optional `limit` (1–1000), `after_id`, and `before_id` query parameters paginate the list; `has_more`, `first_id`, and `last_id` describe the returned page.
+
 ### Health
 
 - `GET /health` — liveness + version/uptime.
 - `GET /livez` — process is up.
 - `GET /readyz` — database reachable (`200`, else `503`).
 - `GET /metrics` — Prometheus text exposition (open unless `METRICS_TOKEN` is set).
+- **OTLP traces** — when `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set, Relay buffers up to 1024 HTTP spans, flushes every 5 s or 64 spans, and POSTs OTLP/HTTP JSON to the collector. Inbound `traceparent` headers are honored; spans carry `http.*`, `relay.request_id`, `enduser.id`, `relay.principal_email`, `relay.auth_scope`, and `relay.policy`. Export failures warn once and never fail requests.
 
 ```json
 { "status": "ok", "version": "1.0.0", "uptime": 42 }
