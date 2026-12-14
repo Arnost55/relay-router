@@ -520,7 +520,10 @@ describe("OIDC authentication", () => {
 
     const me = await app.request("/admin/me", { headers: { cookie } });
     expect(me.status).toBe(200);
-    expect(((await me.json()) as any).authenticated).toBe(true);
+    const meBody = (await me.json()) as any;
+    expect(meBody.authenticated).toBe(true);
+    expect(meBody.principal.email).toBe("ada@acme.test");
+    expect(meBody.principal.policy).toBe("admins");
 
     const sessions = (await (
       await app.request("/admin/sessions", { headers: master })

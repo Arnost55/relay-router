@@ -3,6 +3,7 @@ import { streamSSE } from "hono/streaming";
 import { setCookie, deleteCookie, getCookie } from "hono/cookie";
 import {
   adminAuth,
+  authenticate,
   isAdmin,
   isValidMasterKey,
   SESSION_COOKIE_NAME,
@@ -261,11 +262,30 @@ admin.get("/oidc/callback", async (c) => {
 admin.use("*", adminAuth);
 
 admin.get("/me", async (c) => {
+  const cookie = getCookie(c, SESSION_COOKIE_NAME);
+  const session = cookie ? resolveDashboardSession(cookie) : null;
+  const auth = await authenticate(c);
+  const principal = session
+    ? {
+        email: session.email,
+        principal: session.principal,
+        groups: session.groups,
+        policy: session.policy,
+      }
+    : auth?.oidc
+      ? {
+          email: auth.oidc.email ?? null,
+          principal: auth.oidc.sub,
+          groups: auth.oidc.groups,
+          policy: auth.oidcPolicy ?? null,
+        }
+      : null;
   return c.json({
     ok: true,
     authenticated: await isAdmin(c),
     version: config.version,
     masterKeyGenerated: config.generatedMasterKey,
+    principal,
   });
 });
 

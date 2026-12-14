@@ -728,7 +728,8 @@ function showApp(me) {
   $('#login-screen').classList.add('hidden');
   $('#app').classList.remove('hidden');
   const generated = me && me.masterKeyGenerated;
-  $('#conn-text').textContent = generated ? 'Temp key active' : 'Authenticated';
+  const principalEmail = me && me.principal && (me.principal.email || me.principal.principal);
+  $('#conn-text').textContent = principalEmail ? principalEmail : (generated ? 'Temp key active' : 'Authenticated');
   $('#conn-dot').className = 'dot ' + (generated ? 'bad' : 'ok');
 }
 

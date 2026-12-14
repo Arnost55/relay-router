@@ -6,6 +6,13 @@ Scope decisions:
 - Relay is the product. We implement Anthropic's documented third-party gateway contract; we do **not** reverse-engineer proprietary auth flows or rebrand Claude/Claude Code.
 - The Gateway panel only controls **inference credentials**. General tools/MCP are a separate Claude Desktop layer (see §3).
 
+## Implementation status
+
+- **Done:** E1 helper script · E2 OIDC SSO (API tokens + dashboard PKCE login) · E3 interactive device flow · E4 model discovery metadata · E5 group → model policies (allow/deny/budgets) · E6 per-user keys/sessions/attribution · E7 MDM guide · T1 tool pass-through · O1, O2, O4, O5 · D1–D5 · T3 boundary doc.
+- **Partial / remaining:** O3 OTLP trace export; T2 actual execution of server-side tools (requires an Anthropic-native upstream or remote MCP; translated upstreams strip server tools); D6 pagination (optional).
+- **Not planned:** E8 managed-settings / MCP delivery (would require emulating Anthropic's managed bootstrap surface).
+- **Usage:** [README](../README.md) · **Deployment profiles:** [claude-desktop-mdm.md](./claude-desktop-mdm.md).
+
 ---
 
 ## 1. Enterprise gateway authentication (Claude Desktop 3P)
@@ -15,8 +22,8 @@ Claude Desktop's Gateway settings map to these managed config keys:
 | UI | Key | Status |
 | --- | --- | --- |
 | Inference provider = Gateway | `inferenceProvider: gateway` | Done (server side) |
-| Credential kind | `inferenceCredentialKind` | Partial |
-| Gateway base URL (no `/v1`) | `inferenceGatewayBaseUrl` | Docs gap |
+| Credential kind | `inferenceCredentialKind` | Done (static, helper, OIDC, interactive) |
+| Gateway base URL (no `/v1`) | `inferenceGatewayBaseUrl` | Done (documented) |
 | Gateway API key | `inferenceGatewayApiKey` | Done |
 | Gateway auth scheme (`bearer` / `x-api-key`) | `inferenceGatewayAuthScheme` | Done |
 
