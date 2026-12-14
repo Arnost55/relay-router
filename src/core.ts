@@ -17,6 +17,7 @@ import { recordRequest } from "./metrics";
 import { decryptSecret } from "./secrets";
 import {
   aliasFor,
+  buildPublicIdMap,
   findModelByPublicId,
   getClaudeExposure,
 } from "./model-exposure";
@@ -292,16 +293,18 @@ function toAttempt(model: CatalogModel): Attempt | null {
 interface ResolveOptions {
   hidden?: Set<string>;
   allowedModels?: string[];
+  publicIds?: Map<string, string>;
 }
 
 function isModelAllowed(model: CatalogModel, options: ResolveOptions): boolean {
   if (options.hidden?.has(model.slug)) return false;
   const allowed = options.allowedModels ?? [];
+  const publicId = options.publicIds?.get(model.slug) ?? aliasFor(model.slug);
   if (
     allowed.length &&
     !matchesAnyModel(model.slug, allowed) &&
     !matchesAnyModel(model.upstreamId, allowed) &&
-    !matchesAnyModel(aliasFor(model.slug), allowed)
+    !matchesAnyModel(publicId, allowed)
   ) {
     return false;
   }
@@ -315,12 +318,14 @@ async function resolveAttempts(
 ): Promise<Attempt[]> {
   const catalog = await getCatalog();
   const mode = getClaudeExposure();
+  const publicIds = buildPublicIdMap(catalog.models, mode);
+  const resolveOptions: ResolveOptions = { ...options, publicIds };
   const attempts: Attempt[] = [];
   const seen = new Set<string>();
 
   const pushModel = (model: CatalogModel | undefined) => {
     if (!model) return;
-    if (!isModelAllowed(model, options)) return;
+    if (!isModelAllowed(model, resolveOptions)) return;
     if (seen.has(model.providerId + "::" + model.upstreamId)) return;
     const attempt = toAttempt(model);
     if (!attempt) return;
@@ -332,7 +337,12 @@ async function resolveAttempts(
   let primary = catalog.bySlug.get(requestedSlug);
   if (!primary) primary = catalog.byUpstreamId.get(requestedSlug);
   if (!primary && mode !== "off") {
-    primary = catalog.models.find((m) => aliasFor(m.slug) === requestedSlug);
+    primary = findModelByPublicId(
+      catalog.models,
+      requestedSlug,
+      mode,
+      publicIds,
+    );
   }
 
   // 3. Unknown model — pass it straight to the primary provider so fresh models
@@ -363,7 +373,7 @@ async function resolveAttempts(
     if (slug === requestedSlug) continue;
     let model = catalog.bySlug.get(slug) ?? catalog.byUpstreamId.get(slug);
     if (!model && mode !== "off") {
-      model = catalog.models.find((m) => aliasFor(m.slug) === slug);
+      model = findModelByPublicId(catalog.models, slug, mode, publicIds);
     }
     if (model) pushModel(model);
   }

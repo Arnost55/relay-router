@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   aliasFor,
+  buildPublicIdMap,
   findModelByPublicId,
   isModelExposed,
   publicIdFor,
@@ -20,7 +21,9 @@ function model(slug: string, upstreamId = slug): CatalogModel {
 
 describe("model exposure", () => {
   test("aliases non-Claude models and leaves Claude ids alone", () => {
-    expect(aliasFor("glm-4.6")).toBe("claude-glm-4.6");
+    expect(aliasFor("glm-4.6")).toBe("claude-glm-4-6");
+    expect(aliasFor("GLM-5.2")).toBe("claude-glm-5-2");
+    expect(aliasFor("Kimi-K3.1-Pro")).toBe("claude-kimi-k3-1-pro");
     expect(aliasFor("gpt-4o")).toBe("claude-gpt-4o");
     expect(aliasFor("claude-3-5-sonnet")).toBe("claude-3-5-sonnet");
     expect(aliasFor("anthropic-claude")).toBe("anthropic-claude");
@@ -28,7 +31,8 @@ describe("model exposure", () => {
       "claude-beam-contributor-free",
     );
     expect(publicIdFor(model("glm-4.6"), "off")).toBe("glm-4.6");
-    expect(publicIdFor(model("glm-4.6"), "all")).toBe("claude-glm-4.6");
+    expect(publicIdFor(model("glm-4.6"), "all")).toBe("claude-glm-4-6");
+    expect(aliasFor("glm-4.6")).toMatch(/^[a-z0-9-]+$/);
   });
 
   test("selection respects visibility while all ignores it", () => {
@@ -44,9 +48,28 @@ describe("model exposure", () => {
     expect(findModelByPublicId(models, "z-ai/glm-4.6", "off")?.slug).toBe(
       "glm-4.6",
     );
-    expect(findModelByPublicId(models, "claude-glm-4.6", "off")).toBeUndefined();
-    expect(findModelByPublicId(models, "claude-glm-4.6", "all")?.slug).toBe(
+    expect(findModelByPublicId(models, "claude-glm-4-6", "off")).toBeUndefined();
+    expect(findModelByPublicId(models, "claude-glm-4-6", "all")?.slug).toBe(
       "glm-4.6",
     );
+  });
+
+  test("builds unique, Anthropic-safe ids", () => {
+    const models = [
+      model("glm-4.6"),
+      model("glm-4-6"),
+      model("claude-3-5-sonnet"),
+      model("3-5-sonnet"),
+      model("Kimi-K3"),
+    ];
+    const ids = buildPublicIdMap(models, "all");
+    const values = [...ids.values()];
+    expect(new Set(values).size).toBe(values.length);
+    for (const id of values) expect(id).toMatch(/^[a-z0-9-]+$/);
+    expect(ids.get("claude-3-5-sonnet")).toBe("claude-3-5-sonnet");
+    expect(ids.get("3-5-sonnet")).toBe("claude-3-5-sonnet-2");
+    expect(ids.get("Kimi-K3")).toBe("claude-kimi-k3");
+    expect(ids.get("glm-4.6")).toMatch(/^claude-glm-4-6(-2)?$/);
+    expect(ids.get("glm-4-6")).toMatch(/^claude-glm-4-6(-2)?$/);
   });
 });

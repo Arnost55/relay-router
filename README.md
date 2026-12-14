@@ -178,10 +178,12 @@ Claude Desktop/Code only lists models whose ID contains `claude` or `anthropic`.
 | Mode | Behavior |
 | --- | --- |
 | **Off** | Native flat slugs (`glm-4.6`, `gpt-4o`, …). |
-| **On → All discovered models** | Every discovered model is listed under a Claude-compatible alias (`glm-4.6` → `claude-glm-4.6`); hidden models are included. |
+| **On → All discovered models** | Every discovered model is listed under a Claude-compatible alias (`glm-4.6` → `claude-glm-4-6`); hidden models are included. |
 | **On → Only visible models** | Same aliasing, but only models currently visible in `/v1/models` (use the Catalog toggles to curate the selection). |
 
-Aliases are generated as `claude-<slug>` (IDs already containing `claude`/`anthropic` are unchanged). Original slugs **remain routable**, responses echo the ID the client asked for, and cost/pricing is still computed against the real model. `POST /admin/settings {"claude_exposure":"off|all|selected"}` controls it programmatically.
+Aliases are generated as `claude-<slug>` (IDs already containing `claude`/`anthropic` are unchanged), then **normalized to Anthropic’s model-ID shape** — lowercase `[a-z0-9-]` only, so dots/uppercase/colons become hyphens (`glm-4.6` → `claude-glm-4-6`, `GLM-5.2` → `claude-glm-5-2`). Claude silently drops IDs that don’t match that shape, which is why unnormalized aliases showed up as only a few dozen models. Normalized collisions get a deterministic `-2`, `-3`, … suffix.
+
+Original slugs **remain routable**, responses echo the ID the client asked for, and cost/pricing is still computed against the real model. `POST /admin/settings {"claude_exposure":"off|all|selected"}` controls it programmatically.
 
 ## Provider key pools
 

@@ -6,6 +6,7 @@ import { countTokens, executeMessages } from "../core";
 import { getHiddenModels } from "../store";
 import { checkRateLimitShared } from "../limits";
 import {
+  buildPublicIdMap,
   findModelByPublicId,
   getClaudeExposure,
   isModelExposed,
@@ -44,8 +45,12 @@ async function rateLimited(c: Context): Promise<Response | null> {
   );
 }
 
-function publicModel(model: CatalogModel, mode: ClaudeExposure): Dict {
-  const id = publicIdFor(model, mode);
+function publicModel(
+  model: CatalogModel,
+  mode: ClaudeExposure,
+  ids?: Map<string, string>,
+): Dict {
+  const id = publicIdFor(model, mode, ids);
   const out: Dict = {
     id,
     display_name: model.displayName || id,
@@ -69,10 +74,11 @@ v1.get("/models", async (c) => {
   const catalog = await getCatalog();
   const hidden = getHiddenModels();
   const mode = getClaudeExposure();
+  const ids = buildPublicIdMap(catalog.models, mode);
 
   const data = catalog.models
     .filter((model) => isModelExposed(model, mode, hidden))
-    .map((model) => publicModel(model, mode));
+    .map((model) => publicModel(model, mode, ids));
 
   return c.json({
     data,
@@ -91,14 +97,15 @@ v1.get("/models/:id", async (c) => {
   const hidden = getHiddenModels();
   const mode = getClaudeExposure();
   const catalog = await getCatalog();
-  const model = findModelByPublicId(catalog.models, slug, mode);
+  const ids = buildPublicIdMap(catalog.models, mode);
+  const model = findModelByPublicId(catalog.models, slug, mode, ids);
   if (!model || !isModelExposed(model, mode, hidden)) {
     return c.json(
       { type: "error", error: { type: "not_found_error", message: "model not found" } },
       404,
     );
   }
-  return c.json(publicModel(model, mode));
+  return c.json(publicModel(model, mode, ids));
 });
 
 /* -------------------------------------------------------------------------- */

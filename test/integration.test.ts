@@ -655,21 +655,22 @@ describe("wire fidelity integration", () => {
       await app.request("/v1/models", { headers: auth })
     ).json()) as any;
     const ids = all.data.map((m: any) => m.id);
-    expect(ids).toContain("claude-glm-4.6");
+    expect(ids).toContain("claude-glm-4-6");
     expect(ids).toContain("claude-sonnet-mock");
+    for (const id of ids) expect(id).toMatch(/^[a-z0-9-]+$/);
 
     const aliasRes = await app.request("/v1/messages", {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify({
-        model: "claude-glm-4.6",
+        model: "claude-glm-4-6",
         max_tokens: 8,
         messages: [{ role: "user", content: "hi" }],
       }),
     });
     const aliasJson = (await aliasRes.json()) as any;
     expect(aliasJson.content[0].text).toBe("Hello world");
-    expect(aliasJson.model).toBe("claude-glm-4.6");
+    expect(aliasJson.model).toBe("claude-glm-4-6");
 
     const nativeJson = (await (
       await app.request("/v1/messages", {
@@ -684,9 +685,9 @@ describe("wire fidelity integration", () => {
     ).json()) as any;
     expect(nativeJson.content[0].text).toBe("Hello world");
 
-    const one = await app.request("/v1/models/claude-glm-4.6", { headers: auth });
+    const one = await app.request("/v1/models/claude-glm-4-6", { headers: auth });
     expect(one.status).toBe(200);
-    expect(((await one.json()) as any).id).toBe("claude-glm-4.6");
+    expect(((await one.json()) as any).id).toBe("claude-glm-4-6");
 
     store.setModelVisibility("glm-4.6", false);
     try {
@@ -694,13 +695,13 @@ describe("wire fidelity integration", () => {
       const selected = (await (
         await app.request("/v1/models", { headers: auth })
       ).json()) as any;
-      expect(selected.data.some((m: any) => m.id === "claude-glm-4.6")).toBe(false);
+      expect(selected.data.some((m: any) => m.id === "claude-glm-4-6")).toBe(false);
 
       await setExposure("all");
       const allAgain = (await (
         await app.request("/v1/models", { headers: auth })
       ).json()) as any;
-      expect(allAgain.data.some((m: any) => m.id === "claude-glm-4.6")).toBe(true);
+      expect(allAgain.data.some((m: any) => m.id === "claude-glm-4-6")).toBe(true);
 
       // "all" also routes the hidden model through its alias.
       const hiddenAlias = (await (
@@ -708,7 +709,7 @@ describe("wire fidelity integration", () => {
           method: "POST",
           headers: { ...auth, "content-type": "application/json" },
           body: JSON.stringify({
-            model: "claude-glm-4.6",
+            model: "claude-glm-4-6",
             max_tokens: 8,
             messages: [{ role: "user", content: "hi" }],
           }),

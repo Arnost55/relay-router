@@ -51,8 +51,8 @@ import { getPriceOverrides, setPriceOverrides } from "../pricing";
 import { cacheClear, cacheStats } from "../cache";
 import { getRequestClassModels, setRequestClassModels } from "../routing";
 import {
+  buildPublicIdMap,
   getClaudeExposure,
-  publicIdFor,
   setClaudeExposure,
 } from "../model-exposure";
 import { secretHint } from "../secrets";
@@ -286,6 +286,7 @@ admin.get("/models", async (c) => {
   const catalog = await getCatalog(force);
   const hidden = getHiddenModels();
   const exposure = getClaudeExposure();
+  const publicIds = buildPublicIdMap(catalog.models, exposure);
 
   const groups = new Map<
     string,
@@ -319,7 +320,7 @@ admin.get("/models", async (c) => {
       displayName: model.displayName,
       createdAt: model.createdAt,
       visible: !hidden.has(model.slug),
-      publicId: publicIdFor(model, exposure),
+      publicId: publicIds.get(model.slug) ?? model.slug,
     });
   }
 
