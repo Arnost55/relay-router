@@ -257,7 +257,16 @@ export function pollDeviceToken(deviceCode: string): TokenPayload {
     userCodes.delete(normalizeUserCode(record.userCode));
     throw new DeviceFlowError("expired_token", "device code expired");
   }
-  record.lastPolledAt = Date.now();
+  const now = Date.now();
+  if (
+    record.status === "pending" &&
+    record.lastPolledAt > 0 &&
+    now - record.lastPolledAt < record.interval * 1000
+  ) {
+    record.interval = Math.min(record.interval + 5, 60);
+    throw new DeviceFlowError("slow_down", "polling too quickly");
+  }
+  record.lastPolledAt = now;
   if (record.status === "pending") {
     throw new DeviceFlowError("authorization_pending", "authorization is pending");
   }

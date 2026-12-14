@@ -122,6 +122,34 @@ describe("OAuth device flow", () => {
     expect(refreshAfterRevoke.status).toBe(400);
   });
 
+  test("rapid pending polls return slow_down (RFC 8628)", async () => {
+    const device = await startDevice();
+    const first = await form("/oauth/token", {
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      device_code: device.device_code,
+    });
+    expect(first.status).toBe(400);
+    expect(((await first.json()) as any).error).toBe("authorization_pending");
+
+    const second = await form("/oauth/token", {
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      device_code: device.device_code,
+    });
+    expect(second.status).toBe(400);
+    expect(((await second.json()) as any).error).toBe("slow_down");
+
+    await app.request("/oauth/device/approve", {
+      method: "POST",
+      headers: { ...master, "content-type": "application/json" },
+      body: JSON.stringify({ user_code: device.user_code, decision: "approve" }),
+    });
+    const approved = await form("/oauth/token", {
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      device_code: device.device_code,
+    });
+    expect(approved.status).toBe(200);
+  });
+
   test("denied device requests return access_denied", async () => {
     const device = await startDevice();
     const deny = await app.request("/oauth/device/approve", {
