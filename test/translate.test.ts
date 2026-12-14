@@ -44,6 +44,21 @@ describe("anthropicToOpenAI", () => {
     expect(out.tool_choice).toEqual({ type: "function", function: { name: "get" } });
   });
 
+  test("keeps client tools and strips server-side tools before OpenAI translation", () => {
+    const out = anthropicToOpenAI({
+      model: "glm-4.6",
+      messages: [{ role: "user", content: "search" }],
+      tools: [
+        { type: "web_search_20250305", name: "web_search", max_uses: 5 },
+        { name: "get", input_schema: { type: "object" } },
+      ],
+      tool_choice: { type: "auto", disable_parallel_tool_use: true },
+    });
+    expect(out.tools).toHaveLength(1);
+    expect(out.tools[0].function.name).toBe("get");
+    expect(out.parallel_tool_calls).toBe(false);
+  });
+
   test("translates text documents to text and PDFs to file parts", () => {
     const textDoc = anthropicToOpenAI({
       model: "x",

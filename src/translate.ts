@@ -242,16 +242,23 @@ export function anthropicToOpenAI(body: Dict): Dict {
   }
 
   if (Array.isArray(body.tools) && body.tools.length) {
-    payload.tools = body.tools.map((tool: Dict) => ({
-      type: "function",
-      function: {
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.input_schema ?? { type: "object", properties: {} },
-      },
-    }));
-    const choice = mapToolChoice(body.tool_choice);
-    if (choice !== undefined) payload.tool_choice = choice;
+    const clientTools = body.tools.filter((tool: Dict) => {
+      if (!tool || typeof tool !== "object") return false;
+      if (typeof tool.input_schema === "object" && tool.input_schema) return true;
+      return tool.type === "custom";
+    });
+    if (clientTools.length) {
+      payload.tools = clientTools.map((tool: Dict) => ({
+        type: "function",
+        function: {
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.input_schema ?? { type: "object", properties: {} },
+        },
+      }));
+      const choice = mapToolChoice(body.tool_choice);
+      if (choice !== undefined) payload.tool_choice = choice;
+    }
     if (body.tool_choice?.disable_parallel_tool_use === true) {
       payload.parallel_tool_calls = false;
     }

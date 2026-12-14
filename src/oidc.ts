@@ -438,10 +438,7 @@ function candidatesFor(keys: OidcJwk[], kid: string | undefined, spec: Algorithm
   return keys.filter((key) => {
     if (key.kty && key.kty !== spec.kty) return false;
     if (key.use && key.use !== "sig") return false;
-    if (key.alg && key.alg !== undefined && key.alg !== specName(spec)) {
-      // The alg header is already verified; some IdPs omit or vary `alg` on JWKs.
-      if (key.alg !== specName(spec)) return false;
-    }
+    if (key.alg && key.alg !== specName(spec)) return false;
     if (kid && key.kid && key.kid !== kid) return false;
     return true;
   });

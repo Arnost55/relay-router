@@ -1588,7 +1588,7 @@ async function loadLogs(reset = true) {
 async function openLogDetail(id) {
   try {
     const { log } = await api('/admin/logs/' + id);
-    const rows = [
+    let rows = [
       ['Time', fmtTime(log.ts) + ' · ' + log.ts],
       ['Model', log.model || '—'],
       ['Upstream model', log.upstream_model || '—'],
@@ -1601,7 +1601,18 @@ async function openLogDetail(id) {
       ['Cost', '$' + (log.cost_usd || 0).toFixed(6)],
       ['Attempt', String(log.attempt)],
       ['Path', log.path],
-    ].map(([k, v]) =>
+    ];
+    if (log.principal_email || log.principal_sub) {
+      rows.push(['Principal', [log.principal_email, log.principal_sub ? '(' + log.principal_sub + ')' : ''].filter(Boolean).join(' ')]);
+    }
+    if (log.principal_groups) {
+      try {
+        const groups = JSON.parse(log.principal_groups);
+        if (Array.isArray(groups) && groups.length) rows.push(['Groups', groups.join(', ')]);
+      } catch {}
+    }
+    if (log.policy_name) rows.push(['Policy', log.policy_name]);
+    rows = rows.map(([k, v]) =>
       '<div style="display:flex;justify-content:space-between;gap:14px;padding:7px 0;border-bottom:1px solid rgba(30,30,35,.7)">' +
         '<span class="muted" style="font-size:12px">' + esc(k) + '</span>' +
         '<span class="mono" style="font-size:12px;text-align:right;word-break:break-all">' + esc(v) + '</span>' +

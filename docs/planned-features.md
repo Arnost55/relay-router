@@ -127,6 +127,8 @@ Reality check: **the Gateway panel does not define tools/MCP**. The gateway only
 - Web Fetch is client-side and can be replaced by an MCP server via `replacesBuiltinTools`.
 - If Auto-mode server checks are enabled: accept `safeguards` (unknown keys included), return `safeguard_results`, pass `anthropic-beta: dangerous-tool-use-2026-09-03`, keep IDs unchanged.
 
+**Implemented (partial):** native Anthropic pass-through forwards server-side tool entries unchanged; OpenAI-compatible translation now strips server-tool definitions (tools without `input_schema` that are not `type: "custom"`) and keeps client tools and `disable_parallel_tool_use`. Actual server-tool execution (`web_search`, Auto-mode safeguards) still requires an Anthropic-native upstream or a remote MCP connector.
+
 ### T3 — MCP configuration boundary
 **Status:** Documented · **Complexity:** n/a
 
