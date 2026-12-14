@@ -551,6 +551,7 @@
           <div class="inline-flex" style="margin-top:14px;gap:10px;flex-wrap:wrap">
             <button class="btn primary sm" id="price-save">Save prices</button>
             <button class="btn sm" id="cache-clear">Clear response cache</button>
+            <button class="btn sm" id="revoke-devices">Revoke device tokens</button>
             <span class="muted" id="price-status" style="font-size:12px"></span>
           </div>
         </div>
@@ -1978,6 +1979,20 @@ $('#cache-clear').addEventListener('click', async () => {
   try {
     await api('/admin/cache/clear', { method: 'POST' });
     toast('Response cache cleared');
+  } catch (e) { toast(e.message, true); }
+});
+
+$('#revoke-devices').addEventListener('click', async () => {
+  const ok = await confirmDialog({
+    title: 'Revoke device sessions?',
+    body: 'This invalidates every active device-flow access token and refresh token.',
+    confirmLabel: 'Revoke all',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const res = await api('/admin/oauth/revoke-all', { method: 'POST' });
+    toast('Revoked ' + (res.revoked || 0) + ' device token(s)');
   } catch (e) { toast(e.message, true); }
 });
 
