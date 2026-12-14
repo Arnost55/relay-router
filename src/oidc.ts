@@ -81,6 +81,10 @@ const discoveryCache = new Map<string, { value: OidcDiscovery; expires: number }
 const jwksCache = new Map<string, { value: JwkSet; expires: number }>();
 const inflightDiscovery = new Map<string, Promise<OidcDiscovery>>();
 const inflightJwks = new Map<string, Promise<JwkSet>>();
+const forceRefetchAt = new Map<string, number>();
+const cryptoKeyCache = new Map<string, CryptoKey>();
+let cachedConfig: OidcConfig | null = null;
+const JWKS_REFETCH_COOLDOWN_MS = 30_000;
 
 function envTrim(name: string): string {
   return (process.env[name] || "").trim();
@@ -115,6 +119,7 @@ function getStoredConfig(): OidcStoredConfig {
 }
 
 export function getOidcConfig(): OidcConfig {
+  if (cachedConfig) return cachedConfig;
   const stored = getStoredConfig();
   const issuer = stripTrailingSlash(stored.issuer || envTrim("OIDC_ISSUER"));
   const clientId = stored.clientId || envTrim("OIDC_CLIENT_ID");
@@ -134,7 +139,7 @@ export function getOidcConfig(): OidcConfig {
     stored.groupsClaim || envTrim("OIDC_GROUPS_CLAIM") || "groups";
   const emailClaim = stored.emailClaim || envTrim("OIDC_EMAIL_CLAIM") || "email";
 
-  return {
+  cachedConfig = {
     enabled: stored.enabled !== false && !!issuer && audience.length > 0,
     issuer,
     audience,
@@ -143,6 +148,7 @@ export function getOidcConfig(): OidcConfig {
     groupsClaim,
     emailClaim,
   };
+  return cachedConfig;
 }
 
 export interface OidcPublicInfo {
@@ -241,6 +247,9 @@ export function resetOidcCache(): void {
   jwksCache.clear();
   inflightDiscovery.clear();
   inflightJwks.clear();
+  forceRefetchAt.clear();
+  cryptoKeyCache.clear();
+  cachedConfig = null;
 }
 
 async function fetchJson(url: string): Promise<unknown> {
@@ -275,6 +284,14 @@ export async function getDiscovery(issuer: string): Promise<OidcDiscovery> {
     const raw = (await fetchJson(url)) as Record<string, unknown>;
     if (typeof raw.jwks_uri !== "string" || !raw.jwks_uri) {
       throw new OidcError("OIDC discovery document is missing jwks_uri");
+    }
+    try {
+      if (new URL(raw.jwks_uri).origin !== new URL(issuer).origin) {
+        throw new OidcError("OIDC jwks_uri must share the issuer origin");
+      }
+    } catch (error) {
+      if (error instanceof OidcError) throw error;
+      throw new OidcError("OIDC discovery has an invalid jwks_uri");
     }
     if (
       typeof raw.issuer === "string" &&
@@ -316,7 +333,10 @@ export async function getDiscovery(issuer: string): Promise<OidcDiscovery> {
 }
 
 export async function getJwks(jwksUri: string, force = false): Promise<JwkSet> {
-  if (force) jwksCache.delete(jwksUri);
+  if (force) {
+    jwksCache.delete(jwksUri);
+    cryptoKeyCache.clear();
+  }
   const cached = jwksCache.get(jwksUri);
   if (cached && cached.expires > Date.now()) return cached.value;
 
@@ -416,13 +436,21 @@ async function verifyWithKey(
   signature: Uint8Array,
 ): Promise<boolean> {
   try {
-    const key = await crypto.subtle.importKey(
-      "jwk",
-      jwk as any,
-      spec.importAlg as any,
-      false,
-      ["verify"],
-    );
+    const cacheId = `${spec.verifyAlg}:${jwk.kty ?? ""}:${jwk.kid ?? ""}:${
+      typeof jwk.n === "string" ? jwk.n.slice(0, 24) : ""
+    }:${typeof jwk.x === "string" ? jwk.x.slice(0, 24) : ""}`;
+    let key = cryptoKeyCache.get(cacheId);
+    if (!key) {
+      key = await crypto.subtle.importKey(
+        "jwk",
+        jwk as any,
+        spec.importAlg as any,
+        false,
+        ["verify"],
+      );
+      if (cryptoKeyCache.size >= 256) cryptoKeyCache.clear();
+      cryptoKeyCache.set(cacheId, key);
+    }
     return await crypto.subtle.verify(
       spec.verifyAlg,
       key,
@@ -439,7 +467,7 @@ function candidatesFor(keys: OidcJwk[], kid: string | undefined, spec: Algorithm
     if (key.kty && key.kty !== spec.kty) return false;
     if (key.use && key.use !== "sig") return false;
     if (key.alg && key.alg !== specName(spec)) return false;
-    if (kid && key.kid && key.kid !== kid) return false;
+    if (kid && key.kid !== kid) return false;
     return true;
   });
 }
@@ -476,11 +504,8 @@ export function extractEmail(
   claims: Record<string, unknown>,
   claim: string,
 ): string {
-  for (const key of [claim, "email", "preferred_username", "upn"]) {
-    const value = claims[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
-  }
-  return "";
+  const value = claims[claim];
+  return typeof value === "string" ? value.trim() : "";
 }
 
 /** Quick structural check: a JWS compact token with three non-empty segments. */
@@ -527,7 +552,7 @@ export async function verifyOidcToken(
   }
 
   const exp = typeof payload.exp === "number" ? payload.exp : NaN;
-  if (!Number.isFinite(exp) || now >= exp + CLOCK_SKEW_SECONDS) {
+  if (!Number.isFinite(exp) || now > exp + 5) {
     throw new OidcError("token expired");
   }
   if (typeof payload.nbf === "number" && now + CLOCK_SKEW_SECONDS < payload.nbf) {
@@ -559,6 +584,9 @@ export async function verifyOidcToken(
     }
     if (verified) break;
     if (pass === false) {
+      const last = forceRefetchAt.get(discovery.jwks_uri) ?? 0;
+      if (Date.now() - last < JWKS_REFETCH_COOLDOWN_MS) break;
+      forceRefetchAt.set(discovery.jwks_uri, Date.now());
       jwks = await getJwks(discovery.jwks_uri, true);
       continue;
     }

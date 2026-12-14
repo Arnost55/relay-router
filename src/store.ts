@@ -353,10 +353,13 @@ export function pruneLogs(): number {
       if (n < 5000) break;
     }
     try {
-      db.run(
-        "DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events WHERE ts < ? LIMIT 5000)",
-        [cutoff],
-      );
+      for (let guard = 0; guard < 200; guard++) {
+        const n = db.run(
+          "DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events WHERE ts < ? LIMIT 5000)",
+          [cutoff],
+        ).changes;
+        if (n < 5000) break;
+      }
     } catch {
       /* ignore */
     }
@@ -773,7 +776,9 @@ export function insertAudit(input: AuditInput): void {
         input.outcome,
         input.principal ?? null,
         input.email ?? null,
-        JSON.stringify(input.groups ?? []),
+        input.groups && input.groups.length
+          ? JSON.stringify(input.groups)
+          : "[]",
         input.policy ?? null,
         input.detail ? input.detail.slice(0, 500) : null,
         input.ip ?? null,

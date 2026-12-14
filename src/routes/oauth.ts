@@ -1,9 +1,11 @@
 import { Hono } from "hono";
-import { adminAuth, authenticate, isAdmin } from "../auth";
+import { getCookie } from "hono/cookie";
+import { adminAuth, authenticate, isAdmin, SESSION_COOKIE_NAME } from "../auth";
 import {
   approveDevice,
   denyDevice,
   DeviceFlowError,
+  getDeviceInfoByUserCode,
   pollDeviceToken,
   refreshAccessToken,
   revokeToken,
@@ -12,7 +14,8 @@ import {
 } from "../device-flow";
 import { getOidcConfig } from "../oidc";
 import { publicOrigin } from "../oidc-login";
-import { insertAudit } from "../store";
+import { resolveOidcAccess } from "../policies";
+import { insertAudit, resolveDashboardSession } from "../store";
 
 type Dict = Record<string, unknown>;
 
@@ -143,12 +146,14 @@ oauth.post("/oauth/token", async (c) => {
     );
   } catch (error) {
     if (error instanceof DeviceFlowError) {
-      insertAudit({
-        event: "oauth.token",
-        outcome: "failure",
-        detail: error.code,
-        ip: clientIp(c),
-      });
+      if (error.code !== "authorization_pending") {
+        insertAudit({
+          event: "oauth.token",
+          outcome: "failure",
+          detail: error.code,
+          ip: clientIp(c),
+        });
+      }
       return oauthError(c, 400, error.code, error.message);
     }
     throw error;
@@ -196,23 +201,39 @@ oauth.post("/oauth/device/approve", adminAuth, async (c) => {
       return c.json({ ok: true, status: "denied" });
     }
     const auth = await authenticate(c);
-    const grant: DeviceGrant =
-      auth?.oidc
-        ? {
-            sub: auth.oidc.sub,
-            name: auth.name,
-            email: auth.oidc.email,
-            groups: auth.oidc.groups,
-            allowedModels: auth.allowedModels,
-            scope: "inference",
-          }
-        : {
-            sub: "admin",
-            name: "Admin device session",
-            groups: [],
-            allowedModels: [],
-            scope: "inference",
-          };
+    let grant: DeviceGrant;
+    if (auth?.oidc) {
+      grant = {
+        sub: auth.oidc.sub,
+        name: auth.name,
+        email: auth.oidc.email,
+        groups: auth.oidc.groups,
+        allowedModels: auth.allowedModels,
+        scope: "inference",
+      };
+    } else {
+      const cookie = getCookie(c, SESSION_COOKIE_NAME);
+      const session = cookie ? resolveDashboardSession(cookie) : null;
+      if (session) {
+        const access = resolveOidcAccess(session.groups, session.email ?? undefined);
+        grant = {
+          sub: session.principal,
+          name: session.email || session.principal,
+          email: session.email ?? undefined,
+          groups: session.groups,
+          allowedModels: access.allowedModels,
+          scope: "inference",
+        };
+      } else {
+        grant = {
+          sub: "admin",
+          name: "Admin device session",
+          groups: [],
+          allowedModels: [],
+          scope: "inference",
+        };
+      }
+    }
     approveDevice(userCode, grant);
     insertAudit({
       event: "oauth.device.approve",
@@ -327,11 +348,18 @@ function unauthorizedPage(oidcLoginEnabled: boolean): string {
   `);
 }
 
-function approvePage(userCode: string): string {
+function approvePage(
+  userCode: string,
+  info?: { clientId: string; scope: string; status: string } | null,
+): string {
   const escaped = escapeHtml(userCode);
+  const details = info
+    ? `<p class="mono" style="font-size:12px">Client: ${escapeHtml(info.clientId || "unknown")} · Scope: ${escapeHtml(info.scope || "default")} · Status: ${escapeHtml(info.status)}</p>`
+    : "";
   return page(`
     <h1>Authorize device</h1>
-    <p>Confirm the code shown in your device or terminal. Approving issues a scoped Relay token that expires in 1 hour.</p>
+    <p>Confirm the code shown in your device or terminal. Only approve if it matches. Approving issues a scoped Relay token that expires in 1 hour.</p>
+    ${details}
     <label for="code">Device code</label>
     <input id="code" value="${escaped}" placeholder="ABCD-EFGH" autocomplete="off" />
     <div class="row">
@@ -372,5 +400,6 @@ oauth.get("/device", async (c) => {
     const oidc = getOidcConfig();
     return c.html(unauthorizedPage(oidc.enabled && !!oidc.clientId));
   }
-  return c.html(approvePage(userCode));
+  const info = userCode ? getDeviceInfoByUserCode(userCode) : null;
+  return c.html(approvePage(userCode, info));
 });

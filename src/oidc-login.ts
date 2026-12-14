@@ -18,6 +18,13 @@ interface PendingLogin {
 function safeNext(next: string | undefined): string | undefined {
   if (!next) return undefined;
   if (!next.startsWith("/") || next.startsWith("//")) return undefined;
+  if (/[\\\x00-\x1f]/.test(next)) return undefined;
+  try {
+    const parsed = new URL(next, "https://relay.invalid");
+    if (parsed.origin !== "https://relay.invalid") return undefined;
+  } catch {
+    return undefined;
+  }
   return next;
 }
 
@@ -53,6 +60,7 @@ export function publicOrigin(c: Context): string {
   const configured = (process.env.PUBLIC_URL || "").trim().replace(/\/+$/, "");
   if (configured) return configured;
   const url = new URL(c.req.url);
+  if ((process.env.TRUST_PROXY || "").trim() !== "1") return url.origin;
   const proto = (c.req.header("x-forwarded-proto") || url.protocol.replace(":", ""))
     .split(",")[0]!
     .trim();
@@ -64,6 +72,15 @@ export function publicOrigin(c: Context): string {
     .split(",")[0]!
     .trim();
   return `${proto}://${host}`;
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "::1" ||
+    hostname === "[::1]"
+  );
 }
 
 export interface LoginStart {
@@ -96,7 +113,14 @@ export async function startOidcLogin(
   );
   const state = randomToken(24);
   const nonce = randomToken(24);
-  const redirectUri = `${publicOrigin(c)}/admin/oidc/callback`;
+  const origin = publicOrigin(c);
+  if (
+    !(process.env.PUBLIC_URL || "").trim() &&
+    !isLoopbackHost(new URL(origin).hostname)
+  ) {
+    throw new OidcError("PUBLIC_URL must be set for OIDC login");
+  }
+  const redirectUri = `${origin}/admin/oidc/callback`;
 
   cleanup();
   pending.set(state, {

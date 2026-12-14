@@ -31,12 +31,15 @@ const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const TOKEN_TTL_SECONDS = 3600;
 const DEFAULT_INTERVAL = 5;
 const MAX_DEVICES = 10_000;
+const MAX_REFRESHES = 10_000;
+const CLEANUP_INTERVAL_MS = 30_000;
 const USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ23456789";
 
 const devices = new Map<string, DeviceRecord>();
 const userCodes = new Map<string, string>();
 const refreshes = new Map<string, RefreshRecord>();
-const issuedKeyIds = new Set<string>();
+const issuedKeyIds = new Map<string, number>();
+let lastCleanup = 0;
 
 export class DeviceFlowError extends Error {
   code: string;
@@ -79,14 +82,27 @@ function generateUserCode(): string {
 
 function cleanup(): void {
   const now = Date.now();
+  if (
+    now - lastCleanup < CLEANUP_INTERVAL_MS &&
+    devices.size <= MAX_DEVICES &&
+    refreshes.size <= MAX_REFRESHES
+  ) {
+    return;
+  }
+  lastCleanup = now;
+  // Insertion order matches expiry order because TTLs are constant.
   for (const [hash, record] of devices) {
-    if (record.expiresAt <= now) {
-      devices.delete(hash);
-      userCodes.delete(normalizeUserCode(record.userCode));
-    }
+    if (record.expiresAt > now) break;
+    devices.delete(hash);
+    userCodes.delete(normalizeUserCode(record.userCode));
   }
   for (const [hash, record] of refreshes) {
-    if (record.expiresAt <= now) refreshes.delete(hash);
+    if (record.expiresAt > now) break;
+    refreshes.delete(hash);
+  }
+  for (const [id, expiresAt] of issuedKeyIds) {
+    if (expiresAt > now) break;
+    issuedKeyIds.delete(id);
   }
   while (devices.size > MAX_DEVICES) {
     const first = devices.keys().next().value;
@@ -94,6 +110,11 @@ function cleanup(): void {
     const record = devices.get(first);
     if (record) userCodes.delete(normalizeUserCode(record.userCode));
     devices.delete(first);
+  }
+  while (refreshes.size > MAX_REFRESHES) {
+    const first = refreshes.keys().next().value;
+    if (first === undefined) break;
+    refreshes.delete(first);
   }
 }
 
@@ -207,7 +228,7 @@ function issueTokens(grant: DeviceGrant): TokenPayload {
     expiresAt: new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString(),
   });
 
-  issuedKeyIds.add(key.id);
+  issuedKeyIds.set(key.id, Date.now() + TOKEN_TTL_SECONDS * 1000);
   const refreshToken = randomToken(32);
   refreshes.set(hashToken(refreshToken), {
     grant,
@@ -301,7 +322,7 @@ export function revokeAllDeviceTokens(): number {
     }
   }
   refreshes.clear();
-  for (const id of issuedKeyIds) {
+  for (const id of issuedKeyIds.keys()) {
     try {
       if (revokeApiKey(id)) revoked++;
     } catch {

@@ -158,7 +158,8 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_keys_prefix ON api_keys(prefix);
   CREATE INDEX IF NOT EXISTS idx_provider_keys_provider ON provider_keys(provider_id);
   CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(ts);
-  CREATE INDEX IF NOT EXISTS idx_audit_event_ts ON audit_events(event, ts);
-  CREATE INDEX IF NOT EXISTS idx_sessions_token ON dashboard_sessions(token_hash);
+  DROP INDEX IF EXISTS idx_audit_event_ts;
+  CREATE INDEX IF NOT EXISTS idx_audit_event_id ON audit_events(event, id);
+  DROP INDEX IF EXISTS idx_sessions_token;
   CREATE INDEX IF NOT EXISTS idx_sessions_expires ON dashboard_sessions(expires_at);
 `);

@@ -152,6 +152,7 @@ export const otelMiddleware: MiddlewareHandler = async (c, next) => {
       attr("relay.policy", auth?.oidcPolicy),
     ]);
 
+    if (buffer.length >= MAX_BUFFER) return;
     buffer.push({
       traceId,
       spanId,
@@ -162,9 +163,8 @@ export const otelMiddleware: MiddlewareHandler = async (c, next) => {
       attributes,
       statusCode: status >= 500 ? 2 : 1,
     });
-    if (buffer.length > MAX_BUFFER) buffer.shift();
     ensureTimer();
-    if (buffer.length >= FLUSH_THRESHOLD) void flushOtel();
+    if (buffer.length >= FLUSH_THRESHOLD && !flushInFlight) void flushOtel();
   } catch {
     /* tracing must never break requests */
   }

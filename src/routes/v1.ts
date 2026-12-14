@@ -110,13 +110,11 @@ v1.get("/models", async (c) => {
   const family = buildFamilyMetadata(catalog.models, mode, getAliasTier());
   const auth = c.get("auth") as ResolvedAuth | undefined;
 
-  const all = catalog.models
-    .filter(
-      (model) =>
-        isModelExposed(model, mode, hidden) &&
-        authAllowsModel(auth, model, mode, ids),
-    )
-    .map((model) => publicModel(model, mode, ids, family));
+  const visible = catalog.models.filter(
+    (model) =>
+      isModelExposed(model, mode, hidden) &&
+      authAllowsModel(auth, model, mode, ids),
+  );
 
   const rawLimit = Number(c.req.query("limit"));
   const limit =
@@ -127,19 +125,22 @@ v1.get("/models", async (c) => {
   const beforeId = c.req.query("before_id");
 
   let start = 0;
-  let end = all.length;
+  let end = visible.length;
   if (afterId) {
-    const index = all.findIndex((model) => model.id === afterId);
+    const index = visible.findIndex(
+      (model) => publicIdFor(model, mode, ids) === afterId,
+    );
     if (index >= 0) start = index + 1;
   }
   if (beforeId) {
-    const index = all.findIndex((model) => model.id === beforeId);
+    const index = visible.findIndex(
+      (model) => publicIdFor(model, mode, ids) === beforeId,
+    );
     if (index >= 0) end = Math.min(end, index);
   }
-  const page = all.slice(
-    start,
-    limit === null ? end : Math.min(end, start + limit),
-  );
+  const page = visible
+    .slice(start, limit === null ? end : Math.min(end, start + limit))
+    .map((model) => publicModel(model, mode, ids, family));
   const hasMore = limit !== null && start + page.length < end;
 
   return c.json({
