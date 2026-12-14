@@ -19,6 +19,9 @@ let issuer = "";
 let privateKey: CryptoKey;
 let otherPrivateKey: CryptoKey;
 let providerId = "";
+let pendingNonce = "";
+let pendingChallenge = "";
+let pendingGroups: string[] = ["relay-admins"];
 
 function b64url(bytes: Uint8Array): string {
   let binary = "";
@@ -84,6 +87,7 @@ async function configureOidc(policies: unknown[] = []) {
       oidc_config: {
         issuer,
         audience,
+        clientId: "relay-dashboard",
         groupsClaim: "groups",
         emailClaim: "email",
       },
@@ -105,7 +109,7 @@ beforeAll(async () => {
 
   idp = Bun.serve({
     port: 0,
-    fetch(req) {
+    async fetch(req) {
       const url = new URL(req.url);
       if (url.pathname === "/.well-known/openid-configuration") {
         return Response.json({
@@ -113,6 +117,34 @@ beforeAll(async () => {
           jwks_uri: `${issuer}/jwks`,
           authorization_endpoint: `${issuer}/authorize`,
           token_endpoint: `${issuer}/token`,
+        });
+      }
+      if (url.pathname === "/token" && req.method === "POST") {
+        const form = new URLSearchParams(await req.text());
+        const verifier = form.get("code_verifier") || "";
+        const digest = new Uint8Array(
+          await crypto.subtle.digest(
+            "SHA-256",
+            new TextEncoder().encode(verifier),
+          ),
+        );
+        if (
+          form.get("code") !== "test-code" ||
+          b64url(digest) !== pendingChallenge
+        ) {
+          return Response.json({ error: "invalid_grant" }, { status: 400 });
+        }
+        const idToken = await mint({
+          aud: "relay-dashboard",
+          nonce: pendingNonce,
+          groups: pendingGroups,
+          email: "ada@acme.test",
+        });
+        return Response.json({
+          id_token: idToken,
+          access_token: idToken,
+          token_type: "Bearer",
+          expires_in: 300,
         });
       }
       if (url.pathname === "/jwks") {
@@ -313,5 +345,79 @@ describe("OIDC authentication", () => {
     await expect(verifyOidcToken(token, { nonce: "wrong" })).rejects.toThrow(
       "nonce",
     );
+  });
+
+  test("dashboard OIDC login uses PKCE and sets an admin session", async () => {
+    await configureOidc([
+      {
+        name: "admins",
+        groups: ["relay-admins"],
+        allowed_models: ["*"],
+        admin: true,
+      },
+    ]);
+    pendingGroups = ["relay-admins"];
+
+    const methods = (await (
+      await app.request("/admin/auth-methods")
+    ).json()) as any;
+    expect(methods.oidc).toBe(true);
+
+    const login = await app.request("/admin/oidc/login", {
+      redirect: "manual",
+    });
+    expect(login.status).toBe(302);
+    const location = new URL(login.headers.get("location")!);
+    expect(location.pathname).toBe("/authorize");
+    expect(location.searchParams.get("client_id")).toBe("relay-dashboard");
+    expect(location.searchParams.get("code_challenge_method")).toBe("S256");
+    pendingNonce = location.searchParams.get("nonce")!;
+    pendingChallenge = location.searchParams.get("code_challenge")!;
+    const state = location.searchParams.get("state")!;
+
+    const callback = await app.request(
+      `/admin/oidc/callback?code=test-code&state=${encodeURIComponent(state)}`,
+      { redirect: "manual" },
+    );
+    expect(callback.status).toBe(302);
+    const setCookie = callback.headers.get("set-cookie") || "";
+    expect(setCookie).toContain("rc_session=");
+    const cookie = setCookie.split(";")[0]!;
+
+    const me = await app.request("/admin/me", { headers: { cookie } });
+    expect(me.status).toBe(200);
+    expect(((await me.json()) as any).authenticated).toBe(true);
+  });
+
+  test("dashboard OIDC login requires an admin policy", async () => {
+    await configureOidc([
+      { name: "eng", groups: ["eng"], allowed_models: ["*"] },
+    ]);
+    pendingGroups = ["eng"];
+    const login = await app.request("/admin/oidc/login", {
+      redirect: "manual",
+    });
+    const location = new URL(login.headers.get("location")!);
+    pendingNonce = location.searchParams.get("nonce")!;
+    pendingChallenge = location.searchParams.get("code_challenge")!;
+    const state = location.searchParams.get("state")!;
+
+    const callback = await app.request(
+      `/admin/oidc/callback?code=test-code&state=${encodeURIComponent(state)}`,
+      { redirect: "manual" },
+    );
+    expect(callback.status).toBe(403);
+    expect(callback.headers.get("set-cookie")).toBeNull();
+  });
+
+  test("dashboard OIDC callback rejects unknown state", async () => {
+    await configureOidc([
+      { name: "admins", groups: ["relay-admins"], allowed_models: ["*"], admin: true },
+    ]);
+    const callback = await app.request(
+      "/admin/oidc/callback?code=test-code&state=unknown",
+      { redirect: "manual" },
+    );
+    expect(callback.status).toBe(400);
   });
 });

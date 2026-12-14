@@ -30,7 +30,7 @@ Claude Desktop's Gateway settings map to these managed config keys:
 - Not for MCP: each MCP server has its own `headersHelper`.
 
 ### E2 — Identity-provider sign-in (OIDC) SSO
-**Status:** In progress — API token validation done, dashboard browser login next · **Complexity:** medium
+**Status:** Done (core) · **Complexity:** medium
 
 - Desktop is a **public PKCE client** (no client secret) using loopback redirect (`http://127.0.0.1:<port>/callback`).
 - Config is a single JSON string: `inferenceGatewayOidc` / newer `inferenceIdpOidc` (`clientId`, `issuer` without `/.well-known/...`, optional explicit authorize/token URLs, `scopes` default `openid profile email offline_access`, `bearerTokenType` `id_token` default or `access_token`, `resource`, `redirectPort`, `redirectHost`).
@@ -42,7 +42,7 @@ Claude Desktop's Gateway settings map to these managed config keys:
 - Google Workspace is **not usable** as the IdP here (token endpoint requires a client secret and Desktop sends none). Entra ID, Okta, Keycloak are supported targets.
 - Default-deny for IdP-derived keys: an empty group/allow-list must not mean "all models" (unlike manually created keys).
 
-**Implemented (Step 2):** `src/oidc.ts` (discovery + JWKS cache, RS/ES signature verification via WebCrypto, `iss`/`aud`/`exp`/`nbf`/`nonce`, group/email extraction), `src/policies.ts` (ordered group/domain policies, default-deny sentinel), Bearer-JWT auth on `/v1/*`, `/v1/models` allow-list filtering, Settings → Enterprise SSO UI, audit fields on auth (`oidc.sub`/`email`/`groups`). **Next:** dashboard OIDC authorization-code + PKCE login with the configured `clientId`/`clientSecret`.
+**Implemented (Steps 2–3):** `src/oidc.ts` (discovery + JWKS cache, RS/ES signature verification via WebCrypto, `iss`/`aud`/`exp`/`nbf`/`nonce`, group/email extraction), `src/policies.ts` (ordered group/domain policies, default-deny sentinel), Bearer-JWT auth on `/v1/*`, `/v1/models` allow-list filtering, Settings → Enterprise SSO UI, audit fields on auth (`oidc.sub`/`email`/`groups`). Dashboard login via `src/oidc-login.ts`: authorization code + PKCE S256, state/nonce with 10-min TTL, server-side code exchange, ID-token verification (audience = clientId), admin-policy gate, "Sign in with SSO" button gated by `/admin/auth-methods`. Remaining: per-user Relay key materialization (E6) and gateway-as-authorization-server for `interactive` (E3).
 
 ### E3 — Interactive sign-in (gateway as authorization server)
 **Status:** Research complete · **Complexity:** large

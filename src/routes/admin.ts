@@ -62,6 +62,11 @@ import { secretHint } from "../secrets";
 import { oidcPublicInfo, saveOidcConfig } from "../oidc";
 import { getOidcPolicies, setOidcPolicies } from "../policies";
 import {
+  completeOidcLogin,
+  OidcLoginError,
+  startOidcLogin,
+} from "../oidc-login";
+import {
   isSecureCookieEnabled,
   loginBlocked,
   recordLoginFailure,
@@ -111,6 +116,57 @@ admin.post("/login", async (c) => {
 admin.post("/logout", (c) => {
   deleteCookie(c, SESSION_COOKIE_NAME, { path: "/" });
   return c.json({ ok: true });
+});
+
+/* Public auth metadata + OIDC authorization-code flow (no session required). */
+
+admin.get("/auth-methods", (c) => {
+  const oidc = oidcPublicInfo();
+  return c.json({ oidc: oidc.enabled && !!oidc.clientId });
+});
+
+admin.get("/oidc/login", async (c) => {
+  try {
+    const { url } = await startOidcLogin(c);
+    return c.redirect(url, 302);
+  } catch (error) {
+    return c.text(
+      error instanceof Error ? error.message : "OIDC login unavailable",
+      503,
+    );
+  }
+});
+
+admin.get("/oidc/callback", async (c) => {
+  const idpError = c.req.query("error");
+  if (idpError) {
+    const description = c.req.query("error_description") || idpError;
+    return c.text(`OIDC sign-in was rejected: ${description}`, 400);
+  }
+  const code = c.req.query("code") || "";
+  const state = c.req.query("state") || "";
+  if (!code || !state) {
+    return c.text("OIDC callback is missing code or state", 400);
+  }
+  try {
+    await completeOidcLogin(code, state);
+    setCookie(c, SESSION_COOKIE_NAME, sessionToken, {
+      httpOnly: true,
+      sameSite: "Lax",
+      path: "/",
+      maxAge: 60 * 60 * 24 * 7,
+      secure: isSecureCookieEnabled(),
+    });
+    return c.redirect("/", 302);
+  } catch (error) {
+    if (error instanceof OidcLoginError && error.code === "forbidden") {
+      return c.text(`OIDC sign-in is not authorized: ${error.message}`, 403);
+    }
+    return c.text(
+      error instanceof Error ? error.message : "OIDC sign-in failed",
+      400,
+    );
+  }
 });
 
 /* -------------------------------------------------------------------------- */

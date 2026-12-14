@@ -224,6 +224,8 @@ Configure in **Settings → Enterprise SSO** (or env `OIDC_ISSUER`, `OIDC_AUDIEN
 
 `groups` supports `"*"` as a wildcard; `email_domains` matches the email domain; combine both for AND matching. `admin: true` grants dashboard/admin API access on top of the model list. The IdP `aud` must include one of the configured audiences (for Desktop, that is the Desktop `clientId`).
 
+**Dashboard sign-in:** set a Client ID (and secret if your IdP requires one) and register `<PUBLIC_URL>/admin/oidc/callback` as an allowed redirect URI. When enabled, the login screen shows **Sign in with SSO**. Relay sends an authorization-code + PKCE (`S256`) request with `state` and `nonce`, exchanges the code server-side, verifies the `id_token` (audience = Client ID, nonce, signature, `iss`/`exp`), and only creates a dashboard session when the account matches a policy with `"admin": true`. Set `PUBLIC_URL` when running behind a proxy so the redirect URI stays stable.
+
 ## Provider key pools
 
 Each provider can have multiple API keys (**Providers → Keys** in the dashboard, or `/admin/providers/:id/keys`). Keys are encrypted at rest, selected round-robin, and a key that returns 401/403/429 is quarantined for 60s and automatically rotated out. Providers without pooled keys fall back to their single configured key.

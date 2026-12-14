@@ -499,10 +499,11 @@ export function looksLikeJwt(token: string): boolean {
  */
 export async function verifyOidcToken(
   token: string,
-  options: { nonce?: string } = {},
+  options: { nonce?: string; audience?: string[] } = {},
 ): Promise<VerifiedOidcToken> {
   const cfg = getOidcConfig();
   if (!cfg.enabled) throw new OidcError("OIDC is not configured");
+  const expectedAudience = options.audience ?? cfg.audience;
 
   const parts = token.split(".");
   if (parts.length !== 3) throw new OidcError("malformed JWT");
@@ -524,7 +525,7 @@ export async function verifyOidcToken(
     : typeof payload.aud === "string"
       ? [payload.aud]
       : [];
-  if (!audValues.some((value) => cfg.audience.includes(value))) {
+  if (!audValues.some((value) => expectedAudience.includes(value))) {
     throw new OidcError("token audience mismatch");
   }
 

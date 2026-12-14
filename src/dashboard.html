@@ -343,6 +343,10 @@
       <div class="error-text" id="login-error"></div>
       <button class="btn primary block" type="submit" style="margin-top:10px">Unlock dashboard</button>
     </form>
+    <div id="oidc-login-wrap" class="hidden" style="margin-top:14px">
+      <div class="muted" style="font-size:12px;text-align:center;margin-bottom:10px">or</div>
+      <a class="btn block" id="oidc-login-btn" href="/admin/oidc/login">Sign in with SSO</a>
+    </div>
   </div>
 </div>
 
@@ -699,9 +703,17 @@ async function api(path, opts = {}) {
 /* =========================================================================
    Auth
    ========================================================================= */
+async function refreshAuthMethods() {
+  try {
+    const res = await fetch('/admin/auth-methods');
+    const data = res.ok ? await res.json() : null;
+    $('#oidc-login-wrap').classList.toggle('hidden', !(data && data.oidc));
+  } catch {}
+}
 function showLogin() {
   $('#app').classList.add('hidden');
   $('#login-screen').classList.remove('hidden');
+  void refreshAuthMethods();
   setTimeout(() => $('#login-key').focus(), 50);
 }
 function showApp(me) {
