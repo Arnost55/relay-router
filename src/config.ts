@@ -1,0 +1,69 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+const dataDir = process.env.DATA_DIR
+  ? process.env.DATA_DIR
+  : join(process.cwd(), "data");
+
+mkdirSync(dataDir, { recursive: true });
+
+function generateKey(): string {
+  return "sk-router-" + crypto.randomUUID().replace(/-/g, "");
+}
+
+const envMasterKey = (process.env.ROUTER_MASTER_KEY || "").trim();
+const masterKey = envMasterKey || generateKey();
+
+function stripTrailingSlash(value: string): string {
+  return value.replace(/\/+$/, "");
+}
+
+function numEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : fallback;
+}
+
+export const config = {
+  port: Number(process.env.PORT || 4000),
+  host: process.env.HOST || "0.0.0.0",
+  masterKey,
+  generatedMasterKey: !envMasterKey,
+  dataDir,
+  dbPath: join(dataDir, "router.db"),
+  commandCodeBase: stripTrailingSlash(
+    process.env.COMMANDCODE_BASE_URL || "https://api.commandcode.ai/provider/v1",
+  ),
+  commandCodeKey: (process.env.COMMANDCODE_API_KEY || "").trim(),
+  modelCacheTtlMs: Number(process.env.MODEL_CACHE_TTL_MS || 60_000),
+  version: "1.0.0",
+  // Governance / safety limits
+  maxBodyBytes: numEnv("MAX_BODY_BYTES", 10 * 1024 * 1024),
+  maxMessages: numEnv("MAX_MESSAGES", 1000),
+  upstreamTimeoutMs: numEnv("UPSTREAM_TIMEOUT_MS", 120_000),
+  rateLimitRpm: numEnv("RATE_LIMIT_RPM", 0),
+  logRetentionDays: numEnv("LOG_RETENTION_DAYS", 30),
+  logMaxRows: numEnv("LOG_MAX_ROWS", 0),
+  // Resilience & concurrency
+  maxConcurrentRequests: numEnv("MAX_CONCURRENT_REQUESTS", 0),
+  retryAttempts: numEnv("RETRY_ATTEMPTS", 2),
+  retryBaseMs: numEnv("RETRY_BASE_MS", 250),
+  breakerFailureThreshold: numEnv("BREAKER_FAILURE_THRESHOLD", 5),
+  breakerCooldownMs: numEnv("BREAKER_COOLDOWN_MS", 30_000),
+  // Cost & caching
+  responseCacheTtlMs: numEnv("RESPONSE_CACHE_TTL_MS", 0),
+  responseCacheMaxEntries: numEnv("RESPONSE_CACHE_MAX_ENTRIES", 1000),
+  responseCacheMaxBytes: numEnv("RESPONSE_CACHE_MAX_BYTES", 32 * 1024 * 1024),
+  metricsToken: (process.env.METRICS_TOKEN || "").trim(),
+  // Shared state (multi-instance): empty means per-instance memory
+  sharedStateUrl: (process.env.REDIS_URL || process.env.VALKEY_URL || "").trim(),
+} as const;
+
+if (config.generatedMasterKey) {
+  console.warn(
+    "[router] ROUTER_MASTER_KEY not set — generated a temporary key for this run:\n" +
+      `[router]   ${config.masterKey}\n` +
+      "[router] Set ROUTER_MASTER_KEY in your environment to keep it stable.",
+  );
+}

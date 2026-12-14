@@ -1,0 +1,690 @@
+import { db } from "./db";
+import { config } from "./config";
+import { encryptSecret } from "./secrets";
+import type { Provider, ProviderType, RequestLog } from "./types";
+
+/* Process-local settings cache: avoids a SQLite read + JSON.parse on every
+ * request (pricing, routing, hidden models, fallback chain). Single-instance
+ * only — external writers to the settings table won't invalidate this. */
+const settingsCache = new Map<string, unknown>();
+
+export const PROVIDER_TYPES: ProviderType[] = [
+  "commandcode",
+  "openai",
+  "anthropic",
+  "ollama",
+];
+
+/* -------------------------------------------------------------------------- */
+/* Providers                                                                  */
+/* -------------------------------------------------------------------------- */
+
+const PROVIDER_CACHE_MS = 5000;
+let providersCache: { at: number; rows: Provider[] } | null = null;
+
+function invalidateProviderCache(): void {
+  providersCache = null;
+}
+
+export function listProviders(): Provider[] {
+  if (providersCache && Date.now() - providersCache.at < PROVIDER_CACHE_MS) {
+    return providersCache.rows;
+  }
+  const rows = db
+    .query<Provider, []>(
+      "SELECT * FROM providers ORDER BY priority ASC, created_at ASC",
+    )
+    .all();
+  providersCache = { at: Date.now(), rows };
+  return rows;
+}
+
+export function getProvider(id: string): Provider | null {
+  if (providersCache) {
+    const cached = providersCache.rows.find((p) => p.id === id);
+    if (cached) return cached;
+  }
+  return (
+    db.query<Provider, [string]>("SELECT * FROM providers WHERE id = ?").get(id) ??
+    null
+  );
+}
+
+export interface ProviderInput {
+  name?: string;
+  type?: ProviderType;
+  base_url?: string;
+  api_key?: string;
+  enabled?: boolean | number;
+  priority?: number;
+}
+
+export function createProvider(input: ProviderInput): Provider {
+  const now = new Date().toISOString();
+  const provider: Provider = {
+    id: crypto.randomUUID(),
+    name: (input.name || "New provider").trim(),
+    type: PROVIDER_TYPES.includes(input.type as ProviderType)
+      ? (input.type as ProviderType)
+      : "openai",
+    base_url: (input.base_url || "").trim().replace(/\/+$/, ""),
+    api_key: encryptSecret(input.api_key ?? ""),
+    enabled: input.enabled === false || input.enabled === 0 ? 0 : 1,
+    priority:
+      typeof input.priority === "number" ? input.priority : 100,
+    created_at: now,
+  };
+  db.run(
+    "INSERT INTO providers (id, name, type, base_url, api_key, enabled, priority, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    [
+      provider.id,
+      provider.name,
+      provider.type,
+      provider.base_url,
+      provider.api_key,
+      provider.enabled,
+      provider.priority,
+      provider.created_at,
+    ],
+  );
+  invalidateProviderCache();
+  return provider;
+}
+
+export function updateProvider(id: string, input: ProviderInput): Provider | null {
+  const existing = getProvider(id);
+  if (!existing) return null;
+
+  const next: Provider = {
+    ...existing,
+    name: input.name !== undefined ? input.name.trim() : existing.name,
+    type:
+      input.type !== undefined && PROVIDER_TYPES.includes(input.type)
+        ? input.type
+        : existing.type,
+    base_url:
+      input.base_url !== undefined
+        ? input.base_url.trim().replace(/\/+$/, "")
+        : existing.base_url,
+    api_key:
+      input.api_key !== undefined
+        ? encryptSecret(input.api_key)
+        : existing.api_key,
+    enabled:
+      input.enabled === undefined
+        ? existing.enabled
+        : input.enabled === false || input.enabled === 0
+          ? 0
+          : 1,
+    priority:
+      typeof input.priority === "number" ? input.priority : existing.priority,
+  };
+
+  db.run(
+    "UPDATE providers SET name = ?, type = ?, base_url = ?, api_key = ?, enabled = ?, priority = ? WHERE id = ?",
+    [
+      next.name,
+      next.type,
+      next.base_url,
+      next.api_key,
+      next.enabled,
+      next.priority,
+      id,
+    ],
+  );
+  invalidateProviderCache();
+  return next;
+}
+
+export function deleteProvider(id: string): boolean {
+  const result = db.run("DELETE FROM providers WHERE id = ?", [id]);
+  invalidateProviderCache();
+  return result.changes > 0;
+}
+
+/** Persist a new provider order (priority = position * 10). */
+export function reorderProviders(ids: string[]): void {
+  const update = db.transaction(() => {
+    ids.forEach((id, index) => {
+      db.run("UPDATE providers SET priority = ? WHERE id = ?", [
+        (index + 1) * 10,
+        id,
+      ]);
+    });
+  });
+  update();
+  invalidateProviderCache();
+}
+
+export function seedDefaultProvider(): void {
+  const count = db
+    .query<{ c: number }, []>("SELECT COUNT(*) AS c FROM providers")
+    .get();
+  if (count && count.c > 0) return;
+
+  createProvider({
+    name: "Command Code",
+    type: "commandcode",
+    base_url: config.commandCodeBase,
+    api_key: config.commandCodeKey,
+    enabled: !!config.commandCodeKey,
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Settings (JSON key/value)                                                  */
+/* -------------------------------------------------------------------------- */
+
+export function getSetting<T>(key: string, fallback: T): T {
+  if (settingsCache.has(key)) return settingsCache.get(key) as T;
+
+  const row = db
+    .query<{ value: string }, [string]>("SELECT value FROM settings WHERE key = ?")
+    .get(key);
+  if (!row) {
+    settingsCache.set(key, fallback);
+    return fallback;
+  }
+  try {
+    const parsed = JSON.parse(row.value) as T;
+    settingsCache.set(key, parsed);
+    return parsed;
+  } catch {
+    settingsCache.set(key, fallback);
+    return fallback;
+  }
+}
+
+export function setSetting(key: string, value: unknown): void {
+  db.run(
+    "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    [key, JSON.stringify(value)],
+  );
+  settingsCache.set(key, value);
+}
+
+export function getHiddenModels(): Set<string> {
+  return new Set(getSetting<string[]>("hidden_models", []));
+}
+
+export function setHiddenModels(models: string[]): void {
+  setSetting("hidden_models", Array.from(new Set(models)));
+}
+
+export function setModelVisibility(slug: string, visible: boolean): void {
+  const hidden = getHiddenModels();
+  if (visible) hidden.delete(slug);
+  else hidden.add(slug);
+  setHiddenModels([...hidden]);
+}
+
+export function setModelsVisibility(slugs: string[], visible: boolean): void {
+  const hidden = getHiddenModels();
+  for (const slug of slugs) {
+    if (visible) hidden.delete(slug);
+    else hidden.add(slug);
+  }
+  setHiddenModels([...hidden]);
+}
+
+export function getFallbackChain(): string[] {
+  return getSetting<string[]>("fallback_chain", []);
+}
+
+export function setFallbackChain(chain: string[]): void {
+  setSetting(
+    "fallback_chain",
+    Array.from(new Set(chain.map((s) => s.trim()).filter(Boolean))),
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Logs                                                                       */
+/* -------------------------------------------------------------------------- */
+
+const AGG_TTL_MS = 5000;
+let statsCache: { at: number; includeTest: boolean; value: Stats } | null = null;
+let keyUsageCache: { at: number; value: Map<string, KeyUsage> } | null = null;
+const timeseriesCache = new Map<string, { at: number; value: TimeseriesPoint[] }>();
+const providerHealthCache = new Map<
+  string,
+  { at: number; value: ProviderHealth[] }
+>();
+
+function invalidateAggregates(): void {
+  statsCache = null;
+  keyUsageCache = null;
+  timeseriesCache.clear();
+  providerHealthCache.clear();
+}
+
+export interface LogInput {
+  method: string;
+  path: string;
+  model: string;
+  upstreamModel: string;
+  provider: string;
+  status: number;
+  ok: boolean;
+  latencyMs: number;
+  stream: boolean;
+  inputTokens: number;
+  outputTokens: number;
+  error?: string | null;
+  attempt?: number;
+  keyId?: string | null;
+  keyName?: string | null;
+  errorBody?: string | null;
+  costUsd?: number;
+  cached?: boolean;
+  requestId?: string | null;
+}
+
+export function insertLog(input: LogInput): number {
+  const result = db.run(
+    `INSERT INTO logs
+       (ts, method, path, model, upstream_model, provider, status, ok, latency_ms, stream, input_tokens, output_tokens, error, attempt, key_id, key_name, error_body, cost_usd, cached, request_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      new Date().toISOString(),
+      input.method,
+      input.path,
+      input.model,
+      input.upstreamModel,
+      input.provider,
+      input.status,
+      input.ok ? 1 : 0,
+      Math.max(0, Math.round(input.latencyMs)),
+      input.stream ? 1 : 0,
+      Math.max(0, Math.round(input.inputTokens || 0)),
+      Math.max(0, Math.round(input.outputTokens || 0)),
+      input.error ?? null,
+      input.attempt ?? 0,
+      input.keyId ?? null,
+      input.keyName ?? null,
+      input.errorBody ?? null,
+      input.costUsd ?? 0,
+      input.cached ? 1 : 0,
+      input.requestId ?? null,
+    ],
+  );
+  invalidateAggregates();
+  return Number(result.lastInsertRowid);
+}
+
+/** Delete old/overflow logs according to LOG_RETENTION_DAYS / LOG_MAX_ROWS. */
+export function pruneLogs(): number {
+  let deleted = 0;
+
+  if (config.logRetentionDays > 0) {
+    const cutoff = new Date(
+      Date.now() - config.logRetentionDays * 86_400_000,
+    ).toISOString();
+    // Delete in bounded chunks to avoid one long write lock.
+    for (let guard = 0; guard < 200; guard++) {
+      const n = db.run(
+        "DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE ts < ? LIMIT 5000)",
+        [cutoff],
+      ).changes;
+      deleted += n;
+      if (n < 5000) break;
+    }
+  }
+
+  if (config.logMaxRows > 0) {
+    const row = db
+      .query<{ m: number | null }, []>("SELECT MAX(id) AS m FROM logs")
+      .get();
+    const max = row?.m ?? 0;
+    if (max > config.logMaxRows) {
+      deleted += db.run("DELETE FROM logs WHERE id <= ?", [
+        max - config.logMaxRows,
+      ]).changes;
+    }
+  }
+
+  if (deleted > 0) invalidateAggregates();
+  return deleted;
+}
+
+/** List views omit the (potentially large) error_body; fetch it via getLog(id). */
+const LOG_LIST_COLUMNS =
+  "id, ts, method, path, model, upstream_model, provider, status, ok, latency_ms, stream, input_tokens, output_tokens, error, attempt, key_id, key_name, cost_usd, cached, request_id";
+
+export interface LogQuery {
+  limit?: number;
+  beforeId?: number;
+  model?: string;
+  provider?: string;
+  /** "ok" | "error" | numeric HTTP status */
+  status?: string;
+  /** free-text match over model / upstream / error / path */
+  q?: string;
+  since?: string;
+  until?: string;
+  includeTest?: boolean;
+}
+
+export function queryLogs(options: LogQuery = {}): RequestLog[] {
+  const where: string[] = [];
+  const params: unknown[] = [];
+
+  if (!options.includeTest) where.push("path <> '/admin/test'");
+  if (options.beforeId && options.beforeId > 0) {
+    where.push("id < ?");
+    params.push(options.beforeId);
+  }
+  if (options.model) {
+    where.push("model = ?");
+    params.push(options.model);
+  }
+  if (options.provider) {
+    where.push("provider = ?");
+    params.push(options.provider);
+  }
+  if (options.q) {
+    const like = `%${options.q}%`;
+    where.push(
+      "(model LIKE ? OR upstream_model LIKE ? OR error LIKE ? OR path LIKE ? OR key_name LIKE ?)",
+    );
+    params.push(like, like, like, like, like);
+  }
+  if (options.status) {
+    if (options.status === "ok") where.push("ok = 1");
+    else if (options.status === "error") where.push("ok = 0");
+    else if (/^\d+$/.test(options.status)) {
+      where.push("status = ?");
+      params.push(Number(options.status));
+    }
+  }
+  if (options.since) {
+    where.push("ts >= ?");
+    params.push(options.since);
+  }
+  if (options.until) {
+    where.push("ts <= ?");
+    params.push(options.until);
+  }
+
+  const limit = Math.min(Math.max(1, options.limit ?? 100), 2_000);
+  const sql = `SELECT ${LOG_LIST_COLUMNS} FROM logs ${
+    where.length ? "WHERE " + where.join(" AND ") : ""
+  } ORDER BY id DESC LIMIT ?`;
+  params.push(limit);
+
+  return db
+    .query<RequestLog, any[]>(sql)
+    .all(...(params as any[]));
+}
+
+export function getLog(id: number): RequestLog | null {
+  return (
+    db.query<RequestLog, [number]>("SELECT * FROM logs WHERE id = ?").get(id) ??
+    null
+  );
+}
+
+export function logsAfter(id: number, limit = 100): RequestLog[] {
+  return db
+    .query<RequestLog, [number, number]>(
+      `SELECT ${LOG_LIST_COLUMNS} FROM logs WHERE id > ? ORDER BY id ASC LIMIT ?`,
+    )
+    .all(id, Math.min(Math.max(1, limit), 500));
+}
+
+export function maxLogId(): number {
+  const row = db
+    .query<{ m: number | null }, []>("SELECT MAX(id) AS m FROM logs")
+    .get();
+  return row?.m ?? 0;
+}
+
+export interface Stats {
+  total: number;
+  success: number;
+  failed: number;
+  successRate: number;
+  avgLatency: number;
+  inputTokens: number;
+  outputTokens: number;
+  streamed: number;
+  last24h: number;
+  costUsd: number;
+  topModels: { model: string; count: number }[];
+  recentStatus: { status: number; count: number }[];
+}
+
+export function getStats(options: { includeTest?: boolean } = {}): Stats {
+  const includeTest = !!options.includeTest;
+  if (
+    statsCache &&
+    statsCache.includeTest === includeTest &&
+    Date.now() - statsCache.at < AGG_TTL_MS
+  ) {
+    return statsCache.value;
+  }
+  const test = includeTest ? "" : " AND path <> '/admin/test'";
+
+  const base = db
+    .query<
+      {
+        total: number;
+        success: number;
+        avgLatency: number | null;
+        inputTokens: number | null;
+        outputTokens: number | null;
+        streamed: number | null;
+        costUsd: number | null;
+      },
+      []
+    >(
+      `SELECT
+         COUNT(*) AS total,
+         COALESCE(SUM(ok), 0) AS success,
+         AVG(latency_ms) AS avgLatency,
+         COALESCE(SUM(input_tokens), 0) AS inputTokens,
+         COALESCE(SUM(output_tokens), 0) AS outputTokens,
+         COALESCE(SUM(stream), 0) AS streamed,
+         COALESCE(SUM(cost_usd), 0) AS costUsd
+       FROM logs WHERE 1=1${test}`,
+    )
+    .get();
+
+  const last24h =
+    db
+      .query<{ c: number }, [string]>(
+        `SELECT COUNT(*) AS c FROM logs WHERE ts >= ?${test}`,
+      )
+      .get(new Date(Date.now() - 86_400_000).toISOString())?.c ?? 0;
+
+  const topModels = db
+    .query<{ model: string; count: number }, [number]>(
+      `SELECT model, COUNT(*) AS count FROM logs
+       WHERE model <> ''${test} GROUP BY model ORDER BY count DESC LIMIT ?`,
+    )
+    .all(6);
+
+  const recentStatus = db
+    .query<{ status: number; count: number }, []>(
+      `SELECT status, COUNT(*) AS count FROM logs WHERE 1=1${test} GROUP BY status ORDER BY count DESC LIMIT 6`,
+    )
+    .all();
+
+  const total = base?.total ?? 0;
+  const success = base?.success ?? 0;
+
+  const result: Stats = {
+    total,
+    success,
+    failed: total - success,
+    successRate: total ? success / total : 0,
+    avgLatency: Math.round(base?.avgLatency ?? 0),
+    inputTokens: base?.inputTokens ?? 0,
+    outputTokens: base?.outputTokens ?? 0,
+    streamed: base?.streamed ?? 0,
+    last24h,
+    costUsd: base?.costUsd ?? 0,
+    topModels,
+    recentStatus,
+  };
+  statsCache = { at: Date.now(), includeTest, value: result };
+  return result;
+}
+
+export interface KeyUsage {
+  requests: number;
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/** Aggregate usage per client key, for the Clients dashboard. */
+export function getKeyUsageMap(): Map<string, KeyUsage> {
+  if (keyUsageCache && Date.now() - keyUsageCache.at < AGG_TTL_MS) {
+    return keyUsageCache.value;
+  }
+  const rows = db
+    .query<
+      {
+        key_id: string | null;
+        requests: number;
+        costUsd: number | null;
+        inputTokens: number | null;
+        outputTokens: number | null;
+      },
+      []
+    >(
+      `SELECT key_id,
+              COUNT(*) AS requests,
+              COALESCE(SUM(cost_usd), 0) AS costUsd,
+              COALESCE(SUM(input_tokens), 0) AS inputTokens,
+              COALESCE(SUM(output_tokens), 0) AS outputTokens
+       FROM logs
+       WHERE key_id IS NOT NULL
+       GROUP BY key_id`,
+    )
+    .all();
+
+  const map = new Map<string, KeyUsage>();
+  for (const row of rows) {
+    if (!row.key_id) continue;
+    map.set(row.key_id, {
+      requests: row.requests,
+      costUsd: row.costUsd ?? 0,
+      inputTokens: row.inputTokens ?? 0,
+      outputTokens: row.outputTokens ?? 0,
+    });
+  }
+  keyUsageCache = { at: Date.now(), value: map };
+  return map;
+}
+
+export interface TimeseriesPoint {
+  bucket: string;
+  requests: number;
+  errors: number;
+  avgLatency: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+}
+
+export function getTimeseries(hours = 24): TimeseriesPoint[] {
+  const window = Math.min(Math.max(1, hours), 24 * 30);
+  const cacheKey = String(window);
+  const cached = timeseriesCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < AGG_TTL_MS) return cached.value;
+  const cutoff = new Date(Date.now() - window * 3_600_000).toISOString();
+  const rows = db
+    .query<
+      {
+        bucket: string;
+        requests: number;
+        errors: number;
+        avgLatency: number | null;
+        inputTokens: number;
+        outputTokens: number;
+        costUsd: number;
+      },
+      [string]
+    >(
+      `SELECT substr(ts, 1, 13) AS bucket,
+              COUNT(*) AS requests,
+              COALESCE(SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END), 0) AS errors,
+              AVG(latency_ms) AS avgLatency,
+              COALESCE(SUM(input_tokens), 0) AS inputTokens,
+              COALESCE(SUM(output_tokens), 0) AS outputTokens,
+              COALESCE(SUM(cost_usd), 0) AS costUsd
+       FROM logs
+       WHERE ts >= ? AND path <> '/admin/test'
+       GROUP BY bucket
+       ORDER BY bucket ASC`,
+    )
+    .all(cutoff);
+
+  const points = rows.map((r) => ({
+    bucket: r.bucket,
+    requests: r.requests,
+    errors: r.errors,
+    avgLatency: Math.round(r.avgLatency ?? 0),
+    inputTokens: r.inputTokens,
+    outputTokens: r.outputTokens,
+    costUsd: r.costUsd ?? 0,
+  }));
+  timeseriesCache.set(cacheKey, { at: Date.now(), value: points });
+  return points;
+}
+
+export interface ProviderHealth {
+  provider: string;
+  requests: number;
+  success: number;
+  successRate: number;
+  avgLatency: number;
+  lastRequest: string | null;
+}
+
+export function getProviderHealth(minutes = 60): ProviderHealth[] {
+  const cacheKey = String(minutes);
+  const cached = providerHealthCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < AGG_TTL_MS) return cached.value;
+  const cutoff = new Date(Date.now() - minutes * 60_000).toISOString();
+  const rows = db
+    .query<
+      {
+        provider: string;
+        requests: number;
+        success: number;
+        avgLatency: number | null;
+        lastRequest: string | null;
+      },
+      [string]
+    >(
+      `SELECT provider,
+              COUNT(*) AS requests,
+              COALESCE(SUM(ok), 0) AS success,
+              AVG(latency_ms) AS avgLatency,
+              MAX(ts) AS lastRequest
+       FROM logs
+       WHERE ts >= ? AND path <> '/admin/test' AND provider <> ''
+       GROUP BY provider
+       ORDER BY requests DESC`,
+    )
+    .all(cutoff);
+
+  const health = rows.map((r) => ({
+    provider: r.provider,
+    requests: r.requests,
+    success: r.success,
+    successRate: r.requests ? r.success / r.requests : 0,
+    avgLatency: Math.round(r.avgLatency ?? 0),
+    lastRequest: r.lastRequest,
+  }));
+  providerHealthCache.set(cacheKey, { at: Date.now(), value: health });
+  return health;
+}
+
+export function clearLogs(): void {
+  db.run("DELETE FROM logs");
+  invalidateAggregates();
+}

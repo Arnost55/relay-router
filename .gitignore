@@ -1,0 +1,13 @@
+node_modules/
+data/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.local
+.DS_Store
+bun.lockb
+.commandcode/
+package-lock.json
+.verify*.ts
+test-out.txt

@@ -1,0 +1,37 @@
+services:
+  relay:
+    build: .
+    image: relay:local
+    container_name: relay
+    ports:
+      - "4000:4000"
+    environment:
+      ROUTER_MASTER_KEY: ${ROUTER_MASTER_KEY}
+      ROUTER_ENCRYPTION_KEY: ${ROUTER_ENCRYPTION_KEY:-}
+      COMMANDCODE_API_KEY: ${COMMANDCODE_API_KEY:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      LOGIN_MAX_FAILURES: ${LOGIN_MAX_FAILURES:-5}
+      LOGIN_WINDOW_MS: ${LOGIN_WINDOW_MS:-300000}
+      DATA_DIR: /data
+      PORT: 4000
+    volumes:
+      - relay-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "const p=process.env.PORT||4000;fetch('http://127.0.0.1:'+p+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  relay-data:
+    name: relay-data

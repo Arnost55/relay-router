@@ -1,0 +1,220 @@
+import { Hono } from "hono";
+import type { Context } from "hono";
+import { apiKeyAuth } from "../auth";
+import { executeMessages } from "../core";
+import {
+  anthropicSseToOpenAIChunks,
+  anthropicToOpenAIChat,
+  createOpenAIStreamState,
+  openaiToAnthropicRequest,
+} from "../openai-translate";
+
+type Dict = Record<string, any>;
+
+export const openai = new Hono();
+
+openai.use("*", apiKeyAuth);
+
+/** Forward Anthropic-specific request headers verbatim (betas, version, etc.). */
+export function forwardAnthropicHeaders(c: Context): Record<string, string> {
+  const out: Record<string, string> = {};
+  c.req.raw.headers.forEach((value, key) => {
+    const name = key.toLowerCase();
+    if (name.startsWith("anthropic-")) out[name] = value;
+  });
+  return out;
+}
+
+function badRequest(message: string, code = "invalid_request_error"): Response {
+  return Response.json(
+    { error: { message, type: "invalid_request_error", code } },
+    { status: 400, headers: { "content-type": "application/json" } },
+  );
+}
+
+/** Normalize an Anthropic-shaped error body into OpenAI's `{ error: {...} }`. */
+async function openAIError(
+  response: Response,
+): Promise<{ payload: Dict; status: number }> {
+  const status = response.status >= 400 && response.status <= 599 ? response.status : 502;
+  let message = `upstream returned HTTP ${status}`;
+  let type = "api_error";
+  let code = "upstream_error";
+  try {
+    const body = (await response.json()) as Dict;
+    const error = body?.error && typeof body.error === "object" ? body.error : body;
+    if (error && typeof error.message === "string" && error.message) message = error.message;
+    if (error && typeof error.type === "string" && error.type) {
+      type = error.type;
+      code = error.type;
+    }
+  } catch {
+    // Non-JSON upstream error body: keep the generic message.
+  }
+  return { payload: { error: { message, type, code } }, status };
+}
+
+function jsonResponse(payload: Dict, status: number): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function openAIStream(
+  upstream: ReadableStream<Uint8Array>,
+  model: string,
+): ReadableStream<Uint8Array> {
+  const reader = upstream.getReader();
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  const state = createOpenAIStreamState(model);
+
+  return new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let buffer = "";
+      const emit = (frame: string) => controller.enqueue(encoder.encode(frame));
+
+      const process = (raw: string) => {
+        let event = "";
+        const dataLines: string[] = [];
+        for (const line of raw.split("\n")) {
+          const trimmed = line.trim();
+          if (trimmed.startsWith("event:")) event = trimmed.slice(6).trim();
+          else if (trimmed.startsWith("data:")) dataLines.push(trimmed.slice(5).trim());
+        }
+        if (!dataLines.length) return;
+        const data = dataLines.join("\n");
+        if (data === "[DONE]") return;
+        let parsed: any;
+        try {
+          parsed = JSON.parse(data);
+        } catch {
+          return;
+        }
+        for (const frame of anthropicSseToOpenAIChunks(event, parsed, state)) emit(frame);
+      };
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let idx: number;
+          while ((idx = buffer.indexOf("\n\n")) >= 0) {
+            process(buffer.slice(0, idx));
+            buffer = buffer.slice(idx + 2);
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) process(buffer);
+      } catch (err) {
+        emit(
+          `data: ${JSON.stringify({
+            error: {
+              message: err instanceof Error ? err.message : String(err),
+              type: "api_error",
+              code: "stream_error",
+            },
+          })}\n\n`,
+        );
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {
+          /* already released */
+        }
+        emit("data: [DONE]\n\n");
+        try {
+          controller.close();
+        } catch {
+          /* already closed */
+        }
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* POST /v1/chat/completions                                                  */
+/* -------------------------------------------------------------------------- */
+
+openai.post("/chat/completions", async (c) => {
+  let body: Dict;
+  try {
+    body = (await c.req.json()) as Dict;
+  } catch {
+    return badRequest("invalid JSON body", "invalid_json");
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return badRequest("request body must be a JSON object");
+  }
+  if (typeof body.model !== "string" || !body.model.trim()) {
+    return badRequest("model is required", "model_required");
+  }
+  if (!Array.isArray(body.messages) || body.messages.length === 0) {
+    return badRequest("messages must be a non-empty array", "messages_required");
+  }
+
+  const model = body.model;
+  const anthropicBody = openaiToAnthropicRequest(body);
+
+  const response = await executeMessages(anthropicBody, {
+    path: "/v1/chat/completions",
+    headers: forwardAnthropicHeaders(c),
+    signal: c.req.raw.signal,
+    clientKey: c.get("auth"),
+  });
+
+  if (body.stream !== true) {
+    if (!response.ok) {
+      const { payload, status } = await openAIError(response);
+      return jsonResponse(payload, status);
+    }
+    let json: Dict;
+    try {
+      json = (await response.json()) as Dict;
+    } catch {
+      return jsonResponse(
+        {
+          error: {
+            message: "upstream returned an invalid JSON body",
+            type: "api_error",
+            code: "invalid_upstream_body",
+          },
+        },
+        502,
+      );
+    }
+    return c.json(anthropicToOpenAIChat(json, model));
+  }
+
+  if (!response.ok) {
+    const { payload, status } = await openAIError(response);
+    return jsonResponse(payload, status);
+  }
+  if (!response.body) {
+    return jsonResponse(
+      {
+        error: {
+          message: "upstream returned no stream body",
+          type: "api_error",
+          code: "no_stream_body",
+        },
+      },
+      502,
+    );
+  }
+
+  return new Response(openAIStream(response.body, model), {
+    status: 200,
+    headers: {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      "x-accel-buffering": "no",
+    },
+  });
+});

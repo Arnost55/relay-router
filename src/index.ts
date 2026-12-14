@@ -1,0 +1,171 @@
+import { Hono } from "hono";
+import { config } from "./config";
+import { db } from "./db";
+import { pruneLogs, seedDefaultProvider } from "./store";
+import { pruneRateLimits } from "./limits";
+import { renderMetrics } from "./metrics";
+import { corsMiddleware, securityHeaders } from "./middleware";
+import { v1 } from "./routes/v1";
+import { openai } from "./routes/openai";
+import { admin } from "./routes/admin";
+import { dashboard } from "./routes/dashboard";
+
+seedDefaultProvider();
+
+const app = new Hono();
+
+// Correlate requests across logs and responses.
+app.use("*", async (c, next) => {
+  const requestId = c.req.header("x-request-id") || crypto.randomUUID();
+  c.header("x-request-id", requestId);
+  await next();
+});
+
+app.use("*", securityHeaders);
+app.use("*", corsMiddleware);
+
+app.get("/health", (c) =>
+  c.json({
+    status: "ok",
+    version: config.version,
+    uptime: Math.round(process.uptime()),
+  }),
+);
+
+app.get("/livez", (c) => c.json({ status: "ok" }));
+
+app.get("/readyz", (c) => {
+  try {
+    db.query("SELECT 1 AS ok").get();
+    return c.json({ status: "ready", version: config.version });
+  } catch (err) {
+    return c.json(
+      { status: "unavailable", error: err instanceof Error ? err.message : String(err) },
+      503,
+    );
+  }
+});
+
+app.get("/metrics", (c) => {
+  if (config.metricsToken) {
+    const header = c.req.header("x-metrics-token");
+    const match = /^Bearer\s+(.+)$/i.exec(c.req.header("authorization") || "");
+    const bearer = match?.[1]?.trim();
+    if (header !== config.metricsToken && bearer !== config.metricsToken) {
+      return c.text("unauthorized", 401);
+    }
+  }
+  return c.body(renderMetrics(), 200, {
+    "content-type": "text/plain; version=0.0.4; charset=utf-8",
+  });
+});
+
+app.route("/v1", v1);
+app.route("/v1", openai);
+app.route("/admin", admin);
+app.route("/", dashboard);
+
+app.notFound((c) => {
+  if (c.req.path.startsWith("/v1/")) {
+    return c.json(
+      {
+        type: "error",
+        error: { type: "not_found_error", message: `no route for ${c.req.path}` },
+      },
+      404,
+    );
+  }
+  return c.json({ error: { message: "not found" } }, 404);
+});
+
+app.onError((err, c) => {
+  console.error("[router] unhandled error:", err);
+  return c.json(
+    { type: "error", error: { type: "api_error", message: err.message } },
+    500,
+  );
+});
+
+const server = Bun.serve({
+  port: config.port,
+  hostname: config.host,
+  fetch: app.fetch,
+  maxRequestBodySize: config.maxBodyBytes,
+  idleTimeout: 255,
+});
+
+// Periodic maintenance: prune old logs, checkpoint WAL, drop stale limiter state.
+// Defer the first prune so it never blocks the listening socket on startup.
+setTimeout(() => {
+  try {
+    pruneLogs();
+  } catch (err) {
+    console.error("[router] initial prune failed:", err);
+  }
+}, 5000).unref?.();
+
+const maintenance = setInterval(() => {
+  try {
+    pruneLogs();
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    db.exec("PRAGMA optimize;");
+    pruneRateLimits();
+  } catch (err) {
+    console.error("[router] maintenance failed:", err);
+  }
+}, 6 * 60 * 60 * 1000);
+(maintenance as { unref?: () => void }).unref?.();
+
+console.log(`
+  ┌──────────────────────────────────────────────┐
+   Relay · LLM gateway
+   ▸ listening   http://${config.host}:${server.port}
+   ▸ dashboard   http://localhost:${server.port}/
+   ▸ API         http://localhost:${server.port}/v1/messages
+   ▸ health      http://localhost:${server.port}/health
+  └──────────────────────────────────────────────┘
+`);
+
+if (config.generatedMasterKey) {
+  console.log(`  Master key (temporary): ${config.masterKey}\n`);
+}
+
+let shuttingDown = false;
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[router] ${signal} received — draining connections…`);
+
+  const force = setTimeout(() => {
+    console.error("[router] graceful shutdown timed out");
+    try {
+      db.close();
+    } catch {
+      /* ignore */
+    }
+    process.exit(1);
+  }, 10_000);
+  (force as { unref?: () => void }).unref?.();
+
+  try {
+    await server.stop(false);
+  } catch (err) {
+    console.error("[router] error stopping server:", err);
+  }
+  clearInterval(maintenance);
+  try {
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+  } catch {
+    /* ignore */
+  }
+  try {
+    db.close();
+  } catch {
+    /* ignore */
+  }
+  clearTimeout(force);
+  process.exit(0);
+}
+
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));

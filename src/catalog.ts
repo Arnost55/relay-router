@@ -1,0 +1,367 @@
+import { config } from "./config";
+import { pickProviderKey } from "./provider-keys";
+import { decryptSecret } from "./secrets";
+import { getState } from "./state";
+import { listProviders } from "./store";
+import type { Catalog, CatalogError, CatalogModel, Provider } from "./types";
+
+const NON_CHAT_PATTERN =
+  /(embed|embedding|whisper|tts|dall-?e|moderation|rerank|audio|transcribe|speech|image-1|stable-diffusion|sdxl|clip)/i;
+
+const SHARED_CATALOG_KEY = "relay:catalog";
+
+let cache: Catalog | null = null;
+let inflight: Promise<Catalog> | null = null;
+
+export function invalidateCatalog(): void {
+  cache = null;
+  void getState().del(SHARED_CATALOG_KEY).catch(() => {});
+}
+
+function normalizeBase(url: string): string {
+  return url.trim().replace(/\/+$/, "");
+}
+
+function authHeaders(provider: Provider): Record<string, string> {
+  const headers: Record<string, string> = { accept: "application/json" };
+  const pooled = pickProviderKey(provider.id);
+  const key = pooled?.apiKey ?? (provider.api_key ? decryptSecret(provider.api_key) : "");
+  if (key) {
+    headers.authorization = `Bearer ${key}`;
+    if (provider.type === "commandcode" || provider.type === "anthropic") {
+      headers["x-api-key"] = key;
+    }
+  }
+  return headers;
+}
+
+/** Strip an `org/` (or any single leading path segment) prefix to make a flat slug. */
+export function makeSlug(upstreamId: string): string {
+  const id = upstreamId.trim();
+  const slash = id.indexOf("/");
+  return slash === -1 ? id : id.slice(slash + 1);
+}
+
+function slugify(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function toIso(value: unknown): string {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    // Accept seconds or milliseconds.
+    const ms = value > 1e12 ? value : value * 1000;
+    const date = new Date(ms);
+    if (!Number.isNaN(date.getTime())) return date.toISOString();
+  }
+  if (typeof value === "string") {
+    const date = new Date(value);
+    if (!Number.isNaN(date.getTime())) return date.toISOString();
+  }
+  // Stable fallback so repeated calls don't churn created_at values.
+  return "2024-01-01T00:00:00.000Z";
+}
+
+interface RawModel {
+  id: string;
+  displayName: string;
+  createdAt: string;
+  description?: string;
+  maxInputTokens?: number;
+}
+
+function contextLength(obj: Record<string, unknown>): number | undefined {
+  const candidates = [
+    obj.max_input_tokens,
+    obj.context_length,
+    obj.context,
+    obj.max_context_length,
+    (obj.top_provider as Record<string, unknown> | undefined)?.context_length,
+  ];
+  for (const value of candidates) {
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function familyTier(id: string): string | undefined {
+  const match = /(haiku|sonnet|opus)/i.exec(id);
+  return match ? match[1]!.toLowerCase() : undefined;
+}
+
+function extractModels(payload: unknown): RawModel[] {
+  let rows: unknown[] = [];
+  if (Array.isArray(payload)) rows = payload;
+  else if (payload && typeof payload === "object") {
+    const obj = payload as Record<string, unknown>;
+    if (Array.isArray(obj.data)) rows = obj.data;
+    else if (Array.isArray(obj.models)) rows = obj.models;
+  }
+
+  const out: RawModel[] = [];
+  for (const row of rows) {
+    if (typeof row === "string") {
+      out.push({ id: row, displayName: row, createdAt: toIso(undefined) });
+      continue;
+    }
+    if (!row || typeof row !== "object") continue;
+    const obj = row as Record<string, unknown>;
+    const id =
+      (typeof obj.id === "string" && obj.id) ||
+      (typeof obj.name === "string" && obj.name) ||
+      (typeof obj.model === "string" && obj.model) ||
+      "";
+    if (!id) continue;
+    const display =
+      (typeof obj.display_name === "string" && obj.display_name) ||
+      (typeof obj.name === "string" && obj.name) ||
+      (typeof obj.title === "string" && obj.title) ||
+      id;
+    out.push({
+      id,
+      displayName: display,
+      createdAt: toIso(obj.created_at ?? obj.created),
+      description:
+        typeof obj.description === "string" ? obj.description : undefined,
+      maxInputTokens: contextLength(obj),
+    });
+  }
+  return out;
+}
+
+async function fetchJson(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = 6000,
+): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { headers, signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} from ${url}`);
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function discoverProvider(provider: Provider): Promise<RawModel[]> {
+  const base = normalizeBase(provider.base_url);
+  if (!base) throw new Error("no base_url configured");
+  const headers = authHeaders(provider);
+
+  try {
+    const payload = await fetchJson(`${base}/models`, headers);
+    return extractModels(payload);
+  } catch (err) {
+    // Ollama also exposes a native tag listing.
+    if (provider.type === "ollama") {
+      const nativeBase = base.replace(/\/v1$/, "");
+      const payload = await fetchJson(`${nativeBase}/api/tags`, headers);
+      return extractModels(payload);
+    }
+    throw err;
+  }
+}
+
+export interface ProbeResult {
+  ok: boolean;
+  modelCount: number;
+  error?: string;
+  latencyMs: number;
+}
+
+/** Probe a provider's `/models` endpoint without touching the catalog cache. */
+export async function probeProvider(provider: Provider): Promise<ProbeResult> {
+  const started = Date.now();
+  try {
+    const raw = await discoverProvider(provider);
+    return { ok: true, modelCount: raw.length, latencyMs: Date.now() - started };
+  } catch (err) {
+    return {
+      ok: false,
+      modelCount: 0,
+      error: err instanceof Error ? err.message : String(err),
+      latencyMs: Date.now() - started,
+    };
+  }
+}
+
+const TYPE_PRIORITY: Record<Provider["type"], number> = {
+  commandcode: 0,
+  anthropic: 1,
+  openai: 2,
+  ollama: 3,
+};
+
+async function buildCatalog(): Promise<Catalog> {
+  const providers = listProviders()
+    .filter((p) => p.enabled)
+    .sort((a, b) => {
+      const priority = (a.priority ?? 100) - (b.priority ?? 100);
+      if (priority !== 0) return priority;
+      const pa = TYPE_PRIORITY[a.type] ?? 9;
+      const pb = TYPE_PRIORITY[b.type] ?? 9;
+      return pa - pb || a.name.localeCompare(b.name);
+    });
+
+  const errors: CatalogError[] = [];
+  const models: CatalogModel[] = [];
+  const bySlug = new Map<string, CatalogModel>();
+  const byUpstreamId = new Map<string, CatalogModel>();
+  const usedSlugs = new Set<string>();
+
+  const results = await Promise.all(
+    providers.map(async (provider) => {
+      try {
+        return { provider, raw: await discoverProvider(provider) };
+      } catch (err) {
+        errors.push({
+          providerId: provider.id,
+          providerName: provider.name,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return { provider, raw: [] as RawModel[] };
+      }
+    }),
+  );
+
+  for (const { provider, raw } of results) {
+    for (const item of raw) {
+      if (NON_CHAT_PATTERN.test(item.id)) continue;
+
+      let slug = makeSlug(item.id);
+      if (!slug) continue;
+
+      // Handle collisions across providers without losing either model.
+      if (usedSlugs.has(slug)) {
+        const existing = bySlug.get(slug);
+        if (existing && existing.upstreamId === item.id) continue;
+        slug = `${slug}-${slugify(provider.name) || provider.id.slice(0, 6)}`;
+      }
+      let unique = slug;
+      let suffix = 2;
+      while (usedSlugs.has(unique)) unique = `${slug}-${suffix++}`;
+
+      const model: CatalogModel = {
+        slug: unique,
+        upstreamId: item.id,
+        providerId: provider.id,
+        providerName: provider.name,
+        displayName: item.displayName || item.id,
+        createdAt: item.createdAt,
+        description: item.description,
+        maxInputTokens: item.maxInputTokens,
+        supports1m:
+          item.maxInputTokens !== undefined ? item.maxInputTokens >= 1_000_000 : undefined,
+        familyTier: familyTier(item.id),
+      };
+      usedSlugs.add(unique);
+      bySlug.set(unique, model);
+      if (!byUpstreamId.has(item.id)) byUpstreamId.set(item.id, model);
+      models.push(model);
+    }
+  }
+
+  models.sort((a, b) => a.slug.localeCompare(b.slug));
+
+  return { at: Date.now(), models, bySlug, byUpstreamId, errors };
+}
+
+/** Wire shape for the shared cache: `Catalog` minus the derived Maps. */
+export interface CatalogCache {
+  at: number;
+  models: CatalogModel[];
+  errors: CatalogError[];
+}
+
+export function serializeCatalog(catalog: Catalog): CatalogCache {
+  return { at: catalog.at, models: catalog.models, errors: catalog.errors };
+}
+
+export function hydrateCatalog(shape: CatalogCache): Catalog {
+  const models = Array.isArray(shape.models)
+    ? shape.models.filter((m): m is CatalogModel => !!m && typeof m.slug === "string")
+    : [];
+  const bySlug = new Map<string, CatalogModel>();
+  const byUpstreamId = new Map<string, CatalogModel>();
+  for (const model of models) {
+    bySlug.set(model.slug, model);
+    if (!byUpstreamId.has(model.upstreamId)) byUpstreamId.set(model.upstreamId, model);
+  }
+  return {
+    at: Number.isFinite(shape.at) ? shape.at : Date.now(),
+    models,
+    bySlug,
+    byUpstreamId,
+    errors: Array.isArray(shape.errors) ? shape.errors : [],
+  };
+}
+
+async function readSharedCatalog(): Promise<Catalog | null> {
+  try {
+    const shape = await getState().getJson<CatalogCache>(SHARED_CATALOG_KEY);
+    if (!shape || typeof shape !== "object" || !Array.isArray(shape.models)) {
+      return null;
+    }
+    if (!Number.isFinite(shape.at) || Date.now() - shape.at >= config.modelCacheTtlMs) {
+      return null;
+    }
+    return hydrateCatalog(shape);
+  } catch {
+    return null;
+  }
+}
+
+async function writeSharedCatalog(catalog: Catalog): Promise<void> {
+  try {
+    await getState().setJson(
+      SHARED_CATALOG_KEY,
+      serializeCatalog(catalog),
+      config.modelCacheTtlMs,
+    );
+  } catch {
+    /* shared cache is best-effort */
+  }
+}
+
+interface CatalogSource {
+  catalog: Catalog;
+  shared: boolean;
+}
+
+export async function getCatalog(force = false): Promise<Catalog> {
+  if (!force && cache && Date.now() - cache.at < config.modelCacheTtlMs) {
+    return cache;
+  }
+  if (inflight) return inflight;
+
+  inflight = (async (): Promise<CatalogSource> => {
+    if (!force) {
+      const shared = await readSharedCatalog();
+      if (shared) return { catalog: shared, shared: true };
+    }
+    return { catalog: await buildCatalog(), shared: false };
+  })()
+    .then(async (source) => {
+      cache = source.catalog;
+      if (!source.shared) await writeSharedCatalog(source.catalog);
+      return source.catalog;
+    })
+    .catch((err) => {
+      if (cache) return cache;
+      throw err;
+    })
+    .finally(() => {
+      inflight = null;
+    });
+
+  return inflight;
+}
+

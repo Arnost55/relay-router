@@ -1,0 +1,650 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Hono } from "hono";
+
+// Configure the app *before* importing modules that read config at load time.
+const dataDir = mkdtempSync(join(tmpdir(), "relay-test-"));
+process.env.DATA_DIR = dataDir;
+process.env.ROUTER_MASTER_KEY = "test-key";
+process.env.MODEL_CACHE_TTL_MS = "1";
+process.env.ROUTER_ENCRYPTION_KEY = "integration-encryption-key";
+
+const { db } = await import("../src/db");
+const store = await import("../src/store");
+const { getCatalog, invalidateCatalog } = await import("../src/catalog");
+const { v1 } = await import("../src/routes/v1");
+const { admin } = await import("../src/routes/admin");
+
+let lastHeaders: Record<string, string> = {};
+let lastCatalogAuth = "";
+let server: ReturnType<typeof Bun.serve>;
+
+const app = new Hono();
+app.route("/v1", v1);
+app.route("/admin", admin);
+
+const auth = { "x-api-key": "test-key" };
+
+beforeAll(async () => {
+  server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === "/_last") return Response.json(lastHeaders);
+      if (url.pathname === "/_last-auth") return Response.json(lastCatalogAuth);
+      if (url.pathname === "/v1/messages") {
+        lastHeaders = Object.fromEntries(req.headers.entries());
+      }
+
+      if (url.pathname === "/v1/models") {
+        lastCatalogAuth = req.headers.get("authorization") || "";
+        return Response.json({
+          data: [
+            {
+              id: "acme/claude-sonnet-mock",
+              name: "Claude Sonnet Mock",
+              description: "A mock Claude",
+              max_input_tokens: 1_000_000,
+            },
+            { id: "acme/claude-bad", name: "Bad Claude" },
+            { id: "z-ai/glm-4.6", name: "GLM 4.6" },
+          ],
+        });
+      }
+
+      if (url.pathname === "/v1/messages/count_tokens") {
+        return Response.json({ input_tokens: 42 });
+      }
+
+      if (url.pathname === "/v1/chat/completions") {
+        const body = (await req.json()) as any;
+        if (body.stream) {
+          const encoder = new TextEncoder();
+          const frames = [
+            `data: ${JSON.stringify({ choices: [{ delta: { content: "Hello" } }] })}\n\n`,
+            `data: ${JSON.stringify({ choices: [{ delta: { content: " world" } }] })}\n\n`,
+            `data: ${JSON.stringify({
+              choices: [{ delta: {}, finish_reason: "stop" }],
+              usage: { prompt_tokens: 10, completion_tokens: 2 },
+            })}\n\n`,
+            "data: [DONE]\n\n",
+          ];
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                for (const frame of frames) controller.enqueue(encoder.encode(frame));
+                controller.close();
+              },
+            }),
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        }
+        return Response.json({
+          choices: [{ message: { content: "Hello world" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 10, completion_tokens: 2 },
+        });
+      }
+
+      if (url.pathname === "/v1/messages") {
+        const body = (await req.json()) as any;
+        if (String(body.model).includes("claude-bad")) {
+          return new Response(
+            JSON.stringify({
+              type: "error",
+              error: { type: "invalid_request_error", message: "upstream says no" },
+            }),
+            { status: 400, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (body.stream) {
+          const encoder = new TextEncoder();
+          const frames = [
+            `event: message_start\ndata: ${JSON.stringify({
+              type: "message_start",
+              message: {
+                id: "msg_mock",
+                type: "message",
+                role: "assistant",
+                model: body.model,
+                content: [],
+                stop_reason: null,
+                stop_sequence: null,
+                usage: { input_tokens: 5, output_tokens: 0 },
+              },
+            })}\n\n`,
+            `event: content_block_start\ndata: ${JSON.stringify({
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "text", text: "" },
+            })}\n\n`,
+            `event: content_block_delta\ndata: ${JSON.stringify({
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: "claude-stream" },
+            })}\n\n`,
+            `event: content_block_stop\ndata: ${JSON.stringify({
+              type: "content_block_stop",
+              index: 0,
+            })}\n\n`,
+            `event: message_delta\ndata: ${JSON.stringify({
+              type: "message_delta",
+              delta: { stop_reason: "end_turn", stop_sequence: null },
+              usage: { output_tokens: 2 },
+            })}\n\n`,
+            `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+          ];
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                for (const frame of frames) controller.enqueue(encoder.encode(frame));
+                controller.close();
+              },
+            }),
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        }
+        return Response.json({
+          id: "msg_mock",
+          type: "message",
+          role: "assistant",
+          model: body.model,
+          content: [{ type: "text", text: "ok" }],
+          stop_reason: "end_turn",
+          stop_sequence: null,
+          usage: { input_tokens: 3, output_tokens: 1 },
+        });
+      }
+
+      return new Response("not found", { status: 404 });
+    },
+  });
+
+  store.createProvider({
+    name: "Mock",
+    type: "commandcode",
+    base_url: `http://127.0.0.1:${server.port}/v1`,
+    api_key: "mock-key",
+    enabled: true,
+  });
+  invalidateCatalog();
+  await getCatalog(true);
+});
+
+afterAll(() => {
+  try {
+    server.stop(true);
+  } catch {
+    /* ignore */
+  }
+  // Do not close db: test files share the process/module cache, and other
+  // suites still use it. The preload setup removes the temp dir on exit.
+  try {
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch {
+    /* ignore */
+  }
+});
+
+describe("wire fidelity integration", () => {
+  test("forwards anthropic-beta and anthropic-version to a native upstream", async () => {
+    const res = await app.request("/v1/messages", {
+      method: "POST",
+      headers: {
+        ...auth,
+        "content-type": "application/json",
+        "anthropic-beta": "context-1m-2025-08-07",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-mock",
+        max_tokens: 16,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(res.status).toBe(200);
+
+    const seen = (await (
+      await fetch(`http://127.0.0.1:${server.port}/_last`)
+    ).json()) as Record<string, string>;
+    expect(seen["anthropic-beta"]).toBe("context-1m-2025-08-07");
+    expect(seen["anthropic-version"]).toBeDefined();
+  });
+
+  test("/v1/models exposes Claude-visible metadata", async () => {
+    const res = await app.request("/v1/models", { headers: auth });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as any;
+    const model = json.data.find((m: any) => m.id === "claude-sonnet-mock");
+    expect(model.description).toBe("A mock Claude");
+    expect(model.max_input_tokens).toBe(1_000_000);
+    expect(model.supports_1m).toBe(true);
+    expect(model.anthropic_family_tier).toBe("sonnet");
+  });
+
+  test("returns native upstream error bodies verbatim", async () => {
+    const res = await app.request("/v1/messages", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-bad",
+        max_tokens: 8,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(res.status).toBe(400);
+    const text = await res.text();
+    expect(text).toContain("upstream says no");
+  });
+
+  test("count_tokens proxies to the native upstream value", async () => {
+    const res = await app.request("/v1/messages/count_tokens", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-sonnet-mock",
+        messages: [{ role: "user", content: "hello" }],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as any;
+    expect(json.input_tokens).toBe(42);
+  });
+
+  test("open-weight streaming flows through the app with a non-zero input estimate", async () => {
+    const res = await app.request("/v1/messages", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "glm-4.6",
+        max_tokens: 16,
+        stream: true,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain("event: message_start");
+    expect(text).toContain("text_delta");
+    expect(text).toContain("Hello");
+    expect(text).toContain("event: message_stop");
+    expect(text).not.toContain('"input_tokens":0');
+  });
+
+  test("Claude streaming is passed through untouched", async () => {
+    const res = await app.request("/v1/messages", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-sonnet-mock",
+        max_tokens: 16,
+        stream: true,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain("event: message_start");
+    expect(text).toContain("claude-stream");
+    expect(text).toContain("event: message_stop");
+  });
+
+  test("client keys enforce model allow-lists, attribute logs, and revoke", async () => {
+    const keys = await import("../src/keys");
+    const created = keys.createApiKey({
+      name: "Allowlist key",
+      scope: "inference",
+      allowedModels: ["glm-*"],
+    });
+    const keyed = {
+      "x-api-key": created.secret,
+      "content-type": "application/json",
+    };
+
+    const allowed = await app.request("/v1/messages", {
+      method: "POST",
+      headers: keyed,
+      body: JSON.stringify({
+        model: "glm-4.6",
+        max_tokens: 8,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(allowed.status).toBe(200);
+
+    const forbidden = await app.request("/v1/messages", {
+      method: "POST",
+      headers: keyed,
+      body: JSON.stringify({
+        model: "claude-sonnet-mock",
+        max_tokens: 8,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(forbidden.status).toBe(403);
+    const forbiddenBody = (await forbidden.json()) as any;
+    expect(forbiddenBody.error.type).toBe("permission_error");
+
+    const logsRes = await app.request("/admin/logs?limit=10", { headers: auth });
+    const logs = (await logsRes.json()) as any;
+    expect(
+      logs.logs.some((l: any) => l.key_name === "Allowlist key"),
+    ).toBe(true);
+
+    keys.revokeApiKey(created.key.id);
+    const revoked = await app.request("/v1/messages", {
+      method: "POST",
+      headers: keyed,
+      body: JSON.stringify({
+        model: "glm-4.6",
+        max_tokens: 8,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(revoked.status).toBe(401);
+  });
+
+  test("hidden models are not routable via /v1", async () => {
+    store.setModelVisibility("glm-4.6", false);
+    try {
+      const res = await app.request("/v1/messages", {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "glm-4.6",
+          max_tokens: 8,
+          messages: [{ role: "user", content: "hi" }],
+        }),
+      });
+      expect(res.status).toBe(404);
+      const body = (await res.json()) as any;
+      expect(body.error.type).toBe("not_found_error");
+    } finally {
+      store.setModelVisibility("glm-4.6", true);
+    }
+  });
+
+  test("rate limiter consumes tokens and reports retry-after", async () => {
+    const limits = await import("../src/limits");
+    limits.resetRateLimits();
+    expect(limits.takeToken("limit-key", 2, 1000).ok).toBe(true);
+    expect(limits.takeToken("limit-key", 2, 1000).ok).toBe(true);
+    const third = limits.takeToken("limit-key", 2, 1000);
+    expect(third.ok).toBe(false);
+    expect(third.retryAfter).toBeGreaterThan(0);
+  });
+
+  test("admin log filters, detail with error body, CSV export, and test-traffic exclusion", async () => {
+    const fail = await app.request("/v1/messages", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-bad",
+        max_tokens: 8,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(fail.status).toBe(400);
+
+    const errRes = await app.request("/admin/logs?status=error&limit=50", {
+      headers: auth,
+    });
+    const errJson = (await errRes.json()) as any;
+    expect(errJson.logs.length).toBeGreaterThan(0);
+    expect(errJson.logs.every((l: any) => l.ok === 0)).toBe(true);
+
+    const target = errJson.logs.find((l: any) => l.model === "claude-bad");
+    expect(target).toBeTruthy();
+
+    const detail = await app.request("/admin/logs/" + target.id, {
+      headers: auth,
+    });
+    const detailJson = (await detail.json()) as any;
+    expect(detailJson.log.error).toContain("upstream says no");
+    expect(detailJson.log.error_body).toContain("upstream says no");
+
+    const csv = await app.request("/admin/logs/export.csv?limit=10", {
+      headers: auth,
+    });
+    expect(csv.status).toBe(200);
+    expect(csv.headers.get("content-type") || "").toContain("text/csv");
+    expect(await csv.text()).toContain("id,ts,model");
+
+    // Test pings are excluded from default stats but visible when asked.
+    const before = (await (await app.request("/admin/stats", { headers: auth })).json() as any)
+      .stats.total;
+    const ping = await app.request("/admin/models/test", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ model: "glm-4.6" }),
+    });
+    expect(ping.status).toBe(200);
+    const after = (await (await app.request("/admin/stats", { headers: auth })).json() as any)
+      .stats.total;
+    const withTest = (
+      await (
+        await app.request("/admin/stats?include_test=1", { headers: auth })
+      ).json() as any
+    ).stats.total;
+    expect(after).toBe(before);
+    expect(withTest).toBeGreaterThan(after);
+  });
+
+  test("provider probe, reorder, bulk visibility, and timeseries", async () => {
+    const providers = (
+      await (
+        await app.request("/admin/providers", { headers: auth })
+      ).json() as any
+    ).providers;
+    const mock = providers.find((p: any) => p.name === "Mock");
+    expect(mock).toBeTruthy();
+
+    const probeRes = await app.request("/admin/providers/test", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ id: mock.id }),
+    });
+    const probe = (await probeRes.json()) as any;
+    expect(probe.ok).toBe(true);
+    expect(probe.modelCount).toBeGreaterThanOrEqual(3);
+
+    const reorder = await app.request("/admin/providers/reorder", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ ids: [mock.id] }),
+    });
+    expect(reorder.status).toBe(200);
+
+    const bulkHide = await app.request("/admin/models/visibility/bulk", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ providerId: mock.id, visible: false }),
+    });
+    expect(bulkHide.status).toBe(200);
+    const hidden = (await (
+      await app.request("/v1/models", { headers: auth })
+    ).json() as any).data;
+    expect(hidden.length).toBe(0);
+
+    await app.request("/admin/models/visibility/bulk", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ providerId: mock.id, visible: true }),
+    });
+    const visible = (await (
+      await app.request("/v1/models", { headers: auth })
+    ).json() as any).data;
+    expect(visible.length).toBeGreaterThan(0);
+
+    const tsRes = await app.request("/admin/stats/timeseries?hours=24", {
+      headers: auth,
+    });
+    const ts = (await tsRes.json()) as any;
+    expect(Array.isArray(ts.points)).toBe(true);
+  });
+
+  test("cost tracking, per-key budgets, and exact response cache", async () => {
+    const { config } = await import("../src/config");
+    const keys = await import("../src/keys");
+
+    await app.request("/admin/settings", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model_prices: { "glm-4.6": { input: 1000, output: 2000 } },
+      }),
+    });
+
+    const call = (message: string) =>
+      app.request("/v1/messages", {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "glm-4.6",
+          max_tokens: 16,
+          messages: [{ role: "user", content: message }],
+        }),
+      });
+
+    const first = await call("cost check");
+    expect(first.status).toBe(200);
+
+    const logs = (await (
+      await app.request("/admin/logs?model=glm-4.6&limit=50", { headers: auth })
+    ).json() as any).logs;
+    const priced = logs.find((l: any) => l.cached === 0 && l.cost_usd > 0);
+    expect(priced).toBeTruthy();
+    // 10 input @ $1000/1M + 2 output @ $2000/1M = 0.014
+    expect(priced.cost_usd).toBeCloseTo(0.014, 5);
+
+    const stats = (await (
+      await app.request("/admin/stats", { headers: auth })
+    ).json() as any).stats;
+    expect(stats.costUsd).toBeGreaterThan(0);
+
+    // Exact-match cache (tenant-scoped).
+    (config as any).responseCacheTtlMs = 60_000;
+    const miss = await call("cache me");
+    expect(miss.status).toBe(200);
+    expect(miss.headers.get("x-router-cache")).toBeNull();
+    const hit = await call("cache me");
+    expect(hit.status).toBe(200);
+    expect(hit.headers.get("x-router-cache")).toBe("hit");
+
+    const cacheLogs = (await (
+      await app.request("/admin/logs?provider=cache&limit=5", { headers: auth })
+    ).json() as any).logs;
+    expect(cacheLogs.some((l: any) => l.cached === 1)).toBe(true);
+
+    // Budget enforcement: first request accrues spend, second is blocked.
+    const budgetKey = keys.createApiKey({
+      name: "Budget key",
+      allowedModels: ["glm-*"],
+      budgetUsd: 0.000001,
+      budgetPeriod: "total",
+    });
+    const keyed = { "x-api-key": budgetKey.secret };
+    const okRes = await app.request("/v1/messages", {
+      method: "POST",
+      headers: { ...keyed, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "glm-4.6",
+        max_tokens: 8,
+        messages: [{ role: "user", content: "budget one" }],
+      }),
+    });
+    expect(okRes.status).toBe(200);
+
+    const over = await app.request("/v1/messages", {
+      method: "POST",
+      headers: { ...keyed, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "glm-4.6",
+        max_tokens: 8,
+        messages: [{ role: "user", content: "budget two" }],
+      }),
+    });
+    expect(over.status).toBe(402);
+    const overJson = (await over.json()) as any;
+    expect(overJson.error.type).toBe("billing_error");
+
+    (config as any).responseCacheTtlMs = 0;
+  });
+
+  test("request-class routing maps auxiliary traffic and respects allow-lists", async () => {
+    const keys = await import("../src/keys");
+    await app.request("/admin/settings", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        request_class_models: { auxiliary: "glm-4.6" },
+      }),
+    });
+
+    const call = (extraHeaders = {}, keyHeader) =>
+      app.request("/v1/messages", {
+        method: "POST",
+        headers: {
+          ...(keyHeader ? { "x-api-key": keyHeader } : auth),
+          "content-type": "application/json",
+          ...extraHeaders,
+        },
+        body: JSON.stringify({
+          model: "claude-sonnet-mock",
+          max_tokens: 8,
+          messages: [{ role: "user", content: "aux" }],
+        }),
+      });
+
+    const plain = (await (await call()).json()) as any;
+    expect(plain.content[0].text).toBe("ok");
+
+    const routed = (await (
+      await call({ "x-claude-code-request-class": "auxiliary" })
+    ).json()) as any;
+    expect(routed.content[0].text).toBe("Hello world");
+
+    // A key limited to claude-* must not be routed onto glm via the header.
+    const claudeOnly = keys.createApiKey({
+      name: "Claude only",
+      allowedModels: ["claude-*"],
+    });
+    const guarded = (await (
+      await call({ "x-claude-code-request-class": "auxiliary" }, claudeOnly.secret)
+    ).json()) as any;
+    expect(guarded.content[0].text).toBe("ok");
+  });
+
+  test("provider keys are encrypted at rest and decrypted for upstream auth", async () => {
+    const row = db
+      .query<{ api_key: string }, [string]>(
+        "SELECT api_key FROM providers WHERE name = ?",
+      )
+      .get("Mock")!;
+    expect(row.api_key.startsWith("enc:v1:")).toBe(true);
+    expect(row.api_key).not.toContain("mock-key");
+
+    const res = await fetch(`http://127.0.0.1:${server.port}/_last-auth`);
+    expect(await res.json()).toBe("Bearer mock-key");
+  });
+
+  test("prometheus metrics render counters and labels", async () => {
+    const metrics = await import("../src/metrics");
+    metrics.resetMetrics();
+    metrics.recordRequest({
+      model: "glm-4.6",
+      provider: "Mock",
+      status: 200,
+      ok: true,
+      input: 10,
+      output: 2,
+      cost: 0.01,
+      fallback: true,
+    });
+    const text = metrics.renderMetrics();
+    expect(text).toContain("router_requests_total 1");
+    expect(text).toContain('router_model_requests_total{model="glm-4.6"} 1');
+    expect(text).toContain("router_fallbacks_total 1");
+    expect(text).toContain("router_input_tokens_total 10");
+  });
+});

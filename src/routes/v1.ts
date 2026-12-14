@@ -1,0 +1,151 @@
+import { Hono } from "hono";
+import type { Context } from "hono";
+import { apiKeyAuth } from "../auth";
+import { getCatalog } from "../catalog";
+import { countTokens, executeMessages } from "../core";
+import { getHiddenModels } from "../store";
+import { checkRateLimitShared } from "../limits";
+import type { CatalogModel } from "../types";
+
+type Dict = Record<string, any>;
+
+export const v1 = new Hono();
+
+v1.use("*", apiKeyAuth);
+
+/** Forward Anthropic-specific request headers verbatim (betas, version, etc.). */
+function forwardedHeaders(c: Context): Record<string, string> {
+  const out: Record<string, string> = {};
+  c.req.raw.headers.forEach((value, key) => {
+    const name = key.toLowerCase();
+    if (name.startsWith("anthropic-")) out[name] = value;
+  });
+  return out;
+}
+
+async function rateLimited(c: Context): Promise<Response | null> {
+  const auth = c.get("auth");
+  const result = await checkRateLimitShared(auth?.id ?? "anonymous");
+  if (result.ok) return null;
+  c.header("retry-after", String(result.retryAfter ?? 60));
+  return c.json(
+    {
+      type: "error",
+      error: { type: "rate_limit_error", message: "rate limit exceeded" },
+    },
+    429,
+  );
+}
+
+function publicModel(model: CatalogModel): Dict {
+  const out: Dict = {
+    id: model.slug,
+    display_name: model.displayName || model.slug,
+    created_at: model.createdAt,
+    type: "model",
+  };
+  if (model.description) out.description = model.description;
+  if (typeof model.maxInputTokens === "number") {
+    out.max_input_tokens = model.maxInputTokens;
+  }
+  if (model.supports1m) out.supports_1m = true;
+  if (model.familyTier) out.anthropic_family_tier = model.familyTier;
+  return out;
+}
+
+/* -------------------------------------------------------------------------- */
+/* GET /v1/models — Anthropic-shaped, flat slugs, visibility filtered          */
+/* -------------------------------------------------------------------------- */
+
+v1.get("/models", async (c) => {
+  const catalog = await getCatalog();
+  const hidden = getHiddenModels();
+
+  const data = catalog.models
+    .filter((model) => !hidden.has(model.slug))
+    .map(publicModel);
+
+  return c.json({
+    data,
+    has_more: false,
+    first_id: data[0]?.id ?? null,
+    last_id: data[data.length - 1]?.id ?? null,
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* GET /v1/models/:id — single model lookup (Anthropic returns the object)     */
+/* -------------------------------------------------------------------------- */
+
+v1.get("/models/:id", async (c) => {
+  const slug = c.req.param("id");
+  const hidden = getHiddenModels();
+  if (hidden.has(slug)) {
+    return c.json(
+      { type: "error", error: { type: "not_found_error", message: "model not found" } },
+      404,
+    );
+  }
+  const catalog = await getCatalog();
+  const model = catalog.bySlug.get(slug);
+  if (!model) {
+    return c.json(
+      { type: "error", error: { type: "not_found_error", message: "model not found" } },
+      404,
+    );
+  }
+  return c.json(publicModel(model));
+});
+
+/* -------------------------------------------------------------------------- */
+/* POST /v1/messages                                                          */
+/* -------------------------------------------------------------------------- */
+
+v1.post("/messages", async (c) => {
+  let body: Dict;
+  try {
+    body = (await c.req.json()) as Dict;
+  } catch {
+    return c.json(
+      { type: "error", error: { type: "invalid_request_error", message: "invalid JSON body" } },
+      400,
+    );
+  }
+  const limited = await rateLimited(c);
+  if (limited) return limited;
+
+  const requestId = c.req.header("x-request-id") || crypto.randomUUID();
+  return executeMessages(body, {
+    path: "/v1/messages",
+    headers: forwardedHeaders(c),
+    signal: c.req.raw.signal,
+    clientKey: c.get("auth"),
+    requestId,
+    requestClass:
+      c.req.header("x-claude-code-request-class") ||
+      c.req.header("x-request-class") ||
+      undefined,
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* POST /v1/messages/count_tokens                                             */
+/* -------------------------------------------------------------------------- */
+
+v1.post("/messages/count_tokens", async (c) => {
+  let body: Dict;
+  try {
+    body = (await c.req.json()) as Dict;
+  } catch {
+    return c.json({ input_tokens: 0 });
+  }
+  const limited = await rateLimited(c);
+  if (limited) return limited;
+
+  const input_tokens = await countTokens(body, {
+    headers: forwardedHeaders(c),
+    signal: c.req.raw.signal,
+    clientKey: c.get("auth"),
+  });
+  return c.json({ input_tokens });
+});

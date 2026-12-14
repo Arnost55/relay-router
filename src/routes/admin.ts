@@ -1,0 +1,681 @@
+import { Hono } from "hono";
+import { streamSSE } from "hono/streaming";
+import { setCookie, deleteCookie } from "hono/cookie";
+import {
+  adminAuth,
+  isAdmin,
+  isValidMasterKey,
+  SESSION_COOKIE_NAME,
+  sessionToken,
+} from "../auth";
+import { config } from "../config";
+import {
+  clearLogs,
+  createProvider,
+  deleteProvider,
+  getFallbackChain,
+  getHiddenModels,
+  getKeyUsageMap,
+  getLog,
+  getProvider,
+  getProviderHealth,
+  getStats,
+  getTimeseries,
+  listProviders,
+  logsAfter,
+  maxLogId,
+  PROVIDER_TYPES,
+  queryLogs,
+  reorderProviders,
+  setFallbackChain,
+  setModelVisibility,
+  setModelsVisibility,
+  updateProvider,
+  type LogQuery,
+  type ProviderInput,
+} from "../store";
+import { getCatalog, invalidateCatalog, probeProvider } from "../catalog";
+import { executeMessages } from "../core";
+import {
+  addProviderKey,
+  deleteProviderKey,
+  listProviderKeys,
+} from "../provider-keys";
+import {
+  createApiKey,
+  listApiKeys,
+  revokeApiKey,
+  updateApiKeyBudget,
+} from "../keys";
+import { getPriceOverrides, setPriceOverrides } from "../pricing";
+import { cacheClear, cacheStats } from "../cache";
+import { getRequestClassModels, setRequestClassModels } from "../routing";
+import { secretHint } from "../secrets";
+import {
+  isSecureCookieEnabled,
+  loginBlocked,
+  recordLoginFailure,
+  recordLoginSuccess,
+} from "../middleware";
+import type { Provider } from "../types";
+
+export const admin = new Hono();
+
+/* -------------------------------------------------------------------------- */
+/* Login / logout (no auth)                                                   */
+/* -------------------------------------------------------------------------- */
+
+admin.post("/login", async (c) => {
+  let key = "";
+  try {
+    const body = (await c.req.json()) as { key?: string };
+    key = body.key ?? "";
+  } catch {
+    return c.json({ error: { message: "invalid body" } }, 400);
+  }
+  const ip =
+    c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
+    c.req.header("x-real-ip") ||
+    "unknown";
+
+  if (loginBlocked(ip)) {
+    c.header("retry-after", "300");
+    return c.json({ error: { message: "too many failed attempts" } }, 429);
+  }
+
+  if (!isValidMasterKey(key)) {
+    recordLoginFailure(ip);
+    return c.json({ error: { message: "invalid master key" } }, 401);
+  }
+  recordLoginSuccess(ip);
+  setCookie(c, SESSION_COOKIE_NAME, sessionToken, {
+    httpOnly: true,
+    sameSite: "Lax",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 7,
+    secure: isSecureCookieEnabled(),
+  });
+  return c.json({ ok: true });
+});
+
+admin.post("/logout", (c) => {
+  deleteCookie(c, SESSION_COOKIE_NAME, { path: "/" });
+  return c.json({ ok: true });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Everything below requires a session or master key                           */
+/* -------------------------------------------------------------------------- */
+
+admin.use("*", adminAuth);
+
+admin.get("/me", (c) => {
+  return c.json({
+    ok: true,
+    authenticated: isAdmin(c),
+    version: config.version,
+    masterKeyGenerated: config.generatedMasterKey,
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Providers                                                                  */
+/* -------------------------------------------------------------------------- */
+
+function publicProvider(provider: Provider) {
+  return {
+    id: provider.id,
+    name: provider.name,
+    type: provider.type,
+    base_url: provider.base_url,
+    enabled: !!provider.enabled,
+    has_key: !!provider.api_key,
+    key_hint: secretHint(provider.api_key),
+    priority: provider.priority,
+    created_at: provider.created_at,
+  };
+}
+
+admin.get("/providers", (c) => {
+  return c.json({
+    providers: listProviders().map(publicProvider),
+  });
+});
+
+admin.post("/providers", async (c) => {
+  const input = await readProviderInput(c);
+  if (!input) return c.json({ error: { message: "invalid body" } }, 400);
+  if (!input.name || !input.base_url) {
+    return c.json({ error: { message: "name and base_url are required" } }, 400);
+  }
+  const provider = createProvider(input);
+  return c.json({ provider: publicProvider(provider) }, 201);
+});
+
+admin.patch("/providers/:id", async (c) => {
+  const input = await readProviderInput(c);
+  if (!input) return c.json({ error: { message: "invalid body" } }, 400);
+  const provider = updateProvider(c.req.param("id"), input);
+  if (!provider) return c.json({ error: { message: "provider not found" } }, 404);
+  return c.json({ provider: publicProvider(provider) });
+});
+
+admin.delete("/providers/:id", (c) => {
+  const ok = deleteProvider(c.req.param("id"));
+  if (!ok) return c.json({ error: { message: "provider not found" } }, 404);
+  return c.json({ ok: true });
+});
+
+admin.get("/providers/:id/keys", (c) => {
+  return c.json({ keys: listProviderKeys(c.req.param("id")) });
+});
+
+admin.post("/providers/:id/keys", async (c) => {
+  const providerId = c.req.param("id");
+  if (!getProvider(providerId)) {
+    return c.json({ error: { message: "provider not found" } }, 404);
+  }
+  const body = (await c.req.json().catch(() => null)) as {
+    label?: unknown;
+    api_key?: unknown;
+  } | null;
+  if (!body || typeof body.api_key !== "string" || !body.api_key.trim()) {
+    return c.json({ error: { message: "api_key is required" } }, 400);
+  }
+  const label = typeof body.label === "string" ? body.label.trim() : "";
+  const key = addProviderKey(providerId, label, body.api_key);
+  return c.json({ key }, 201);
+});
+
+admin.delete("/providers/keys/:keyId", (c) => {
+  const ok = deleteProviderKey(c.req.param("keyId"));
+  if (!ok) return c.json({ error: { message: "key not found" } }, 404);
+  return c.json({ ok: true });
+});
+
+function providerForProbe(body: Record<string, any>): Provider {
+  const existing = body.id ? getProvider(String(body.id)) : null;
+  const type = PROVIDER_TYPES.includes(body.type as Provider["type"])
+    ? (body.type as Provider["type"])
+    : (existing?.type ?? "openai");
+  return {
+    id: existing?.id ?? "probe",
+    name:
+      typeof body.name === "string" && body.name.trim()
+        ? body.name.trim()
+        : (existing?.name ?? "probe"),
+    type,
+    base_url: String(body.base_url ?? existing?.base_url ?? "")
+      .trim()
+      .replace(/\/+$/, ""),
+    api_key:
+      typeof body.api_key === "string" && body.api_key.trim()
+        ? body.api_key.trim()
+        : (existing?.api_key ?? ""),
+    enabled: 1,
+    priority: existing?.priority ?? 100,
+    created_at: existing?.created_at ?? new Date().toISOString(),
+  };
+}
+
+/** Probe a saved provider or unsaved form values against its `/models` endpoint. */
+admin.post("/providers/test", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as Record<
+    string,
+    any
+  > | null;
+  if (!body || (!body.base_url && !body.id)) {
+    return c.json({ error: { message: "base_url or id is required" } }, 400);
+  }
+  const provider = providerForProbe(body);
+  if (!provider.base_url) {
+    return c.json({ error: { message: "base_url is required" } }, 400);
+  }
+  const result = await probeProvider(provider);
+  return c.json(result);
+});
+
+admin.post("/providers/reorder", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    ids?: unknown;
+  } | null;
+  if (!body || !Array.isArray(body.ids)) {
+    return c.json({ error: { message: "ids array is required" } }, 400);
+  }
+  reorderProviders(body.ids.filter((s): s is string => typeof s === "string"));
+  invalidateCatalog();
+  return c.json({ ok: true, providers: listProviders().map(publicProvider) });
+});
+
+admin.get("/providers/health", (c) => {
+  const minutes = Number(c.req.query("minutes") ?? 60);
+  return c.json({
+    providers: getProviderHealth(Number.isFinite(minutes) ? minutes : 60),
+  });
+});
+
+async function readProviderInput(c: any): Promise<ProviderInput | null> {
+  try {
+    const body = (await c.req.json()) as Record<string, unknown>;
+    const input: ProviderInput = {};
+    if (typeof body.name === "string") input.name = body.name;
+    if (typeof body.type === "string") input.type = body.type as Provider["type"];
+    if (typeof body.base_url === "string") input.base_url = body.base_url;
+    // Only overwrite the key when the client actually sends one.
+    if (typeof body.api_key === "string" && body.api_key.trim() !== "") {
+      input.api_key = body.api_key.trim();
+    }
+    if (body.enabled !== undefined) input.enabled = body.enabled as boolean;
+    return input;
+  } catch {
+    return null;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Catalog                                                                    */
+/* -------------------------------------------------------------------------- */
+
+admin.get("/models", async (c) => {
+  const force = c.req.query("refresh") === "1";
+  const catalog = await getCatalog(force);
+  const hidden = getHiddenModels();
+
+  const groups = new Map<
+    string,
+    {
+      providerId: string;
+      providerName: string;
+      models: {
+        slug: string;
+        upstreamId: string;
+        displayName: string;
+        createdAt: string;
+        visible: boolean;
+      }[];
+    }
+  >();
+
+  for (const model of catalog.models) {
+    let group = groups.get(model.providerId);
+    if (!group) {
+      group = {
+        providerId: model.providerId,
+        providerName: model.providerName,
+        models: [],
+      };
+      groups.set(model.providerId, group);
+    }
+    group.models.push({
+      slug: model.slug,
+      upstreamId: model.upstreamId,
+      displayName: model.displayName,
+      createdAt: model.createdAt,
+      visible: !hidden.has(model.slug),
+    });
+  }
+
+  return c.json({
+    refreshedAt: new Date(catalog.at).toISOString(),
+    total: catalog.models.length,
+    visible: catalog.models.filter((m) => !hidden.has(m.slug)).length,
+    errors: catalog.errors,
+    groups: [...groups.values()],
+  });
+});
+
+admin.post("/models/refresh", async (c) => {
+  invalidateCatalog();
+  const catalog = await getCatalog(true);
+  return c.json({
+    ok: true,
+    total: catalog.models.length,
+    errors: catalog.errors,
+  });
+});
+
+admin.post("/models/visibility", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    slug?: string;
+    visible?: boolean;
+  } | null;
+  if (!body || typeof body.slug !== "string") {
+    return c.json({ error: { message: "slug is required" } }, 400);
+  }
+  setModelVisibility(body.slug, body.visible !== false);
+  return c.json({ ok: true, slug: body.slug, visible: body.visible !== false });
+});
+
+admin.post("/models/visibility/bulk", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    providerId?: string;
+    slugs?: unknown;
+    visible?: boolean;
+  } | null;
+  if (!body) return c.json({ error: { message: "invalid body" } }, 400);
+
+  let slugs = Array.isArray(body.slugs)
+    ? body.slugs.filter((s): s is string => typeof s === "string")
+    : [];
+
+  if (body.providerId) {
+    const catalog = await getCatalog();
+    slugs = catalog.models
+      .filter((m) => m.providerId === body.providerId)
+      .map((m) => m.slug);
+  }
+
+  if (!slugs.length) {
+    return c.json({ error: { message: "no models matched" } }, 400);
+  }
+  setModelsVisibility(slugs, body.visible !== false);
+  return c.json({
+    ok: true,
+    updated: slugs.length,
+    visible: body.visible !== false,
+  });
+});
+
+admin.post("/models/test", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { model?: string } | null;
+  if (!body || typeof body.model !== "string" || !body.model) {
+    return c.json({ error: { message: "model is required" } }, 400);
+  }
+
+  const started = Date.now();
+  const response = await executeMessages(
+    {
+      model: body.model,
+      max_tokens: 48,
+      messages: [
+        { role: "user", content: "Reply with exactly the word: pong" },
+      ],
+      stream: false,
+    },
+    { path: "/admin/test", allowHidden: true },
+  );
+  const latencyMs = Date.now() - started;
+  const data = (await response.json().catch(() => null)) as any;
+
+  if (!response.ok) {
+    return c.json({
+      ok: false,
+      status: response.status,
+      latency_ms: latencyMs,
+      error: data?.error?.message ?? "request failed",
+    });
+  }
+
+  const output = Array.isArray(data?.content)
+    ? data.content
+        .filter((block: any) => block?.type === "text")
+        .map((block: any) => block.text)
+        .join("")
+        .trim()
+    : "";
+
+  return c.json({
+    ok: true,
+    status: response.status,
+    latency_ms: latencyMs,
+    model: data?.model,
+    output,
+    usage: data?.usage ?? { input_tokens: 0, output_tokens: 0 },
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Client API keys                                                            */
+/* -------------------------------------------------------------------------- */
+
+admin.get("/keys", (c) => {
+  const usage = getKeyUsageMap();
+  const keys = listApiKeys().map((key) => ({
+    ...key,
+    usage:
+      usage.get(key.id) ?? {
+        requests: 0,
+        costUsd: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+      },
+  }));
+  return c.json({ keys });
+});
+
+admin.post("/keys", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    name?: string;
+    scope?: string;
+    allowed_models?: unknown;
+    expires_in_days?: number;
+    budget_usd?: number;
+    budget_period?: string;
+  } | null;
+  if (!body || typeof body.name !== "string" || !body.name.trim()) {
+    return c.json({ error: { message: "name is required" } }, 400);
+  }
+
+  const allowedModels = Array.isArray(body.allowed_models)
+    ? body.allowed_models.filter((s): s is string => typeof s === "string")
+    : [];
+
+  const days = Number(body.expires_in_days);
+  const expiresAt =
+    Number.isFinite(days) && days > 0
+      ? new Date(Date.now() + days * 86_400_000).toISOString()
+      : null;
+
+  const { secret, key } = createApiKey({
+    name: body.name,
+    scope: body.scope,
+    allowedModels,
+    expiresAt,
+    budgetUsd: body.budget_usd,
+    budgetPeriod: body.budget_period,
+  });
+  // The secret is returned exactly once; only its hash and prefix are stored.
+  return c.json({ secret, key }, 201);
+});
+
+admin.patch("/keys/:id", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    budget_usd?: number;
+    budget_period?: string;
+  } | null;
+  if (!body) return c.json({ error: { message: "invalid body" } }, 400);
+  const ok = updateApiKeyBudget(
+    c.req.param("id"),
+    Number(body.budget_usd ?? 0),
+    String(body.budget_period ?? "monthly"),
+  );
+  if (!ok) return c.json({ error: { message: "key not found" } }, 404);
+  return c.json({ ok: true });
+});
+
+admin.delete("/keys/:id", (c) => {
+  const ok = revokeApiKey(c.req.param("id"));
+  if (!ok) {
+    return c.json({ error: { message: "key not found or already revoked" } }, 404);
+  }
+  return c.json({ ok: true });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Logs & stats                                                               */
+/* -------------------------------------------------------------------------- */
+
+function parseLogQuery(c: any, defaultLimit = 100): LogQuery {
+  const rawLimit = Number(c.req.query("limit"));
+  const before = Number(c.req.query("before"));
+  return {
+    limit: Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : defaultLimit,
+    beforeId: Number.isFinite(before) && before > 0 ? before : undefined,
+    model: c.req.query("model") || undefined,
+    provider: c.req.query("provider") || undefined,
+    status: c.req.query("status") || undefined,
+    q: c.req.query("q") || undefined,
+    since: c.req.query("since") || undefined,
+    until: c.req.query("until") || undefined,
+    includeTest: c.req.query("include_test") === "1",
+  };
+}
+
+function csvCell(value: unknown): string {
+  const text = value == null ? "" : String(value);
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+admin.get("/logs/export.csv", (c) => {
+  const options = parseLogQuery(c, 10_000);
+  options.limit = Math.min(options.limit ?? 10_000, 10_000);
+  const rows = queryLogs(options);
+  const columns = [
+    "id",
+    "ts",
+    "model",
+    "upstream_model",
+    "provider",
+    "status",
+    "ok",
+    "latency_ms",
+    "stream",
+    "input_tokens",
+    "output_tokens",
+    "attempt",
+    "key_name",
+    "error",
+    "error_body",
+  ];
+  const csv = [
+    columns.join(","),
+    ...rows.map((row) =>
+      columns
+        .map((col) =>
+          csvCell((row as unknown as Record<string, unknown>)[col]),
+        )
+        .join(","),
+    ),
+  ].join("\n");
+  c.header("content-type", "text/csv; charset=utf-8");
+  c.header("content-disposition", 'attachment; filename="relay-logs.csv"');
+  return c.body(csv);
+});
+
+admin.get("/logs/stream", (c) => {
+  const afterParam = Number(c.req.query("after"));
+  let lastId =
+    Number.isFinite(afterParam) && afterParam > 0 ? afterParam : maxLogId();
+
+  return streamSSE(c, async (stream) => {
+    let closed = false;
+    stream.onAbort(() => {
+      closed = true;
+    });
+
+    // Keep-alive comment so proxies don't cut the connection.
+    await stream.writeSSE({ event: "ready", data: JSON.stringify({ lastId }) });
+
+    while (!closed) {
+      const rows = logsAfter(lastId, 100);
+      for (const row of rows) {
+        lastId = Math.max(lastId, row.id);
+        await stream.writeSSE({
+          event: "log",
+          id: String(row.id),
+          data: JSON.stringify(row),
+        });
+      }
+      await stream.sleep(1500);
+    }
+  });
+});
+
+admin.get("/logs/:id", (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isFinite(id)) {
+    return c.json({ error: { message: "invalid id" } }, 400);
+  }
+  const log = getLog(id);
+  if (!log) return c.json({ error: { message: "log not found" } }, 404);
+  return c.json({ log });
+});
+
+admin.get("/logs", (c) => {
+  return c.json({ logs: queryLogs(parseLogQuery(c)), lastId: maxLogId() });
+});
+
+admin.delete("/logs", (c) => {
+  clearLogs();
+  return c.json({ ok: true });
+});
+
+admin.get("/stats", (c) => {
+  const includeTest = c.req.query("include_test") === "1";
+  return c.json({
+    stats: getStats({ includeTest }),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+admin.get("/stats/timeseries", (c) => {
+  const raw = Number(c.req.query("hours") ?? 24);
+  const hours = Number.isFinite(raw) ? raw : 24;
+  return c.json({ hours, points: getTimeseries(hours) });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Settings                                                                   */
+/* -------------------------------------------------------------------------- */
+
+admin.post("/cache/clear", (c) => {
+  cacheClear();
+  return c.json({ ok: true });
+});
+
+admin.get("/settings", (c) => {
+  return c.json({
+    fallback_chain: getFallbackChain(),
+    hidden_count: getHiddenModels().size,
+    model_cache_ttl_ms: config.modelCacheTtlMs,
+    model_prices: getPriceOverrides(),
+    response_cache: cacheStats(),
+    request_class_models: getRequestClassModels(),
+    generated_master_key: config.generatedMasterKey,
+  });
+});
+
+admin.post("/settings", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    fallback_chain?: unknown;
+    model_prices?: unknown;
+    request_class_models?: unknown;
+  } | null;
+  if (!body) return c.json({ error: { message: "invalid body" } }, 400);
+  if (Array.isArray(body.fallback_chain)) {
+    setFallbackChain(
+      body.fallback_chain.filter((s): s is string => typeof s === "string"),
+    );
+  }
+  if (body.model_prices && typeof body.model_prices === "object") {
+    setPriceOverrides(body.model_prices as Record<string, unknown>);
+  }
+  if (
+    body.request_class_models &&
+    typeof body.request_class_models === "object"
+  ) {
+    setRequestClassModels(body.request_class_models as Record<string, unknown>);
+  }
+  return c.json({
+    ok: true,
+    fallback_chain: getFallbackChain(),
+    model_prices: getPriceOverrides(),
+    request_class_models: getRequestClassModels(),
+  });
+});
+
+admin.get("/providers/:id", (c) => {
+  const provider = getProvider(c.req.param("id"));
+  if (!provider) return c.json({ error: { message: "provider not found" } }, 404);
+  return c.json({ provider: publicProvider(provider) });
+});
