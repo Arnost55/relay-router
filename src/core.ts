@@ -15,6 +15,11 @@ import { computeCost } from "./pricing";
 import { routedModelForClass } from "./routing";
 import { recordRequest } from "./metrics";
 import { decryptSecret } from "./secrets";
+import {
+  aliasFor,
+  findModelByPublicId,
+  getClaudeExposure,
+} from "./model-exposure";
 import { markProviderKeyCooldown, pickProviderKey } from "./provider-keys";
 import type { CatalogModel, Provider } from "./types";
 import { anthropicToOpenAI, openAIToAnthropic } from "./translate";
@@ -295,7 +300,8 @@ function isModelAllowed(model: CatalogModel, options: ResolveOptions): boolean {
   if (
     allowed.length &&
     !matchesAnyModel(model.slug, allowed) &&
-    !matchesAnyModel(model.upstreamId, allowed)
+    !matchesAnyModel(model.upstreamId, allowed) &&
+    !matchesAnyModel(aliasFor(model.slug), allowed)
   ) {
     return false;
   }
@@ -308,6 +314,7 @@ async function resolveAttempts(
   options: ResolveOptions = {},
 ): Promise<Attempt[]> {
   const catalog = await getCatalog();
+  const mode = getClaudeExposure();
   const attempts: Attempt[] = [];
   const seen = new Set<string>();
 
@@ -321,12 +328,11 @@ async function resolveAttempts(
     attempts.push(attempt);
   };
 
-  // 1. Exact slug match.
+  // 1. Exact slug, full upstream id, or Claude-compatible alias.
   let primary = catalog.bySlug.get(requestedSlug);
-
-  // 2. Maybe the caller used the full upstream id.
-  if (!primary) {
-    primary = catalog.byUpstreamId.get(requestedSlug);
+  if (!primary) primary = catalog.byUpstreamId.get(requestedSlug);
+  if (!primary && mode !== "off") {
+    primary = catalog.models.find((m) => aliasFor(m.slug) === requestedSlug);
   }
 
   // 3. Unknown model — pass it straight to the primary provider so fresh models
@@ -355,8 +361,10 @@ async function resolveAttempts(
   // 4. Append configured fallback chain.
   for (const slug of getFallbackChain()) {
     if (slug === requestedSlug) continue;
-    const model =
-      catalog.bySlug.get(slug) ?? catalog.byUpstreamId.get(slug);
+    let model = catalog.bySlug.get(slug) ?? catalog.byUpstreamId.get(slug);
+    if (!model && mode !== "off") {
+      model = catalog.models.find((m) => aliasFor(m.slug) === slug);
+    }
     if (model) pushModel(model);
   }
 
@@ -433,7 +441,7 @@ async function callAnthropic(
     usage.cacheRead = json?.usage?.cache_read_input_tokens ?? usage.cacheRead;
     usage.cacheCreation =
       json?.usage?.cache_creation_input_tokens ?? usage.cacheCreation;
-    if (json && typeof json === "object") json.model = attempt.slug;
+    if (json && typeof json === "object") json.model = body.model;
     return { kind: "json", status: 200, payload: json };
   } finally {
     abort.clear();
@@ -494,7 +502,7 @@ async function callOpenAI(
     return {
       kind: "stream",
       status: 200,
-      stream: transformOpenAIStream(res.body, attempt.slug, usage, outcome),
+      stream: transformOpenAIStream(res.body, body.model, usage, outcome),
       abort,
     };
   }
@@ -503,7 +511,7 @@ async function callOpenAI(
     const json = (await res.json()) as Dict;
     usage.input = json?.usage?.prompt_tokens ?? usage.input;
     usage.output = json?.usage?.completion_tokens ?? 0;
-    return { kind: "json", status: 200, payload: openAIToAnthropic(json, attempt.slug) };
+    return { kind: "json", status: 200, payload: openAIToAnthropic(json, body.model) };
   } finally {
     abort.clear();
   }
@@ -699,7 +707,13 @@ async function dispatchMessages(
     }
   }
 
-  const hidden = meta.allowHidden ? new Set<string>() : getHiddenModels();
+  // "all" exposure intentionally surfaces every discovered model, so the
+  // per-model visibility filter does not apply in that mode.
+  const exposureMode = getClaudeExposure();
+  const hidden =
+    meta.allowHidden || exposureMode === "all"
+      ? new Set<string>()
+      : getHiddenModels();
   if (hidden.has(body.model)) {
     return errorResponse(
       404,
@@ -870,7 +884,7 @@ async function dispatchMessages(
           i,
           upstreamErr.rawBody ? upstreamErr.rawBody.slice(0, 8192) : null,
           false,
-          routeSlug,
+          attempt.slug,
         );
 
         // Never retry a client abort.
@@ -904,7 +918,7 @@ async function dispatchMessages(
           i,
           null,
           false,
-          routeSlug,
+          attempt.slug,
         );
         return Response.json(established.payload, {
           status: established.status,
@@ -927,7 +941,7 @@ async function dispatchMessages(
           i,
           null,
           false,
-          routeSlug,
+          attempt.slug,
         );
       });
 

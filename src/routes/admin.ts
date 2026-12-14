@@ -50,6 +50,11 @@ import {
 import { getPriceOverrides, setPriceOverrides } from "../pricing";
 import { cacheClear, cacheStats } from "../cache";
 import { getRequestClassModels, setRequestClassModels } from "../routing";
+import {
+  getClaudeExposure,
+  publicIdFor,
+  setClaudeExposure,
+} from "../model-exposure";
 import { secretHint } from "../secrets";
 import {
   isSecureCookieEnabled,
@@ -280,6 +285,7 @@ admin.get("/models", async (c) => {
   const force = c.req.query("refresh") === "1";
   const catalog = await getCatalog(force);
   const hidden = getHiddenModels();
+  const exposure = getClaudeExposure();
 
   const groups = new Map<
     string,
@@ -292,6 +298,7 @@ admin.get("/models", async (c) => {
         displayName: string;
         createdAt: string;
         visible: boolean;
+        publicId: string;
       }[];
     }
   >();
@@ -312,6 +319,7 @@ admin.get("/models", async (c) => {
       displayName: model.displayName,
       createdAt: model.createdAt,
       visible: !hidden.has(model.slug),
+      publicId: publicIdFor(model, exposure),
     });
   }
 
@@ -319,6 +327,7 @@ admin.get("/models", async (c) => {
     refreshedAt: new Date(catalog.at).toISOString(),
     total: catalog.models.length,
     visible: catalog.models.filter((m) => !hidden.has(m.slug)).length,
+    exposure,
     errors: catalog.errors,
     groups: [...groups.values()],
   });
@@ -641,6 +650,7 @@ admin.get("/settings", (c) => {
     model_prices: getPriceOverrides(),
     response_cache: cacheStats(),
     request_class_models: getRequestClassModels(),
+    claude_exposure: getClaudeExposure(),
     generated_master_key: config.generatedMasterKey,
   });
 });
@@ -650,6 +660,7 @@ admin.post("/settings", async (c) => {
     fallback_chain?: unknown;
     model_prices?: unknown;
     request_class_models?: unknown;
+    claude_exposure?: unknown;
   } | null;
   if (!body) return c.json({ error: { message: "invalid body" } }, 400);
   if (Array.isArray(body.fallback_chain)) {
@@ -666,11 +677,15 @@ admin.post("/settings", async (c) => {
   ) {
     setRequestClassModels(body.request_class_models as Record<string, unknown>);
   }
+  if (typeof body.claude_exposure === "string") {
+    setClaudeExposure(body.claude_exposure);
+  }
   return c.json({
     ok: true,
     fallback_chain: getFallbackChain(),
     model_prices: getPriceOverrides(),
     request_class_models: getRequestClassModels(),
+    claude_exposure: getClaudeExposure(),
   });
 });
 

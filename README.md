@@ -24,6 +24,7 @@ Claude Desktop ──▶ /v1/messages ──▶ resolve slug ──┬─▶ cla
 - **Resilience** — per-attempt retries with exponential backoff + jitter, per-provider circuit breakers with cooldowns, and an optional global in-flight cap.
 - **Provider key pools** — multiple keys per provider, round-robin selection, automatic quarantine of a key that returns 401/403/429.
 - **OpenAI-compatible ingress** — `POST /v1/chat/completions` (stream + non-stream) for Cursor and other OpenAI clients.
+- **Claude Desktop model exposure** — toggle `claude-*` aliases for all discovered models or a selected (visible) subset, so open-weight models appear in Claude Desktop/Code.
 - **Shared state** — optional Valkey/Redis for the model catalog and rate-limit counters (Bun's native Redis client, no extra dependency).
 - **Hardening & CI** — security headers, configurable CORS, login throttling, secure cookies, GitHub Actions CI, docker-compose, and a load-test script.
 - **Dual-mode routing** — `claude-*` models proxy straight through to the Anthropic `/messages` endpoint; open-weight models (`glm-*`, `kimi-*`, `qwen-*`, `deepseek-*`, …) are translated to OpenAI Chat Completions and streamed back as valid Anthropic SSE.
@@ -169,6 +170,18 @@ Returns token counts so Claude Desktop’s context bar works instead of 404ing. 
 ## OpenAI-compatible API
 
 `POST /v1/chat/completions` accepts OpenAI Chat Completions payloads (messages, tools, tool_choice, images) and routes them through the same catalog. Non-streaming returns a normal `chat.completion`; `stream: true` returns OpenAI SSE chunks (`data: {...}` … `data: [DONE]`). Auth is the same `x-api-key`/`Bearer` key. Mounted automatically in `src/index.ts`.
+
+## Claude Desktop model IDs
+
+Claude Desktop/Code only lists models whose ID contains `claude` or `anthropic`. Open-weight slugs like `glm-4.6` are therefore invisible. **Settings → Claude Desktop models** adds an exposure mode:
+
+| Mode | Behavior |
+| --- | --- |
+| **Off** | Native flat slugs (`glm-4.6`, `gpt-4o`, …). |
+| **On → All discovered models** | Every discovered model is listed under a Claude-compatible alias (`glm-4.6` → `claude-glm-4.6`); hidden models are included. |
+| **On → Only visible models** | Same aliasing, but only models currently visible in `/v1/models` (use the Catalog toggles to curate the selection). |
+
+Aliases are generated as `claude-<slug>` (IDs already containing `claude`/`anthropic` are unchanged). Original slugs **remain routable**, responses echo the ID the client asked for, and cost/pricing is still computed against the real model. `POST /admin/settings {"claude_exposure":"off|all|selected"}` controls it programmatically.
 
 ## Provider key pools
 

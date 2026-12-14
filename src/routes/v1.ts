@@ -5,6 +5,13 @@ import { getCatalog } from "../catalog";
 import { countTokens, executeMessages } from "../core";
 import { getHiddenModels } from "../store";
 import { checkRateLimitShared } from "../limits";
+import {
+  findModelByPublicId,
+  getClaudeExposure,
+  isModelExposed,
+  publicIdFor,
+  type ClaudeExposure,
+} from "../model-exposure";
 import type { CatalogModel } from "../types";
 
 type Dict = Record<string, any>;
@@ -37,10 +44,11 @@ async function rateLimited(c: Context): Promise<Response | null> {
   );
 }
 
-function publicModel(model: CatalogModel): Dict {
+function publicModel(model: CatalogModel, mode: ClaudeExposure): Dict {
+  const id = publicIdFor(model, mode);
   const out: Dict = {
-    id: model.slug,
-    display_name: model.displayName || model.slug,
+    id,
+    display_name: model.displayName || id,
     created_at: model.createdAt,
     type: "model",
   };
@@ -60,10 +68,11 @@ function publicModel(model: CatalogModel): Dict {
 v1.get("/models", async (c) => {
   const catalog = await getCatalog();
   const hidden = getHiddenModels();
+  const mode = getClaudeExposure();
 
   const data = catalog.models
-    .filter((model) => !hidden.has(model.slug))
-    .map(publicModel);
+    .filter((model) => isModelExposed(model, mode, hidden))
+    .map((model) => publicModel(model, mode));
 
   return c.json({
     data,
@@ -80,21 +89,16 @@ v1.get("/models", async (c) => {
 v1.get("/models/:id", async (c) => {
   const slug = c.req.param("id");
   const hidden = getHiddenModels();
-  if (hidden.has(slug)) {
-    return c.json(
-      { type: "error", error: { type: "not_found_error", message: "model not found" } },
-      404,
-    );
-  }
+  const mode = getClaudeExposure();
   const catalog = await getCatalog();
-  const model = catalog.bySlug.get(slug);
-  if (!model) {
+  const model = findModelByPublicId(catalog.models, slug, mode);
+  if (!model || !isModelExposed(model, mode, hidden)) {
     return c.json(
       { type: "error", error: { type: "not_found_error", message: "model not found" } },
       404,
     );
   }
-  return c.json(publicModel(model));
+  return c.json(publicModel(model, mode));
 });
 
 /* -------------------------------------------------------------------------- */

@@ -554,6 +554,22 @@
           </div>
           <p class="muted" style="font-size:12px;margin:10px 0 0">Requests carrying <span class="mono">x-claude-code-request-class: auxiliary</span> route to the configured model when the key is allowed to use it.</p>
         </div>
+        <div class="card" style="max-width:720px;margin-top:18px">
+          <div class="card-title"><h3>Claude Desktop models</h3><span class="hint">rename for Claude clients</span></div>
+          <div class="check-row">
+            <label class="switch"><input id="claude-mode" type="checkbox"><span class="slider"></span></label>
+            <span class="muted" style="font-size:13px">Expose Claude-compatible model IDs (rename)</span>
+          </div>
+          <div class="inline-flex" style="margin-top:12px;gap:16px;flex-wrap:wrap">
+            <label class="inline-flex muted" style="font-size:13px"><input type="radio" name="claude-scope" value="all"> All discovered models</label>
+            <label class="inline-flex muted" style="font-size:13px"><input type="radio" name="claude-scope" value="selected"> Only models visible in /v1/models</label>
+          </div>
+          <p class="muted" style="font-size:12px;margin:10px 0 0">When on, non-Claude models are listed as <span class="mono">claude-&lt;slug&gt;</span> (e.g. <span class="mono">claude-glm-4.6</span>) so Claude Desktop/Code shows them. Original slugs stay routable.</p>
+          <div class="inline-flex" style="margin-top:12px;gap:10px">
+            <button class="btn primary sm" id="claude-save">Save exposure</button>
+            <span class="muted" id="claude-status" style="font-size:12px"></span>
+          </div>
+        </div>
       </section>
     </div>
   </div>
@@ -1303,7 +1319,8 @@ async function loadCatalog(force = false) {
     }
   }
   const cat = catalogCache;
-  $('#catalog-sub').textContent = fmtNum(cat.total) + ' models · ' + fmtNum(cat.visible) + ' visible · refreshed ' + fmtTime(cat.refreshedAt);
+  const exposureSuffix = cat.exposure && cat.exposure !== 'off' ? ' · Claude aliases (' + cat.exposure + ')' : '';
+  $('#catalog-sub').textContent = fmtNum(cat.total) + ' models · ' + fmtNum(cat.visible) + ' visible · refreshed ' + fmtTime(cat.refreshedAt) + exposureSuffix;
 
   errEl.innerHTML = (cat.errors || []).length
     ? cat.errors.map((e) => '<div class="banner">' + svg('info', 15) + '<div><strong>' + esc(e.providerName) + '</strong> — ' + esc(e.error) + '</div></div>').join('')
@@ -1326,7 +1343,9 @@ async function loadCatalog(force = false) {
       '<div class="model-list">' +
         g.models.map((m) =>
           '<div class="model-row" data-row="' + esc(m.slug) + '">' +
-            '<div class="meta"><div class="slug">' + esc(m.slug) + '</div><div class="upstream" title="' + esc(m.upstreamId) + '">' + esc(m.upstreamId) + '</div></div>' +
+            '<div class="meta"><div class="slug">' + esc(m.slug) + '</div><div class="upstream" title="' + esc(m.upstreamId) + '">' + esc(m.upstreamId) + '</div>' +
+              (m.publicId && m.publicId !== m.slug ? '<div class="upstream" style="color:var(--muted)">exposed as ' + esc(m.publicId) + '</div>' : '') +
+            '</div>' +
             '<div class="test-result" data-result="' + esc(m.slug) + '"></div>' +
             '<button class="btn sm" data-test="' + esc(m.slug) + '">' + svg('play', 12) + '<span>Test</span></button>' +
             '<label class="switch" title="Visible in /v1/models"><input type="checkbox" data-vis="' + esc(m.slug) + '"' + (m.visible ? ' checked' : '') + '><span class="slider"></span></label>' +
@@ -1343,7 +1362,8 @@ async function loadCatalog(force = false) {
       const model = (catalogCache.groups || []).flatMap((g) => g.models).find((m) => m.slug === slug);
       if (model) model.visible = input.checked;
       catalogCache.visible = (catalogCache.groups || []).flatMap((g) => g.models).filter((m) => m.visible).length;
-      $('#catalog-sub').textContent = fmtNum(catalogCache.total) + ' models · ' + fmtNum(catalogCache.visible) + ' visible · refreshed ' + fmtTime(catalogCache.refreshedAt);
+      const suffix = catalogCache.exposure && catalogCache.exposure !== 'off' ? ' · Claude aliases (' + catalogCache.exposure + ')' : '';
+      $('#catalog-sub').textContent = fmtNum(catalogCache.total) + ' models · ' + fmtNum(catalogCache.visible) + ' visible · refreshed ' + fmtTime(catalogCache.refreshedAt) + suffix;
       toast(input.checked ? 'Visible in /v1/models' : 'Hidden from /v1/models');
     } catch (e) {
       toast(e.message, true);
@@ -1695,6 +1715,7 @@ async function loadSettings() {
       '<div style="display:flex;justify-content:space-between"><span>Model cache TTL</span><span class="mono">' + Math.round(settings.model_cache_ttl_ms / 1000) + 's</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Response cache</span><span class="mono">' + (cache.enabled ? Math.round((cache.ttlMs || 0) / 1000) + 's · ' + (cache.size || 0) + ' entries' : 'disabled') + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Cost tracking</span><span class="mono">estimated USD</span></div>' +
+      '<div style="display:flex;justify-content:space-between"><span>Claude exposure</span><span class="mono">' + esc(settings.claude_exposure || 'off') + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Hidden models</span><span class="mono">' + settings.hidden_count + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Master key</span><span class="mono">' + (settings.generated_master_key ? 'temporary (set ROUTER_MASTER_KEY)' : 'configured') + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Endpoint</span><span class="mono">/v1/messages</span></div>';
@@ -1702,8 +1723,35 @@ async function loadSettings() {
     const classModels = settings.request_class_models || {};
     $('#rc-auxiliary').value = classModels.auxiliary || '';
     $('#rc-compaction').value = classModels.compaction || '';
+
+    const exposure = settings.claude_exposure || 'off';
+    $('#claude-mode').checked = exposure !== 'off';
+    $$('input[name="claude-scope"]').forEach((radio) => {
+      radio.checked = radio.value === (exposure === 'all' ? 'all' : 'selected');
+      radio.disabled = exposure === 'off';
+    });
   } catch (e) { toast(e.message, true); }
 }
+
+$('#claude-mode').addEventListener('change', () => {
+  const on = $('#claude-mode').checked;
+  $$('input[name="claude-scope"]').forEach((radio) => { radio.disabled = !on; });
+});
+
+$('#claude-save').addEventListener('click', async () => {
+  const on = $('#claude-mode').checked;
+  const scope = $('input[name="claude-scope"]:checked')?.value || 'selected';
+  try {
+    await api('/admin/settings', {
+      method: 'POST',
+      body: { claude_exposure: on ? scope : 'off' },
+    });
+    $('#claude-status').textContent = 'Saved';
+    catalogCache = null;
+    toast('Claude model exposure saved');
+    setTimeout(() => { $('#claude-status').textContent = ''; }, 2500);
+  } catch (e) { toast(e.message, true); }
+});
 
 $('#rc-save').addEventListener('click', async () => {
   const map = {};

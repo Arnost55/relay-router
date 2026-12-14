@@ -642,6 +642,85 @@ describe("wire fidelity integration", () => {
     expect(guarded.content[0].text).toBe("ok");
   });
 
+  test("Claude exposure renames models and routes aliases", async () => {
+    const setExposure = (mode: string) =>
+      app.request("/admin/settings", {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ claude_exposure: mode }),
+      });
+
+    await setExposure("all");
+    const all = (await (
+      await app.request("/v1/models", { headers: auth })
+    ).json()) as any;
+    const ids = all.data.map((m: any) => m.id);
+    expect(ids).toContain("claude-glm-4.6");
+    expect(ids).toContain("claude-sonnet-mock");
+
+    const aliasRes = await app.request("/v1/messages", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-glm-4.6",
+        max_tokens: 8,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    const aliasJson = (await aliasRes.json()) as any;
+    expect(aliasJson.content[0].text).toBe("Hello world");
+    expect(aliasJson.model).toBe("claude-glm-4.6");
+
+    const nativeJson = (await (
+      await app.request("/v1/messages", {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "glm-4.6",
+          max_tokens: 8,
+          messages: [{ role: "user", content: "hi" }],
+        }),
+      })
+    ).json()) as any;
+    expect(nativeJson.content[0].text).toBe("Hello world");
+
+    const one = await app.request("/v1/models/claude-glm-4.6", { headers: auth });
+    expect(one.status).toBe(200);
+    expect(((await one.json()) as any).id).toBe("claude-glm-4.6");
+
+    store.setModelVisibility("glm-4.6", false);
+    try {
+      await setExposure("selected");
+      const selected = (await (
+        await app.request("/v1/models", { headers: auth })
+      ).json()) as any;
+      expect(selected.data.some((m: any) => m.id === "claude-glm-4.6")).toBe(false);
+
+      await setExposure("all");
+      const allAgain = (await (
+        await app.request("/v1/models", { headers: auth })
+      ).json()) as any;
+      expect(allAgain.data.some((m: any) => m.id === "claude-glm-4.6")).toBe(true);
+
+      // "all" also routes the hidden model through its alias.
+      const hiddenAlias = (await (
+        await app.request("/v1/messages", {
+          method: "POST",
+          headers: { ...auth, "content-type": "application/json" },
+          body: JSON.stringify({
+            model: "claude-glm-4.6",
+            max_tokens: 8,
+            messages: [{ role: "user", content: "hi" }],
+          }),
+        })
+      ).json()) as any;
+      expect(hiddenAlias.content[0].text).toBe("Hello world");
+    } finally {
+      store.setModelVisibility("glm-4.6", true);
+      await setExposure("off");
+    }
+  });
+
   test("provider keys are encrypted at rest and decrypted for upstream auth", async () => {
     const row = db
       .query<{ api_key: string }, [string]>(
