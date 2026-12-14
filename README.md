@@ -58,7 +58,7 @@ If `ROUTER_MASTER_KEY` is not set, a temporary key is generated and printed at s
 | Variable | Default | Description |
 | --- | --- | --- |
 | `ROUTER_MASTER_KEY` | generated | Master key for `/v1/*` auth and dashboard login. |
-| `COMMANDCODE_API_KEY` | — | Seeds the default Command Code provider. |
+| `COMMANDCODE_API_KEY` | — | Seeds the default Command Code provider only when it has no stored key; dashboard credentials are never overwritten, and `user_…` session tokens are ignored. |
 | `PORT` | `4000` | HTTP port. |
 | `HOST` | `0.0.0.0` | Bind address. |
 | `DATA_DIR` | `./data` | SQLite location (`router.db`). |
@@ -369,7 +369,7 @@ src/
 - **Key pools:** pooled keys are used for both upstream requests and `/models` discovery; a 401/403/429 quarantines that key for 60s. Provider health/cooldown state is in-process, so a restart clears cooldowns.
 - **Upstream vs. router auth errors:** the router's own key failure says `invalid x-api-key`. When an *upstream provider* rejects its key (HTTP 401), the router now returns a `502` `authentication_error` naming that provider (trying other fallbacks first) instead of forwarding the provider's `Invalid 'Authorization' header or token.` body, so it isn't confused with your `ROUTER_MASTER_KEY`.
 - **Provider `Test connection`** sends a minimal authenticated request (with a bogus model), because some providers — Command Code included — serve `/models` publicly. A bad key now shows as `API key rejected (HTTP 401)` instead of a false OK.
-- **Command Code key:** create a Provider API key in Studio → API keys (`https://commandcode.ai/settings/keys`). A CLI login/session token (`user…`) will 401 on `/messages` and `/chat/completions`. `COMMANDCODE_API_KEY` is synced into the default `Command Code` provider on startup, so editing `.env` takes effect after a restart (providers renamed away from `Command Code` are left untouched).
+- **Command Code key:** create a Provider API key in Studio → API keys (`https://commandcode.ai/settings/keys`). A CLI login/session token (`user…`) will 401 on `/messages` and `/chat/completions`. `COMMANDCODE_API_KEY` only seeds the default `Command Code` provider when it has no stored key; a credential saved in the dashboard always wins on restart, so startup can never replace it with a stale env value. `user…` tokens are ignored for seeding.
 - **Encryption at rest:** set `ROUTER_ENCRYPTION_KEY` (`openssl rand -hex 32`) to encrypt provider keys with AES-256-GCM. Existing plaintext keys keep working and are encrypted on next edit; rotating the key makes old ciphertext unreadable, so update provider keys after a rotation. The key is never logged.
 - **Performance:** settings, provider list, pricing, and request-class maps are cached in-process (single-instance; set them via the dashboard/API so the cache invalidates). Response-cache entries are capped by count and bytes, metrics cardinality is capped, and SQLite uses a bounded page cache with selective indexes only.
 - **Graceful shutdown:** `SIGTERM`/`SIGINT` stop accepting connections, drain in-flight requests, checkpoint the SQLite WAL, then exit (10s force cap). Bun is PID 1 under Docker, so this works with `docker stop`.
