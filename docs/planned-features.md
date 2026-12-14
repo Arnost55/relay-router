@@ -81,13 +81,13 @@ Claude filters to IDs containing `claude`/`anthropic` and reads:
 **Implemented:** ordered first-match policies with `groups` (including `*`), `email_domains`, `allowed_models` globs, `deny_models` globs (override allows), `budget_usd`/`budget_period`, and `admin`; no match denies all; `/v1/models` filters by the policy allow/deny lists, `/v1/messages` returns `403 permission_error` for denied models, and fallback-chain attempts respect deny globs. Request log rows now persist `principal_sub`, `principal_email`, `principal_groups`, and `policy_name` for OIDC principals.
 
 ### E6 — Per-user keys and attribution from SSO
-**Status:** Partial (core paths done) · **Complexity:** medium
+**Status:** Done · **Complexity:** medium
 
 - On OIDC login, materialize a scoped Relay key (`sk-relay-*`) with expiry ≤ session TTL and `allowed_models` from the matched policy.
 - Rotate/revoke on logout or group change (re-check at refresh).
 - Keep prompt content out of logs; configurable retention.
 
-**Implemented:** device-flow approval mints a scoped Relay key per user (1 h, refresh rotation, bulk revoke via `POST /admin/oauth/revoke-all`); OIDC API principals re-resolve their group policy on every request (group changes take effect immediately), are attributed in logs as `key_id=oidc:<sub>` / `key_name=<email>`, and can have per-policy budgets. Dashboard OIDC login still uses the master-derived session cookie rather than a per-user key; a full per-user dashboard session store is the remaining follow-up.
+**Implemented:** device-flow approval mints a scoped Relay key per user (1 h, refresh rotation, bulk revoke via `POST /admin/oauth/revoke-all`); OIDC API principals re-resolve their group policy on every request (group changes take effect immediately), are attributed in logs as `key_id=oidc:<sub>` / `key_name=<email>` plus `principal_sub`/`principal_email`/`principal_groups`/`policy_name`, and can have per-policy budgets. Dashboard OIDC login now creates a per-user server-side session (8 h TTL, hashed token, stored with principal/email/groups/policy), revocable via `DELETE /admin/sessions/:id`, `DELETE /admin/sessions`, or logout; the shared master-derived cookie remains only for master-key login.
 
 ### E7 — MDM / bootstrap deployment guidance
 **Status:** Done · **Complexity:** small (docs)

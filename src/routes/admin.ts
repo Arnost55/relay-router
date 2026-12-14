@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { setCookie, deleteCookie } from "hono/cookie";
+import { setCookie, deleteCookie, getCookie } from "hono/cookie";
 import {
   adminAuth,
   isAdmin,
@@ -36,6 +36,12 @@ import {
   clearAudit,
   insertAudit,
   queryAudit,
+  createDashboardSession,
+  listDashboardSessions,
+  resolveDashboardSession,
+  revokeAllDashboardSessions,
+  revokeDashboardSession,
+  revokeDashboardSessionByToken,
 } from "../store";
 import { getCatalog, invalidateCatalog, probeProvider } from "../catalog";
 import { executeMessages } from "../core";
@@ -141,8 +147,20 @@ admin.post("/login", async (c) => {
 });
 
 admin.post("/logout", (c) => {
+  const cookie = getCookie(c, SESSION_COOKIE_NAME);
+  let email: string | null = null;
+  if (cookie) {
+    const session = resolveDashboardSession(cookie);
+    email = session?.email ?? null;
+    revokeDashboardSessionByToken(cookie);
+  }
   deleteCookie(c, SESSION_COOKIE_NAME, { path: "/" });
-  insertAudit({ event: "admin.logout", outcome: "success", ip: clientIp(c) });
+  insertAudit({
+    event: "admin.logout",
+    outcome: "success",
+    email: email ?? undefined,
+    ip: clientIp(c),
+  });
   return c.json({ ok: true });
 });
 
@@ -190,11 +208,19 @@ admin.get("/oidc/callback", async (c) => {
   }
   try {
     const result = await completeOidcLogin(code, state);
-    setCookie(c, SESSION_COOKIE_NAME, sessionToken, {
+    const { token: sessionCookie } = createDashboardSession({
+      principal: result.email,
+      email: result.email,
+      groups: result.groups,
+      policy: result.policy,
+      admin: true,
+      ttlMs: 8 * 60 * 60 * 1000,
+    });
+    setCookie(c, SESSION_COOKIE_NAME, sessionCookie, {
       httpOnly: true,
       sameSite: "Lax",
       path: "/",
-      maxAge: 60 * 60 * 24 * 7,
+      maxAge: 8 * 60 * 60,
       secure: isSecureCookieEnabled(),
     });
     insertAudit({
@@ -258,6 +284,21 @@ admin.get("/audit", (c) => {
 
 admin.delete("/audit", (c) => {
   clearAudit();
+  return c.json({ ok: true });
+});
+
+admin.get("/sessions", (c) => {
+  return c.json({ sessions: listDashboardSessions() });
+});
+
+admin.delete("/sessions", (c) => {
+  const revoked = revokeAllDashboardSessions();
+  return c.json({ ok: true, revoked });
+});
+
+admin.delete("/sessions/:id", (c) => {
+  const ok = revokeDashboardSession(c.req.param("id"));
+  if (!ok) return c.json({ error: { message: "session not found" } }, 404);
   return c.json({ ok: true });
 });
 

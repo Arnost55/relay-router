@@ -374,6 +374,7 @@ export function pruneLogs(): number {
     }
   }
 
+  pruneExpiredDashboardSessions();
   if (deleted > 0) invalidateAggregates();
   return deleted;
 }
@@ -831,4 +832,144 @@ export function queryAudit(
 
 export function clearAudit(): void {
   db.run("DELETE FROM audit_events");
+}
+
+/* -------------------------------------------------------------------------- */
+/* Per-user dashboard sessions (OIDC sign-in)                                 */
+/* -------------------------------------------------------------------------- */
+
+export interface DashboardSession {
+  id: string;
+  principal: string;
+  email: string | null;
+  groups: string[];
+  policy: string | null;
+  admin: boolean;
+  created_at: string;
+  expires_at: string;
+}
+
+function sessionHash(token: string): string {
+  return new Bun.CryptoHasher("sha256").update(token).digest("hex");
+}
+
+function randomSessionToken(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function toDashboardSession(row: Record<string, any>): DashboardSession {
+  return {
+    id: row.id,
+    principal: row.principal,
+    email: row.email ?? null,
+    groups: parseAuditGroups(row.groups),
+    policy: row.policy ?? null,
+    admin: !!row.admin,
+    created_at: row.created_at,
+    expires_at: row.expires_at,
+  };
+}
+
+export function createDashboardSession(input: {
+  principal: string;
+  email?: string;
+  groups?: string[];
+  policy?: string | null;
+  admin: boolean;
+  ttlMs?: number;
+}): { token: string; session: DashboardSession } {
+  const id = crypto.randomUUID();
+  const token = randomSessionToken();
+  const now = new Date();
+  const ttl = Math.max(60_000, input.ttlMs ?? 8 * 60 * 60 * 1000);
+  const expiresAt = new Date(now.getTime() + ttl).toISOString();
+  db.run(
+    `INSERT INTO dashboard_sessions
+       (id, token_hash, principal, email, groups, policy, admin, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      sessionHash(token),
+      input.principal,
+      input.email ?? null,
+      JSON.stringify(input.groups ?? []),
+      input.policy ?? null,
+      input.admin ? 1 : 0,
+      now.toISOString(),
+      expiresAt,
+    ],
+  );
+  return {
+    token,
+    session: {
+      id,
+      principal: input.principal,
+      email: input.email ?? null,
+      groups: input.groups ?? [],
+      policy: input.policy ?? null,
+      admin: input.admin,
+      created_at: now.toISOString(),
+      expires_at: expiresAt,
+    },
+  };
+}
+
+export function resolveDashboardSession(token: string): DashboardSession | null {
+  if (!token || token.length < 20) return null;
+  const row = db
+    .query<Record<string, any>, [string]>(
+      "SELECT * FROM dashboard_sessions WHERE token_hash = ?",
+    )
+    .get(sessionHash(token));
+  if (!row) return null;
+  if (new Date(row.expires_at).getTime() <= Date.now()) {
+    db.run("DELETE FROM dashboard_sessions WHERE id = ?", [row.id]);
+    return null;
+  }
+  return toDashboardSession(row);
+}
+
+export function listDashboardSessions(): DashboardSession[] {
+  db.run("DELETE FROM dashboard_sessions WHERE expires_at <= ?", [
+    new Date().toISOString(),
+  ]);
+  return db
+    .query<Record<string, any>, []>(
+      "SELECT * FROM dashboard_sessions ORDER BY created_at DESC",
+    )
+    .all()
+    .map(toDashboardSession);
+}
+
+export function revokeDashboardSession(id: string): boolean {
+  return (
+    db.run("DELETE FROM dashboard_sessions WHERE id = ?", [id]).changes > 0
+  );
+}
+
+export function revokeDashboardSessionByToken(token: string): boolean {
+  if (!token || token.length < 20) return false;
+  return (
+    db.run("DELETE FROM dashboard_sessions WHERE token_hash = ?", [
+      sessionHash(token),
+    ]).changes > 0
+  );
+}
+
+export function revokeAllDashboardSessions(): number {
+  return db.run("DELETE FROM dashboard_sessions").changes;
+}
+
+export function pruneExpiredDashboardSessions(): void {
+  try {
+    db.run("DELETE FROM dashboard_sessions WHERE expires_at <= ?", [
+      new Date().toISOString(),
+    ]);
+  } catch {
+    /* ignore */
+  }
 }

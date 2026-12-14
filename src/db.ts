@@ -97,6 +97,18 @@ db.exec(`
     ip        TEXT
   );
 
+  CREATE TABLE IF NOT EXISTS dashboard_sessions (
+    id         TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    principal  TEXT NOT NULL,
+    email      TEXT,
+    groups     TEXT NOT NULL DEFAULT '[]',
+    policy     TEXT,
+    admin      INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+  );
+
 `);
 
 /** Add a column to an existing table if a prior schema didn't have it. */
@@ -147,4 +159,6 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_provider_keys_provider ON provider_keys(provider_id);
   CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(ts);
   CREATE INDEX IF NOT EXISTS idx_audit_event_ts ON audit_events(event, ts);
+  CREATE INDEX IF NOT EXISTS idx_sessions_token ON dashboard_sessions(token_hash);
+  CREATE INDEX IF NOT EXISTS idx_sessions_expires ON dashboard_sessions(expires_at);
 `);

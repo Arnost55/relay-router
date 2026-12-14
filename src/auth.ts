@@ -4,6 +4,7 @@ import { config } from "./config";
 import { resolveApiKey, type ResolvedAuth } from "./keys";
 import { getOidcConfig, looksLikeJwt, verifyOidcToken } from "./oidc";
 import { resolveOidcAccess } from "./policies";
+import { resolveDashboardSession } from "./store";
 
 const SESSION_COOKIE = "rc_session";
 
@@ -117,7 +118,11 @@ export const apiKeyAuth: MiddlewareHandler = async (c, next) => {
 /** Admin auth: valid session cookie, master key, or an admin-scope principal. */
 export async function isAdmin(c: Context): Promise<boolean> {
   const cookie = getCookie(c, SESSION_COOKIE);
-  if (cookie && safeEqual(cookie, sessionToken)) return true;
+  if (cookie) {
+    if (safeEqual(cookie, sessionToken)) return true;
+    const session = resolveDashboardSession(cookie);
+    if (session?.admin) return true;
+  }
   const auth = await authenticate(c);
   return !!auth && auth.scope === "admin";
 }

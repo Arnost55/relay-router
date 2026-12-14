@@ -521,6 +521,24 @@ describe("OIDC authentication", () => {
     const me = await app.request("/admin/me", { headers: { cookie } });
     expect(me.status).toBe(200);
     expect(((await me.json()) as any).authenticated).toBe(true);
+
+    const sessions = (await (
+      await app.request("/admin/sessions", { headers: master })
+    ).json()) as any;
+    const session = sessions.sessions.find(
+      (item: any) => item.email === "ada@acme.test",
+    );
+    expect(session).toBeDefined();
+    expect(session.admin).toBe(true);
+    expect(session.policy).toBe("admins");
+
+    const revoke = await app.request(`/admin/sessions/${session.id}`, {
+      method: "DELETE",
+      headers: master,
+    });
+    expect(revoke.status).toBe(200);
+    const afterRevoke = await app.request("/admin/me", { headers: { cookie } });
+    expect(afterRevoke.status).toBe(401);
   });
 
   test("auth audit records OIDC sign-ins and admin login failures", async () => {
