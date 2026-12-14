@@ -87,13 +87,17 @@ Claude filters to IDs containing `claude`/`anthropic` and reads:
 - Rotate/revoke on logout or group change (re-check at refresh).
 - Keep prompt content out of logs; configurable retention.
 
+**Implemented:** device-flow approval mints a scoped Relay key per user (1 h, refresh rotation, bulk revoke via `POST /admin/oauth/revoke-all`); OIDC API principals re-resolve their group policy on every request (group changes take effect immediately), are attributed in logs as `key_id=oidc:<sub>` / `key_name=<email>`, and can have per-policy budgets. Dashboard OIDC login still uses the master-derived session cookie rather than a per-user key; a full per-user dashboard session store is the remaining follow-up.
+
 ### E7 — MDM / bootstrap deployment guidance
-**Status:** Planned · **Complexity:** small (docs)
+**Status:** Done · **Complexity:** small (docs)
 
 - Document managed keys: `inferenceProvider: gateway`, base URL **without `/v1`** (HTTPS or loopback), credential kind, auth scheme, OIDC JSON string, `inferenceModels`, `inferenceStreamIdleTimeoutSec`, `inferenceSessionLifetimeSec`.
 - `deploymentMode: 3p` + `disableDeploymentModeChooser: true` to prevent fallback.
 - Static gateway key is MDM/bootstrap only (Admin Console cannot store secrets).
 - Document the “Test connection” behavior (real inference probe, may call `/v1/models` first).
+
+**Implemented:** [docs/claude-desktop-mdm.md](./claude-desktop-mdm.md) covers static key, helper-script, OIDC, and interactive profiles, base-URL rules, `deploymentMode: "3p"`, session/model settings, IdP/policy setup, MCP/tools boundaries, and a rollout checklist.
 
 ### E8 — Managed settings / MCP delivery (optional)
 **Status:** Not planned (unless we choose to emulate a Claude apps gateway) · **Complexity:** large
@@ -108,11 +112,13 @@ Claude filters to IDs containing `claude`/`anthropic` and reads:
 Reality check: **the Gateway panel does not define tools/MCP**. The gateway only sees inference traffic.
 
 ### T1 — Tool-use pass-through
-**Status:** Verify · **Complexity:** small
+**Status:** Done · **Complexity:** small
 
 - Forward `tools`, `tool_choice`, `strict`, `defer_loading`, `tool_reference`, and `anthropic-beta` verbatim.
 - Tool search (`tool-search-tool-2025-10-19`) is on by default on gateway deployments; the client retries without it on 400/422. **Any other status (e.g. 403) breaks the conversation** until `toolSearchEnabled: false`.
 - Never rewrite `tool_use` IDs (Auto-mode verdicts depend on them).
+
+**Verified:** integration test confirms native pass-through forwards `tools` (including `strict`, `defer_loading`, `tool_reference`), `tool_choice` (including `disable_parallel_tool_use`), and all `anthropic-*` headers (including `anthropic-beta`) byte-for-byte. OpenAI-translated upstreams keep tool-call IDs unchanged through `translate.ts`/`stream.ts`.
 
 ### T2 — Server-side tools
 **Status:** Research complete · **Complexity:** medium
@@ -147,11 +153,11 @@ Reality check: **the Gateway panel does not define tools/MCP**. The gateway only
 
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |
-| O1 | Group → model enforcement | Planned | See E5; server-side, not UI-only. |
-| O2 | Per-user spend / budgets | Partial | Existing key budgets; add SSO-derived budgets and `402 billing_error`. |
-| O3 | Audit / telemetry | Partial | Existing request logs + `/metrics`; add principal fields and OTLP export. |
-| O4 | OIDC login audit | Planned | Log sign-in/denied/refresh with principal and policy. |
-| O5 | Session revocation | Planned | Rotate session signing secret / expire minted keys. |
+| O1 | Group → model enforcement | Done | Server-side in `/v1/models` and `/v1/messages` (see E5). |
+| O2 | Per-user spend / budgets | Done | Key budgets + OIDC policy `budget_usd`/`budget_period`; over-budget returns `402 billing_error`. |
+| O3 | Audit / telemetry | Partial | Request logs attribute `oidc:<sub>` / email + `/metrics`; OTLP export and explicit principal columns remain. |
+| O4 | OIDC login audit | Planned | Sign-in/denied/refresh events are not persisted to a separate audit table yet. |
+| O5 | Session revocation | Done | Rotating `ROUTER_MASTER_KEY` rotates dashboard sessions; `POST /admin/oauth/revoke-all` revokes every device-flow key and refresh token. |
 
 ---
 
