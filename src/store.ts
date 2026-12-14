@@ -156,34 +156,51 @@ export function reorderProviders(ids: string[]): void {
   invalidateProviderCache();
 }
 
-export function seedDefaultProvider(): void {
+/**
+ * Seed the default Command Code provider from COMMANDCODE_API_KEY.
+ *
+ * The environment key is only used when the provider has no stored key. A
+ * dashboard-managed credential always wins, so restarting the server can never
+ * silently replace it with a stale/misconfigured env value. CLI/session tokens
+ * (`user_…`) are not Provider API keys and are ignored for seeding.
+ */
+export function seedDefaultProvider(envKey: string = config.commandCodeKey): void {
   const providers = listProviders();
+  const rawEnvKey = (envKey || "").trim();
+  const usableEnvKey =
+    rawEnvKey && !rawEnvKey.startsWith("user_") ? rawEnvKey : "";
+
+  if (rawEnvKey.startsWith("user_")) {
+    console.warn(
+      "[router] COMMANDCODE_API_KEY looks like a CLI/session token (user_…), not a Provider API key; ignoring it for provider seeding.",
+    );
+  }
 
   if (providers.length === 0) {
     createProvider({
       name: "Command Code",
       type: "commandcode",
       base_url: config.commandCodeBase,
-      api_key: config.commandCodeKey,
-      enabled: !!config.commandCodeKey,
+      api_key: usableEnvKey,
+      enabled: !!usableEnvKey,
     });
     return;
   }
 
-  // Keep the env-seeded default provider in sync with COMMANDCODE_API_KEY so
-  // editing .env actually takes effect on restart. Providers renamed/edited
-  // away from the default name are left alone.
-  if (!config.commandCodeKey) return;
   const seeded = providers.find(
     (p) => p.type === "commandcode" && p.name === "Command Code",
   );
-  if (!seeded) return;
-  if (decryptSecret(seeded.api_key) !== config.commandCodeKey) {
-    updateProvider(seeded.id, { api_key: config.commandCodeKey });
-    console.log(
-      "[router] synced Command Code provider key from COMMANDCODE_API_KEY",
+  if (seeded?.api_key && decryptSecret(seeded.api_key).startsWith("user_")) {
+    console.warn(
+      "[router] Command Code provider is using a CLI/session token (user_…). Replace it with a Provider API key in the dashboard.",
     );
   }
+  if (!seeded || seeded.api_key || !usableEnvKey) return;
+
+  updateProvider(seeded.id, { api_key: usableEnvKey, enabled: true });
+  console.log(
+    "[router] seeded Command Code provider key from COMMANDCODE_API_KEY (existing dashboard credentials are never overwritten)",
+  );
 }
 
 /* -------------------------------------------------------------------------- */

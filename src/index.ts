@@ -124,6 +124,7 @@ console.log(`
   ┌──────────────────────────────────────────────┐
    Relay · LLM gateway
    ▸ listening   http://${config.host}:${server.port}
+   ▸ data        ${config.dataDir}
    ▸ dashboard   http://localhost:${server.port}/
    ▸ API         http://localhost:${server.port}/v1/messages
    ▸ health      http://localhost:${server.port}/health

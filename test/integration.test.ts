@@ -726,6 +726,41 @@ describe("wire fidelity integration", () => {
     }
   });
 
+  test("startup env seeding never overwrites a stored provider credential", async () => {
+    const { decryptSecret } = await import("../src/secrets");
+    const existing = store
+      .listProviders()
+      .find((p) => p.type === "commandcode" && p.name === "Command Code");
+    const provider =
+      existing ??
+      store.createProvider({
+        name: "Command Code",
+        type: "commandcode",
+        base_url: "https://example.invalid/v1",
+        api_key: "sk-dashboard-key",
+      });
+    const original = store.getProvider(provider.id)?.api_key;
+
+    store.seedDefaultProvider("sk-env-key");
+    expect(store.getProvider(provider.id)?.api_key).toBe(original);
+    expect(decryptSecret(original ?? "")).toBe("sk-dashboard-key");
+
+    store.updateProvider(provider.id, { api_key: "" });
+    store.seedDefaultProvider("sk-env-key");
+    expect(decryptSecret(store.getProvider(provider.id)?.api_key ?? "")).toBe(
+      "sk-env-key",
+    );
+
+    const seeded = store.getProvider(provider.id)?.api_key;
+    store.seedDefaultProvider("user_session_token");
+    expect(store.getProvider(provider.id)?.api_key).toBe(seeded);
+
+    store.seedDefaultProvider("sk-newer-env-key");
+    expect(store.getProvider(provider.id)?.api_key).toBe(seeded);
+
+    if (!existing) store.deleteProvider(provider.id);
+  });
+
   test("native pass-through preserves tool definitions, choices, and beta headers", async () => {
     const tools = [
       {
@@ -915,7 +950,7 @@ describe("wire fidelity integration", () => {
     }
   });
 
-  test("the default Command Code key syncs from env", async () => {
+  test("the default Command Code key is only seeded when no key is stored", async () => {
     const { config } = await import("../src/config");
     const { decryptSecret } = await import("../src/secrets");
     const provider = store.createProvider({
@@ -928,8 +963,15 @@ describe("wire fidelity integration", () => {
     (config as any).commandCodeKey = "new-env-key";
     try {
       store.seedDefaultProvider();
-      const updated = store.getProvider(provider.id)!;
-      expect(decryptSecret(updated.api_key)).toBe("new-env-key");
+      expect(decryptSecret(store.getProvider(provider.id)!.api_key)).toBe(
+        "old-key",
+      );
+
+      store.updateProvider(provider.id, { api_key: "" });
+      store.seedDefaultProvider();
+      expect(decryptSecret(store.getProvider(provider.id)!.api_key)).toBe(
+        "new-env-key",
+      );
     } finally {
       (config as any).commandCodeKey = "";
       store.deleteProvider(provider.id);
