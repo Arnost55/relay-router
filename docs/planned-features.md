@@ -30,7 +30,7 @@ Claude Desktop's Gateway settings map to these managed config keys:
 - Not for MCP: each MCP server has its own `headersHelper`.
 
 ### E2 — Identity-provider sign-in (OIDC) SSO
-**Status:** Research complete · **Complexity:** medium
+**Status:** In progress — API token validation done, dashboard browser login next · **Complexity:** medium
 
 - Desktop is a **public PKCE client** (no client secret) using loopback redirect (`http://127.0.0.1:<port>/callback`).
 - Config is a single JSON string: `inferenceGatewayOidc` / newer `inferenceIdpOidc` (`clientId`, `issuer` without `/.well-known/...`, optional explicit authorize/token URLs, `scopes` default `openid profile email offline_access`, `bearerTokenType` `id_token` default or `access_token`, `resource`, `redirectPort`, `redirectHost`).
@@ -41,6 +41,8 @@ Claude Desktop's Gateway settings map to these managed config keys:
   - mint a Relay session/client key (expiring, revocable) and enforce model access server-side.
 - Google Workspace is **not usable** as the IdP here (token endpoint requires a client secret and Desktop sends none). Entra ID, Okta, Keycloak are supported targets.
 - Default-deny for IdP-derived keys: an empty group/allow-list must not mean "all models" (unlike manually created keys).
+
+**Implemented (Step 2):** `src/oidc.ts` (discovery + JWKS cache, RS/ES signature verification via WebCrypto, `iss`/`aud`/`exp`/`nbf`/`nonce`, group/email extraction), `src/policies.ts` (ordered group/domain policies, default-deny sentinel), Bearer-JWT auth on `/v1/*`, `/v1/models` allow-list filtering, Settings → Enterprise SSO UI, audit fields on auth (`oidc.sub`/`email`/`groups`). **Next:** dashboard OIDC authorization-code + PKCE login with the configured `clientId`/`clientSecret`.
 
 ### E3 — Interactive sign-in (gateway as authorization server)
 **Status:** Research complete · **Complexity:** large
@@ -67,12 +69,14 @@ Claude filters to IDs containing `claude`/`anthropic` and reads:
 - `max_input_tokens` is only meaningful at the ≥1M threshold; arbitrary values are ignored by the client.
 
 ### E5 — Group → model policies (server-enforced)
-**Status:** Planned · **Complexity:** medium
+**Status:** Done (core) · **Complexity:** medium
 
 - Ordered policies matching `groups` and/or `email_domain`; each carries `available_models`, denied models, and env/feature flags.
 - Enforce in `/v1/messages` (denied model → `400`) and filter `/v1/models`, not just the UI.
 - Empty allow-list denies (for SSO-derived principals); explicit deny globs win over allow.
 - Record `principal_sub`, `email`, `groups` hash, `policy_id`, `key_id` in logs/audit.
+
+**Implemented:** ordered first-match policies with `groups` (including `*`), `email_domains`, `allowed_models` globs, and `admin`; no match denies all; `/v1/models` filters by the policy allow-list and `/v1/messages` returns `403 permission_error` for denied models. Remaining follow-up: explicit deny globs and persisting `policy_id`/group hash into log rows.
 
 ### E6 — Per-user keys and attribution from SSO
 **Status:** Planned · **Complexity:** medium

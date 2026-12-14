@@ -59,6 +59,8 @@ import {
   setClaudeExposure,
 } from "../model-exposure";
 import { secretHint } from "../secrets";
+import { oidcPublicInfo, saveOidcConfig } from "../oidc";
+import { getOidcPolicies, setOidcPolicies } from "../policies";
 import {
   isSecureCookieEnabled,
   loginBlocked,
@@ -117,10 +119,10 @@ admin.post("/logout", (c) => {
 
 admin.use("*", adminAuth);
 
-admin.get("/me", (c) => {
+admin.get("/me", async (c) => {
   return c.json({
     ok: true,
-    authenticated: isAdmin(c),
+    authenticated: await isAdmin(c),
     version: config.version,
     masterKeyGenerated: config.generatedMasterKey,
   });
@@ -661,6 +663,8 @@ admin.get("/settings", (c) => {
     request_class_models: getRequestClassModels(),
     claude_exposure: getClaudeExposure(),
     claude_alias_tier: getAliasTier(),
+    oidc: oidcPublicInfo(),
+    oidc_policies: getOidcPolicies(),
     generated_master_key: config.generatedMasterKey,
   });
 });
@@ -672,6 +676,8 @@ admin.post("/settings", async (c) => {
     request_class_models?: unknown;
     claude_exposure?: unknown;
     claude_alias_tier?: unknown;
+    oidc_config?: unknown;
+    oidc_policies?: unknown;
   } | null;
   if (!body) return c.json({ error: { message: "invalid body" } }, 400);
   if (Array.isArray(body.fallback_chain)) {
@@ -694,6 +700,23 @@ admin.post("/settings", async (c) => {
   if (typeof body.claude_alias_tier === "string") {
     setAliasTier(body.claude_alias_tier);
   }
+  try {
+    if (body.oidc_config !== undefined) {
+      saveOidcConfig(body.oidc_config);
+    }
+    if (body.oidc_policies !== undefined) {
+      setOidcPolicies(body.oidc_policies);
+    }
+  } catch (error) {
+    return c.json(
+      {
+        error: {
+          message: error instanceof Error ? error.message : "invalid OIDC config",
+        },
+      },
+      400,
+    );
+  }
   return c.json({
     ok: true,
     fallback_chain: getFallbackChain(),
@@ -701,6 +724,8 @@ admin.post("/settings", async (c) => {
     request_class_models: getRequestClassModels(),
     claude_exposure: getClaudeExposure(),
     claude_alias_tier: getAliasTier(),
+    oidc: oidcPublicInfo(),
+    oidc_policies: getOidcPolicies(),
   });
 });
 

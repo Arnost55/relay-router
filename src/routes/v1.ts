@@ -16,9 +16,26 @@ import {
   type ClaudeExposure,
   type FamilyMetadata,
 } from "../model-exposure";
+import { matchesAnyModel, type ResolvedAuth } from "../keys";
 import type { CatalogModel } from "../types";
 
 type Dict = Record<string, any>;
+
+function authAllowsModel(
+  auth: ResolvedAuth | undefined,
+  model: CatalogModel,
+  mode: ClaudeExposure,
+  ids: Map<string, string>,
+): boolean {
+  const patterns = auth?.allowedModels ?? [];
+  if (!patterns.length) return true;
+  const publicId = publicIdFor(model, mode, ids);
+  return (
+    matchesAnyModel(model.slug, patterns) ||
+    matchesAnyModel(model.upstreamId, patterns) ||
+    matchesAnyModel(publicId, patterns)
+  );
+}
 
 export const v1 = new Hono();
 
@@ -82,9 +99,14 @@ v1.get("/models", async (c) => {
   const mode = getClaudeExposure();
   const ids = buildPublicIdMap(catalog.models, mode);
   const family = buildFamilyMetadata(catalog.models, mode, getAliasTier());
+  const auth = c.get("auth") as ResolvedAuth | undefined;
 
   const data = catalog.models
-    .filter((model) => isModelExposed(model, mode, hidden))
+    .filter(
+      (model) =>
+        isModelExposed(model, mode, hidden) &&
+        authAllowsModel(auth, model, mode, ids),
+    )
     .map((model) => publicModel(model, mode, ids, family));
 
   return c.json({
@@ -106,8 +128,13 @@ v1.get("/models/:id", async (c) => {
   const catalog = await getCatalog();
   const ids = buildPublicIdMap(catalog.models, mode);
   const family = buildFamilyMetadata(catalog.models, mode, getAliasTier());
+  const auth = c.get("auth") as ResolvedAuth | undefined;
   const model = findModelByPublicId(catalog.models, slug, mode, ids);
-  if (!model || !isModelExposed(model, mode, hidden)) {
+  if (
+    !model ||
+    !isModelExposed(model, mode, hidden) ||
+    !authAllowsModel(auth, model, mode, ids)
+  ) {
     return c.json(
       { type: "error", error: { type: "not_found_error", message: "model not found" } },
       404,

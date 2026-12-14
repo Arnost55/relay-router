@@ -2,6 +2,12 @@ import { db } from "./db";
 
 export type KeyScope = "inference" | "admin";
 
+export interface ResolvedAuthOidc {
+  sub: string;
+  email?: string;
+  groups: string[];
+}
+
 export interface ResolvedAuth {
   id: string;
   name: string;
@@ -10,6 +16,7 @@ export interface ResolvedAuth {
   isMaster: boolean;
   budgetUsd: number;
   budgetPeriod: string;
+  oidc?: ResolvedAuthOidc;
 }
 
 interface ApiKeyRow {

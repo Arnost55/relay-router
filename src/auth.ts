@@ -2,6 +2,8 @@ import type { Context, MiddlewareHandler } from "hono";
 import { getCookie } from "hono/cookie";
 import { config } from "./config";
 import { resolveApiKey, type ResolvedAuth } from "./keys";
+import { getOidcConfig, looksLikeJwt, verifyOidcToken } from "./oidc";
+import { resolveOidcAccess } from "./policies";
 
 const SESSION_COOKIE = "rc_session";
 
@@ -51,17 +53,49 @@ export const MASTER_AUTH: ResolvedAuth = {
   budgetPeriod: "total",
 };
 
-/** Resolve a presented credential to the master key or a stored client key. */
-export function authenticate(c: Context): ResolvedAuth | null {
+/** Resolve an OIDC JWT into a Relay auth principal using group policies. */
+async function authenticateOidc(token: string): Promise<ResolvedAuth | null> {
+  if (!getOidcConfig().enabled) return null;
+  try {
+    const verified = await verifyOidcToken(token);
+    const access = resolveOidcAccess(verified.groups, verified.email);
+    return {
+      id: `oidc:${verified.claims.sub}`,
+      name:
+        verified.email ||
+        (typeof verified.claims.name === "string"
+          ? verified.claims.name
+          : verified.claims.sub),
+      scope: access.admin ? "admin" : "inference",
+      allowedModels: access.allowedModels,
+      isMaster: false,
+      budgetUsd: 0,
+      budgetPeriod: "total",
+      oidc: {
+        sub: verified.claims.sub,
+        email: verified.email || undefined,
+        groups: verified.groups,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Resolve a presented credential to master key, client key, or OIDC JWT. */
+export async function authenticate(c: Context): Promise<ResolvedAuth | null> {
   const key = presentedKey(c);
   if (!key) return null;
   if (isValidMasterKey(key)) return MASTER_AUTH;
-  return resolveApiKey(key);
+  const relay = resolveApiKey(key);
+  if (relay) return relay;
+  if (looksLikeJwt(key)) return authenticateOidc(key);
+  return null;
 }
 
-/** Middleware for `/v1/*` — requires the master key or a valid client key. */
+/** Middleware for `/v1/*` — requires master key, client key, or valid OIDC JWT. */
 export const apiKeyAuth: MiddlewareHandler = async (c, next) => {
-  const auth = authenticate(c);
+  const auth = await authenticate(c);
   if (!auth) {
     return c.json(
       {
@@ -78,16 +112,16 @@ export const apiKeyAuth: MiddlewareHandler = async (c, next) => {
   await next();
 };
 
-/** Admin auth: valid session cookie, master key, or an admin-scope client key. */
-export function isAdmin(c: Context): boolean {
+/** Admin auth: valid session cookie, master key, or an admin-scope principal. */
+export async function isAdmin(c: Context): Promise<boolean> {
   const cookie = getCookie(c, SESSION_COOKIE);
   if (cookie && safeEqual(cookie, sessionToken)) return true;
-  const auth = authenticate(c);
+  const auth = await authenticate(c);
   return !!auth && auth.scope === "admin";
 }
 
 export const adminAuth: MiddlewareHandler = async (c, next) => {
-  if (!isAdmin(c)) {
+  if (!(await isAdmin(c))) {
     return c.json({ error: { message: "unauthorized" } }, 401);
   }
   await next();

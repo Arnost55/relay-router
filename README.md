@@ -203,6 +203,27 @@ inferenceGatewayAuthScheme: "bearer"   # or x-api-key
 
 The helper prints a Relay client key from `RELAY_CLIENT_KEY` (or `RELAY_CLIENT_KEY_FILE`); `--json` emits `{"token":"…","headers":{}}`. Exit code is non-zero when no key is configured, so Desktop surfaces the failure. Its stdout must contain only the credential; diagnostics go to stderr.
 
+### Enterprise SSO (OIDC)
+
+Claude Desktop's **OIDC** credential kind sends the IdP token to the gateway as `Authorization: Bearer`. Relay validates it locally — no client secret, no token exchange:
+
+- OIDC discovery (`<issuer>/.well-known/openid-configuration`) and JWKS fetch, cached for 1 h (refetched once on an unknown key).
+- Signature verified with WebCrypto (RS256/384/512, ES256/384/512); `iss`, `aud`, `exp`/`nbf` checked with 60 s skew.
+- Claims mapped to **group → model policies**; access is **default-deny** (unlike a manually created client key, an SSO principal with no matching policy gets no models).
+- `/v1/models` is filtered to the policy's `allowed_models`; disallowed models return `403 permission_error` on `/v1/messages` and `404` on `/v1/models/:id`.
+
+Configure in **Settings → Enterprise SSO** (or env `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_GROUPS_CLAIM`, `OIDC_EMAIL_CLAIM`). Policies are an ordered JSON array, first match wins:
+
+```json
+[
+  { "name": "eng", "groups": ["eng"], "allowed_models": ["claude-*"] },
+  { "name": "ops", "groups": ["ops"], "email_domains": ["acme.com"], "allowed_models": ["glm-*", "claude-glm-*"] },
+  { "name": "admins", "groups": ["relay-admins"], "allowed_models": ["*"], "admin": true }
+]
+```
+
+`groups` supports `"*"` as a wildcard; `email_domains` matches the email domain; combine both for AND matching. `admin: true` grants dashboard/admin API access on top of the model list. The IdP `aud` must include one of the configured audiences (for Desktop, that is the Desktop `clientId`).
+
 ## Provider key pools
 
 Each provider can have multiple API keys (**Providers → Keys** in the dashboard, or `/admin/providers/:id/keys`). Keys are encrypted at rest, selected round-robin, and a key that returns 401/403/429 is quarantined for 60s and automatically rotated out. Providers without pooled keys fall back to their single configured key.

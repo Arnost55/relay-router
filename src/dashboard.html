@@ -555,6 +555,27 @@
           <p class="muted" style="font-size:12px;margin:10px 0 0">Requests carrying <span class="mono">x-claude-code-request-class: auxiliary</span> route to the configured model when the key is allowed to use it.</p>
         </div>
         <div class="card" style="max-width:720px;margin-top:18px">
+          <div class="card-title"><h3>Enterprise SSO (OIDC)</h3><span class="hint" id="oidc-state">disabled</span></div>
+          <p class="muted" style="font-size:12px;margin:0 0 12px">Validate IdP tokens sent to <span class="mono">/v1/*</span> as <span class="mono">Authorization: Bearer</span> (Claude Desktop OIDC credential kind). Access is default-deny and granted by the policies below.</p>
+          <div class="grid-2">
+            <div class="field"><label>Issuer URL</label><input id="oidc-issuer" type="text" placeholder="https://idp.example.com" /></div>
+            <div class="field"><label>Audience (comma-separated)</label><input id="oidc-audience" type="text" placeholder="relay-api, desktop-client-id" /></div>
+            <div class="field"><label>Client ID (dashboard login)</label><input id="oidc-client-id" type="text" placeholder="optional" /></div>
+            <div class="field"><label>Client secret (optional)</label><input id="oidc-secret" type="password" placeholder="leave blank to keep" autocomplete="new-password" /></div>
+            <div class="field"><label>Groups claim</label><input id="oidc-groups-claim" type="text" placeholder="groups" /></div>
+            <div class="field"><label>Email claim</label><input id="oidc-email-claim" type="text" placeholder="email" /></div>
+          </div>
+          <div class="field" style="margin-top:6px">
+            <label>Group → model policies (JSON, first match wins)</label>
+            <textarea id="oidc-policies" rows="6" spellcheck="false" placeholder='[{"name":"eng","groups":["eng"],"allowed_models":["claude-*"]}]'></textarea>
+          </div>
+          <p class="muted" style="font-size:11px;margin:6px 0 0"><span class="mono">groups</span> and/or <span class="mono">email_domains</span> select a policy; <span class="mono">allowed_models</span> globs grant models; <span class="mono">"admin": true</span> grants admin API access. No matching policy = no models.</p>
+          <div class="inline-flex" style="margin-top:12px;gap:10px">
+            <button class="btn primary sm" id="oidc-save">Save SSO</button>
+            <span class="muted" id="oidc-status" style="font-size:12px"></span>
+          </div>
+        </div>
+        <div class="card" style="max-width:720px;margin-top:18px">
           <div class="card-title"><h3>Claude Desktop models</h3><span class="hint">rename for Claude clients</span></div>
           <div class="check-row">
             <label class="switch"><input id="claude-mode" type="checkbox"><span class="slider"></span></label>
@@ -1728,6 +1749,7 @@ async function loadSettings() {
       '<div style="display:flex;justify-content:space-between"><span>Cost tracking</span><span class="mono">estimated USD</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Claude exposure</span><span class="mono">' + esc(settings.claude_exposure || 'off') + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Alias tier</span><span class="mono">' + esc(settings.claude_alias_tier || 'none') + '</span></div>' +
+      '<div style="display:flex;justify-content:space-between"><span>SSO (OIDC)</span><span class="mono">' + (settings.oidc?.enabled ? 'active' : 'disabled') + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Hidden models</span><span class="mono">' + settings.hidden_count + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Master key</span><span class="mono">' + (settings.generated_master_key ? 'temporary (set ROUTER_MASTER_KEY)' : 'configured') + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Endpoint</span><span class="mono">/v1/messages</span></div>';
@@ -1743,6 +1765,16 @@ async function loadSettings() {
       radio.disabled = exposure === 'off';
     });
     $('#claude-tier').value = settings.claude_alias_tier || 'none';
+
+    const oidc = settings.oidc || {};
+    $('#oidc-issuer').value = oidc.issuer || '';
+    $('#oidc-audience').value = (oidc.audience || []).join(', ');
+    $('#oidc-client-id').value = oidc.clientId || '';
+    $('#oidc-secret').value = '';
+    $('#oidc-groups-claim').value = oidc.groupsClaim || 'groups';
+    $('#oidc-email-claim').value = oidc.emailClaim || 'email';
+    $('#oidc-policies').value = JSON.stringify(settings.oidc_policies || [], null, 2);
+    $('#oidc-state').textContent = oidc.enabled ? 'active' : 'disabled';
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1766,6 +1798,36 @@ $('#claude-save').addEventListener('click', async () => {
     catalogCache = null;
     toast('Claude model exposure saved');
     setTimeout(() => { $('#claude-status').textContent = ''; }, 2500);
+  } catch (e) { toast(e.message, true); }
+});
+
+$('#oidc-save').addEventListener('click', async () => {
+  let policies;
+  try {
+    policies = JSON.parse($('#oidc-policies').value.trim() || '[]');
+  } catch {
+    toast('OIDC policies must be valid JSON', true);
+    return;
+  }
+  const oidcConfig = {
+    issuer: $('#oidc-issuer').value.trim(),
+    audience: $('#oidc-audience').value.trim(),
+    clientId: $('#oidc-client-id').value.trim(),
+    groupsClaim: $('#oidc-groups-claim').value.trim() || 'groups',
+    emailClaim: $('#oidc-email-claim').value.trim() || 'email',
+  };
+  const secret = $('#oidc-secret').value.trim();
+  if (secret) oidcConfig.clientSecret = secret;
+  try {
+    await api('/admin/settings', {
+      method: 'POST',
+      body: { oidc_config: oidcConfig, oidc_policies: policies },
+    });
+    $('#oidc-secret').value = '';
+    $('#oidc-status').textContent = 'Saved';
+    toast('SSO settings saved');
+    await loadSettings();
+    setTimeout(() => { $('#oidc-status').textContent = ''; }, 2500);
   } catch (e) { toast(e.message, true); }
 });
 
