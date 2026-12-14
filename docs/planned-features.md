@@ -166,7 +166,7 @@ Reality check: **the Gateway panel does not define tools/MCP**. The gateway only
 | O2 | Per-user spend / budgets | Done | Key budgets + OIDC policy `budget_usd`/`budget_period`; over-budget returns `402 billing_error`. |
 | O3 | Audit / telemetry | Done | Request logs persist `key_id=oidc:<sub>`, `key_name`, `principal_sub`, `principal_email`, `principal_groups`, `policy_name`; `/metrics`; audit table (`audit_events`, `/admin/audit`, Settings → Auth audit); optional OTLP/HTTP JSON trace export (`src/otel.ts`) with W3C `traceparent`, 5 s / 64-span batching, 1024-span cap, deterministic sampling, and principal/policy span attributes. |
 | O4 | OIDC login audit | Done | `audit_events` records OIDC sign-in success/denied/failure, admin login/logout, device authorize/approve/deny, token issuance/refresh, and revocation with principal, email, groups, policy, detail, and IP. |
-| O5 | Session revocation | Done | Rotating `ROUTER_MASTER_KEY` rotates dashboard sessions; `POST /admin/oauth/revoke-all` revokes every device-flow key and refresh token. |
+| O5 | Session revocation | Done | Dashboard sessions (master and OIDC) are server-side, hashed, expiring, listed at `GET /admin/sessions`, and revocable individually, in bulk, or on logout; `POST /admin/oauth/revoke-all` revokes every device-flow key and refresh token. |
 
 ---
 

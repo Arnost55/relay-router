@@ -7,7 +7,6 @@ import {
   isAdmin,
   isValidMasterKey,
   SESSION_COOKIE_NAME,
-  sessionToken,
 } from "../auth";
 import { config } from "../config";
 import {
@@ -138,7 +137,12 @@ admin.post("/login", async (c) => {
     principal: "master",
     ip,
   });
-  setCookie(c, SESSION_COOKIE_NAME, sessionToken, {
+  const { token: sessionCookie } = createDashboardSession({
+    principal: "master",
+    admin: true,
+    ttlMs: 7 * 24 * 60 * 60 * 1000,
+  });
+  setCookie(c, SESSION_COOKIE_NAME, sessionCookie, {
     httpOnly: true,
     sameSite: "Lax",
     path: "/",

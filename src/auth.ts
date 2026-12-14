@@ -35,13 +35,6 @@ export function isValidMasterKey(key: string | null): boolean {
   return !!key && safeEqual(key, config.masterKey);
 }
 
-/** Session token is derived from the master key; rotating the key rotates sessions. */
-export const sessionToken = (() => {
-  const hasher = new Bun.CryptoHasher("sha256");
-  hasher.update("relay-session::" + config.masterKey);
-  return hasher.digest("hex");
-})();
-
 export const SESSION_COOKIE_NAME = SESSION_COOKIE;
 
 export const MASTER_AUTH: ResolvedAuth = {
@@ -119,7 +112,6 @@ export const apiKeyAuth: MiddlewareHandler = async (c, next) => {
 export async function isAdmin(c: Context): Promise<boolean> {
   const cookie = getCookie(c, SESSION_COOKIE);
   if (cookie) {
-    if (safeEqual(cookie, sessionToken)) return true;
     const session = resolveDashboardSession(cookie);
     if (session?.admin) return true;
   }
