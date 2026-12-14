@@ -85,6 +85,7 @@ function isLoopbackHost(hostname: string): boolean {
 
 export interface LoginStart {
   url: string;
+  state: string;
 }
 
 /** Build the IdP authorization redirect with state, nonce, and PKCE S256. */
@@ -142,7 +143,7 @@ export async function startOidcLogin(
   url.searchParams.set("nonce", nonce);
   url.searchParams.set("code_challenge", challenge);
   url.searchParams.set("code_challenge_method", "S256");
-  return { url: url.toString() };
+  return { url: url.toString(), state };
 }
 
 export interface CompletedLogin {

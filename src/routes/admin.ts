@@ -175,7 +175,14 @@ admin.get("/auth-methods", (c) => {
 
 admin.get("/oidc/login", async (c) => {
   try {
-    const { url } = await startOidcLogin(c, c.req.query("next"));
+    const { url, state } = await startOidcLogin(c, c.req.query("next"));
+    setCookie(c, "rc_oidc_state", state, {
+      httpOnly: true,
+      sameSite: "Lax",
+      path: "/",
+      maxAge: 600,
+      secure: isSecureCookieEnabled(),
+    });
     return c.redirect(url, 302);
   } catch (error) {
     return c.text(
@@ -207,6 +214,17 @@ admin.get("/oidc/callback", async (c) => {
       ip: clientIp(c),
     });
     return c.text("OIDC callback is missing code or state", 400);
+  }
+  const stateCookie = getCookie(c, "rc_oidc_state");
+  deleteCookie(c, "rc_oidc_state", { path: "/" });
+  if (!stateCookie || stateCookie !== state) {
+    insertAudit({
+      event: "oidc.login",
+      outcome: "failure",
+      detail: "state cookie mismatch",
+      ip: clientIp(c),
+    });
+    return c.text("OIDC login state mismatch", 400);
   }
   try {
     const result = await completeOidcLogin(code, state);

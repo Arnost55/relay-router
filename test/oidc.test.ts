@@ -25,6 +25,12 @@ let pendingNonce = "";
 let pendingChallenge = "";
 let pendingGroups: string[] = ["relay-admins"];
 
+function cookieValue(res: Response, name: string): string {
+  const raw = res.headers.get("set-cookie") || "";
+  const match = new RegExp(`(?:^|,\\s*)${name}=([^;]+)`).exec(raw);
+  return match ? `${name}=${match[1]}` : "";
+}
+
 function b64url(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -503,6 +509,7 @@ describe("OIDC authentication", () => {
       redirect: "manual",
     });
     expect(login.status).toBe(302);
+    const loginCookie = cookieValue(login, "rc_oidc_state");
     const location = new URL(login.headers.get("location")!);
     expect(location.pathname).toBe("/authorize");
     expect(location.searchParams.get("client_id")).toBe("relay-dashboard");
@@ -513,12 +520,12 @@ describe("OIDC authentication", () => {
 
     const callback = await app.request(
       `/admin/oidc/callback?code=test-code&state=${encodeURIComponent(state)}`,
-      { redirect: "manual" },
+      { redirect: "manual", headers: { cookie: loginCookie } },
     );
     expect(callback.status).toBe(302);
     const setCookie = callback.headers.get("set-cookie") || "";
     expect(setCookie).toContain("rc_session=");
-    const cookie = setCookie.split(";")[0]!;
+    const cookie = cookieValue(callback, "rc_session");
 
     const me = await app.request("/admin/me", { headers: { cookie } });
     expect(me.status).toBe(200);
@@ -561,13 +568,14 @@ describe("OIDC authentication", () => {
       { redirect: "manual" },
     );
     expect(login.status).toBe(302);
+    const loginCookie = cookieValue(login, "rc_oidc_state");
     const location = new URL(login.headers.get("location")!);
     pendingNonce = location.searchParams.get("nonce")!;
     pendingChallenge = location.searchParams.get("code_challenge")!;
     const state = location.searchParams.get("state")!;
     const callback = await app.request(
       `/admin/oidc/callback?code=test-code&state=${encodeURIComponent(state)}`,
-      { redirect: "manual" },
+      { redirect: "manual", headers: { cookie: loginCookie } },
     );
     expect(callback.status).toBe(302);
     expect(callback.headers.get("location")).toBe("/");
@@ -584,15 +592,16 @@ describe("OIDC authentication", () => {
     ]);
     pendingGroups = ["relay-admins"];
     const login = await app.request("/admin/oidc/login", { redirect: "manual" });
+    const loginCookie = cookieValue(login, "rc_oidc_state");
     const location = new URL(login.headers.get("location")!);
     pendingNonce = location.searchParams.get("nonce")!;
     pendingChallenge = location.searchParams.get("code_challenge")!;
     const state = location.searchParams.get("state")!;
     const callback = await app.request(
       `/admin/oidc/callback?code=test-code&state=${encodeURIComponent(state)}`,
-      { redirect: "manual" },
+      { redirect: "manual", headers: { cookie: loginCookie } },
     );
-    const cookie = (callback.headers.get("set-cookie") || "").split(";")[0]!;
+    const cookie = cookieValue(callback, "rc_session");
 
     const deviceRes = await app.request("/oauth/device_authorization", {
       method: "POST",
@@ -634,15 +643,16 @@ describe("OIDC authentication", () => {
     const login = await app.request("/admin/oidc/login", {
       redirect: "manual",
     });
+    const loginCookie = cookieValue(login, "rc_oidc_state");
     const location = new URL(login.headers.get("location")!);
     pendingNonce = location.searchParams.get("nonce")!;
     pendingChallenge = location.searchParams.get("code_challenge")!;
     const state = location.searchParams.get("state")!;
     const callback = await app.request(
       `/admin/oidc/callback?code=test-code&state=${encodeURIComponent(state)}`,
-      { redirect: "manual" },
+      { redirect: "manual", headers: { cookie: loginCookie } },
     );
-    const cookie = (callback.headers.get("set-cookie") || "").split(";")[0]!;
+    const cookie = cookieValue(callback, "rc_session");
     expect(
       (await app.request("/admin/me", { headers: { cookie } })).status,
     ).toBe(200);
@@ -669,13 +679,14 @@ describe("OIDC authentication", () => {
     const login = await app.request("/admin/oidc/login", {
       redirect: "manual",
     });
+    const loginCookie = cookieValue(login, "rc_oidc_state");
     const location = new URL(login.headers.get("location")!);
     pendingNonce = location.searchParams.get("nonce")!;
     pendingChallenge = location.searchParams.get("code_challenge")!;
     const state = location.searchParams.get("state")!;
     const callback = await app.request(
       `/admin/oidc/callback?code=test-code&state=${encodeURIComponent(state)}`,
-      { redirect: "manual" },
+      { redirect: "manual", headers: { cookie: loginCookie } },
     );
     expect(callback.status).toBe(302);
 
@@ -714,6 +725,7 @@ describe("OIDC authentication", () => {
     const login = await app.request("/admin/oidc/login", {
       redirect: "manual",
     });
+    const loginCookie = cookieValue(login, "rc_oidc_state");
     const location = new URL(login.headers.get("location")!);
     pendingNonce = location.searchParams.get("nonce")!;
     pendingChallenge = location.searchParams.get("code_challenge")!;
@@ -721,10 +733,10 @@ describe("OIDC authentication", () => {
 
     const callback = await app.request(
       `/admin/oidc/callback?code=test-code&state=${encodeURIComponent(state)}`,
-      { redirect: "manual" },
+      { redirect: "manual", headers: { cookie: loginCookie } },
     );
     expect(callback.status).toBe(403);
-    expect(callback.headers.get("set-cookie")).toBeNull();
+    expect(cookieValue(callback, "rc_session")).toBe("");
   });
 
   test("dashboard OIDC callback rejects unknown state", async () => {
