@@ -45,7 +45,7 @@ Claude Desktop's Gateway settings map to these managed config keys:
 **Implemented (Steps 2–3):** `src/oidc.ts` (discovery + JWKS cache, RS/ES signature verification via WebCrypto, `iss`/`aud`/`exp`/`nbf`/`nonce`, group/email extraction), `src/policies.ts` (ordered group/domain policies, default-deny sentinel), Bearer-JWT auth on `/v1/*`, `/v1/models` allow-list filtering, Settings → Enterprise SSO UI, audit fields on auth (`oidc.sub`/`email`/`groups`). Dashboard login via `src/oidc-login.ts`: authorization code + PKCE S256, state/nonce with 10-min TTL, server-side code exchange, ID-token verification (audience = clientId), admin-policy gate, "Sign in with SSO" button gated by `/admin/auth-methods`. Remaining: per-user Relay key materialization (E6) and gateway-as-authorization-server for `interactive` (E3).
 
 ### E3 — Interactive sign-in (gateway as authorization server)
-**Status:** Research complete · **Complexity:** large
+**Status:** Done (core) · **Complexity:** large
 
 - When `inferenceCredentialKind: interactive` is set **without** an OIDC block, Desktop expects the gateway itself to be the authorization server.
 - Required surface:
@@ -55,6 +55,8 @@ Claude Desktop's Gateway settings map to these managed config keys:
   - `POST /oauth/token` (device_code + refresh_token), optional `revocation_endpoint`;
   - session bearer (short TTL) and login/logout.
 - No client ID/secret from Desktop; no unattended/service-token flow (CI must use static keys or workload identity).
+
+**Implemented (Step 4):** RFC 8414 metadata at `/.well-known/oauth-authorization-server`; RFC 8628 `POST /oauth/device_authorization` with hashed device codes, human user codes, 10-min TTL, 5 s interval; `/device` verification page (master key or OIDC admin sign-in, approve/deny); `POST /oauth/token` supporting device-code and refresh-token grants with rotation; `POST /oauth/revoke`; approval issues a scoped **Relay client key** (`sk-relay-…`, 1 h expiry, inference scope) with the approver's policy allow-list, and refresh rotates/revokes the underlying key. Device state is process-local (single-instance); multi-instance parity would need shared state (Valkey/Redis).
 
 ### E4 — Model discovery metadata for Claude Desktop
 **Status:** Done · **Complexity:** small

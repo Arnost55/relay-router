@@ -127,7 +127,7 @@ admin.get("/auth-methods", (c) => {
 
 admin.get("/oidc/login", async (c) => {
   try {
-    const { url } = await startOidcLogin(c);
+    const { url } = await startOidcLogin(c, c.req.query("next"));
     return c.redirect(url, 302);
   } catch (error) {
     return c.text(
@@ -149,7 +149,7 @@ admin.get("/oidc/callback", async (c) => {
     return c.text("OIDC callback is missing code or state", 400);
   }
   try {
-    await completeOidcLogin(code, state);
+    const result = await completeOidcLogin(code, state);
     setCookie(c, SESSION_COOKIE_NAME, sessionToken, {
       httpOnly: true,
       sameSite: "Lax",
@@ -157,7 +157,7 @@ admin.get("/oidc/callback", async (c) => {
       maxAge: 60 * 60 * 24 * 7,
       secure: isSecureCookieEnabled(),
     });
-    return c.redirect("/", 302);
+    return c.redirect(result.next || "/", 302);
   } catch (error) {
     if (error instanceof OidcLoginError && error.code === "forbidden") {
       return c.text(`OIDC sign-in is not authorized: ${error.message}`, 403);

@@ -9,6 +9,7 @@ import { v1 } from "./routes/v1";
 import { openai } from "./routes/openai";
 import { admin } from "./routes/admin";
 import { dashboard } from "./routes/dashboard";
+import { oauth } from "./routes/oauth";
 
 seedDefaultProvider();
 
@@ -63,6 +64,7 @@ app.get("/metrics", (c) => {
 app.route("/v1", v1);
 app.route("/v1", openai);
 app.route("/admin", admin);
+app.route("/", oauth);
 app.route("/", dashboard);
 
 app.notFound((c) => {

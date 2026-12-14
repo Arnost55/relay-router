@@ -226,6 +226,16 @@ Configure in **Settings → Enterprise SSO** (or env `OIDC_ISSUER`, `OIDC_AUDIEN
 
 **Dashboard sign-in:** set a Client ID (and secret if your IdP requires one) and register `<PUBLIC_URL>/admin/oidc/callback` as an allowed redirect URI. When enabled, the login screen shows **Sign in with SSO**. Relay sends an authorization-code + PKCE (`S256`) request with `state` and `nonce`, exchanges the code server-side, verifies the `id_token` (audience = Client ID, nonce, signature, `iss`/`exp`), and only creates a dashboard session when the account matches a policy with `"admin": true`. Set `PUBLIC_URL` when running behind a proxy so the redirect URI stays stable.
 
+### Interactive sign-in (device flow)
+
+When Claude Desktop is configured with `inferenceCredentialKind: "interactive"` (no OIDC block), Relay acts as the authorization server (RFC 8628 device flow + RFC 8414 metadata):
+
+- `GET /.well-known/oauth-authorization-server` — advertises `device_authorization_endpoint`, `token_endpoint`, and `revocation_endpoint`.
+- `POST /oauth/device_authorization` — returns `device_code`, `user_code`, `verification_uri` (`<PUBLIC_URL>/device`), `verification_uri_complete`, `expires_in` (600 s), and `interval` (5 s).
+- Open `/device`, sign in (master key or SSO admin), and approve the code. Approval issues a scoped Relay client key (`sk-relay-…`, 1 h expiry) with the approver's model allow-list; `POST /oauth/token` returns `access_token` + `refresh_token` (30 d).
+- `POST /oauth/token` with `grant_type=refresh_token` rotates both tokens and revokes the previous key; `POST /oauth/revoke` revokes an access key or refresh token.
+- Pending device requests live in process memory (single-instance), so a restart cancels in-flight logins.
+
 ## Provider key pools
 
 Each provider can have multiple API keys (**Providers → Keys** in the dashboard, or `/admin/providers/:id/keys`). Keys are encrypted at rest, selected round-robin, and a key that returns 401/403/429 is quarantined for 60s and automatically rotated out. Providers without pooled keys fall back to their single configured key.

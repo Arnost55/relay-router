@@ -11,7 +11,14 @@ interface PendingLogin {
   verifier: string;
   nonce: string;
   redirectUri: string;
+  next?: string;
   expires: number;
+}
+
+function safeNext(next: string | undefined): string | undefined {
+  if (!next) return undefined;
+  if (!next.startsWith("/") || next.startsWith("//")) return undefined;
+  return next;
 }
 
 const STATE_TTL_MS = 10 * 60 * 1000;
@@ -64,7 +71,10 @@ export interface LoginStart {
 }
 
 /** Build the IdP authorization redirect with state, nonce, and PKCE S256. */
-export async function startOidcLogin(c: Context): Promise<LoginStart> {
+export async function startOidcLogin(
+  c: Context,
+  next?: string,
+): Promise<LoginStart> {
   const cfg = getOidcConfig();
   if (!cfg.enabled) throw new OidcError("OIDC is not configured");
   if (!cfg.clientId) {
@@ -93,6 +103,7 @@ export async function startOidcLogin(c: Context): Promise<LoginStart> {
     verifier,
     nonce,
     redirectUri,
+    next: safeNext(next),
     expires: Date.now() + STATE_TTL_MS,
   });
 
@@ -116,6 +127,7 @@ export interface CompletedLogin {
   admin: boolean;
   allowedModels: string[];
   policy: string | null;
+  next?: string;
 }
 
 export class OidcLoginError extends Error {
@@ -223,5 +235,6 @@ export async function completeOidcLogin(
     admin: access.admin,
     allowedModels: access.allowedModels,
     policy: access.policy,
+    next: entry.next,
   };
 }
