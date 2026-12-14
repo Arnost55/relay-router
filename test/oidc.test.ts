@@ -3,6 +3,7 @@ import { Hono } from "hono";
 
 const { v1 } = await import("../src/routes/v1");
 const { admin } = await import("../src/routes/admin");
+const { oauth } = await import("../src/routes/oauth");
 const { verifyOidcToken, resetOidcCache } = await import("../src/oidc");
 const store = await import("../src/store");
 const { invalidateCatalog, getCatalog } = await import("../src/catalog");
@@ -10,6 +11,7 @@ const { invalidateCatalog, getCatalog } = await import("../src/catalog");
 const app = new Hono();
 app.route("/v1", v1);
 app.route("/admin", admin);
+app.route("/", oauth);
 
 const master = { "x-api-key": "test-key" };
 const audience = "relay-api";
@@ -542,6 +544,81 @@ describe("OIDC authentication", () => {
     expect(revoke.status).toBe(200);
     const afterRevoke = await app.request("/admin/me", { headers: { cookie } });
     expect(afterRevoke.status).toBe(401);
+  });
+
+  test("OIDC next redirect rejects backslash/open-redirect forms", async () => {
+    await configureOidc([
+      {
+        name: "admins",
+        groups: ["relay-admins"],
+        allowed_models: ["*"],
+        admin: true,
+      },
+    ]);
+    pendingGroups = ["relay-admins"];
+    const login = await app.request(
+      "/admin/oidc/login?next=%2F%5Cevil.example",
+      { redirect: "manual" },
+    );
+    expect(login.status).toBe(302);
+    const location = new URL(login.headers.get("location")!);
+    pendingNonce = location.searchParams.get("nonce")!;
+    pendingChallenge = location.searchParams.get("code_challenge")!;
+    const state = location.searchParams.get("state")!;
+    const callback = await app.request(
+      `/admin/oidc/callback?code=test-code&state=${encodeURIComponent(state)}`,
+      { redirect: "manual" },
+    );
+    expect(callback.status).toBe(302);
+    expect(callback.headers.get("location")).toBe("/");
+  });
+
+  test("device approval by an OIDC session inherits the session's model policy", async () => {
+    await configureOidc([
+      {
+        name: "admins-claude-only",
+        groups: ["relay-admins"],
+        allowed_models: ["claude-*"],
+        admin: true,
+      },
+    ]);
+    pendingGroups = ["relay-admins"];
+    const login = await app.request("/admin/oidc/login", { redirect: "manual" });
+    const location = new URL(login.headers.get("location")!);
+    pendingNonce = location.searchParams.get("nonce")!;
+    pendingChallenge = location.searchParams.get("code_challenge")!;
+    const state = location.searchParams.get("state")!;
+    const callback = await app.request(
+      `/admin/oidc/callback?code=test-code&state=${encodeURIComponent(state)}`,
+      { redirect: "manual" },
+    );
+    const cookie = (callback.headers.get("set-cookie") || "").split(";")[0]!;
+
+    const deviceRes = await app.request("/oauth/device_authorization", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: "client_id=desktop",
+    });
+    const device = (await deviceRes.json()) as any;
+    const approve = await app.request("/oauth/device/approve", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({ user_code: device.user_code, decision: "approve" }),
+    });
+    expect(approve.status).toBe(200);
+    const tokenRes = await app.request("/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: `grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code=${encodeURIComponent(device.device_code)}`,
+    });
+    expect(tokenRes.status).toBe(200);
+    const tokens = (await tokenRes.json()) as any;
+    const models = (await (
+      await app.request("/v1/models", {
+        headers: { authorization: `Bearer ${tokens.access_token}` },
+      })
+    ).json()) as any;
+    expect(models.data.map((m: any) => m.id)).toEqual(["claude-sonnet-mock"]);
   });
 
   test("logout revokes the per-user dashboard session", async () => {

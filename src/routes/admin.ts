@@ -88,6 +88,7 @@ import type { Provider } from "../types";
 export const admin = new Hono();
 
 function clientIp(c: any): string {
+  if ((process.env.TRUST_PROXY || "").trim() !== "1") return "unknown";
   return (
     c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
     c.req.header("x-real-ip") ||

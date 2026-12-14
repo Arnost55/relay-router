@@ -22,6 +22,7 @@ type Dict = Record<string, unknown>;
 export const oauth = new Hono();
 
 function clientIp(c: any): string {
+  if ((process.env.TRUST_PROXY || "").trim() !== "1") return "unknown";
   return (
     c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
     c.req.header("x-real-ip") ||
@@ -402,4 +403,10 @@ oauth.get("/device", async (c) => {
   }
   const info = userCode ? getDeviceInfoByUserCode(userCode) : null;
   return c.html(approvePage(userCode, info));
+});
+
+oauth.get("/oauth/device/info", async (c) => {
+  if (!(await isAdmin(c))) return c.json({ error: { message: "unauthorized" } }, 401);
+  const userCode = c.req.query("user_code") || "";
+  return c.json({ device: userCode ? getDeviceInfoByUserCode(userCode) : null });
 });
