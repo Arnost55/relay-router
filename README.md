@@ -34,6 +34,10 @@ Claude Desktop ──▶ /v1/messages ──▶ resolve slug ──┬─▶ cla
 - **Storage** — Bun’s built-in `bun:sqlite` (no native deps). Model catalog cached in memory for 60s.
 - **Zero bloat** — one runtime dependency: `hono`.
 
+## Roadmap
+
+See [docs/planned-features.md](docs/planned-features.md) for the research-backed plan: enterprise OIDC/SSO gateway sign-in, helper-script credentials, Claude Desktop model discovery metadata (`anthropic_family_tier`, `is_family_default`), group→model policies, and the tools/MCP boundary.
+
 ## Quick start
 
 ```bash
