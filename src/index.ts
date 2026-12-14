@@ -5,6 +5,7 @@ import { pruneLogs, seedDefaultProvider } from "./store";
 import { pruneRateLimits } from "./limits";
 import { renderMetrics } from "./metrics";
 import { corsMiddleware, securityHeaders } from "./middleware";
+import { otelMiddleware, shutdownOtel } from "./otel";
 import { v1 } from "./routes/v1";
 import { openai } from "./routes/openai";
 import { admin } from "./routes/admin";
@@ -22,6 +23,7 @@ app.use("*", async (c, next) => {
   await next();
 });
 
+app.use("*", otelMiddleware);
 app.use("*", securityHeaders);
 app.use("*", corsMiddleware);
 
@@ -153,6 +155,11 @@ async function shutdown(signal: string): Promise<void> {
     await server.stop(false);
   } catch (err) {
     console.error("[router] error stopping server:", err);
+  }
+  try {
+    await shutdownOtel();
+  } catch {
+    /* ignore */
   }
   clearInterval(maintenance);
   try {

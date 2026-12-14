@@ -21,6 +21,7 @@ Claude Desktop ──▶ /v1/messages ──▶ resolve slug ──┬─▶ cla
 - **Response cache** — optional exact-match cache for non-streaming requests, tenant-scoped by key, with TTL and manual clear.
 - **Request-class routing** — route `x-claude-code-request-class: auxiliary` / `compaction` traffic to a cheaper configured model, respecting key allow-lists.
 - **Prometheus metrics** — `/metrics` exposes request/error/cache/fallback/token/cost counters plus per-model, per-provider, and per-status series.
+- **OTLP trace export** — optional, no-dependency OTLP/HTTP JSON spans for HTTP requests (method, path, status, request id, principal, policy), linked to inbound W3C `traceparent`; off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 - **Resilience** — per-attempt retries with exponential backoff + jitter, per-provider circuit breakers with cooldowns, and an optional global in-flight cap.
 - **Provider key pools** — multiple keys per provider, round-robin selection, automatic quarantine of a key that returns 401/403/429.
 - **OpenAI-compatible ingress** — `POST /v1/chat/completions` (stream + non-stream) for Cursor and other OpenAI clients.

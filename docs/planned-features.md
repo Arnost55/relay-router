@@ -8,8 +8,8 @@ Scope decisions:
 
 ## Implementation status
 
-- **Done:** E1 helper script · E2 OIDC SSO (API tokens + dashboard PKCE login) · E3 interactive device flow · E4 model discovery metadata · E5 group → model policies (allow/deny/budgets) · E6 per-user keys/sessions/attribution · E7 MDM guide · T1 tool pass-through · O1, O2, O4, O5 · D1–D5 · T3 boundary doc.
-- **Partial / remaining:** O3 OTLP trace export; T2 actual execution of server-side tools (requires an Anthropic-native upstream or remote MCP; translated upstreams strip server tools); D6 pagination (optional).
+- **Done:** E1 helper script · E2 OIDC SSO (API tokens + dashboard PKCE login) · E3 interactive device flow · E4 model discovery metadata · E5 group → model policies (allow/deny/budgets) · E6 per-user keys/sessions/attribution · E7 MDM guide · T1 tool pass-through · O1, O2, O3 (logs + audit + metrics + OTLP traces), O4, O5 · D1–D5 · T3 boundary doc.
+- **Partial / remaining:** T2 actual execution of server-side tools (requires an Anthropic-native upstream or remote MCP; translated upstreams strip server tools); D6 pagination (optional).
 - **Not planned:** E8 managed-settings / MCP delivery (would require emulating Anthropic's managed bootstrap surface).
 - **Usage:** [README](../README.md) · **Deployment profiles:** [claude-desktop-mdm.md](./claude-desktop-mdm.md).
 
