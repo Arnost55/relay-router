@@ -78,7 +78,7 @@ Claude filters to IDs containing `claude`/`anthropic` and reads:
 - Empty allow-list denies (for SSO-derived principals); explicit deny globs win over allow.
 - Record `principal_sub`, `email`, `groups` hash, `policy_id`, `key_id` in logs/audit.
 
-**Implemented:** ordered first-match policies with `groups` (including `*`), `email_domains`, `allowed_models` globs, and `admin`; no match denies all; `/v1/models` filters by the policy allow-list and `/v1/messages` returns `403 permission_error` for denied models. Remaining follow-up: explicit deny globs and persisting `policy_id`/group hash into log rows.
+**Implemented:** ordered first-match policies with `groups` (including `*`), `email_domains`, `allowed_models` globs, `deny_models` globs (override allows), `budget_usd`/`budget_period`, and `admin`; no match denies all; `/v1/models` filters by the policy allow/deny lists, `/v1/messages` returns `403 permission_error` for denied models, and fallback-chain attempts respect deny globs. Remaining follow-up: persisting `policy_id`/group hash into log rows.
 
 ### E6 — Per-user keys and attribution from SSO
 **Status:** Partial (core paths done) · **Complexity:** medium

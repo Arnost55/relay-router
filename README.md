@@ -216,13 +216,13 @@ Configure in **Settings → Enterprise SSO** (or env `OIDC_ISSUER`, `OIDC_AUDIEN
 
 ```json
 [
-  { "name": "eng", "groups": ["eng"], "allowed_models": ["claude-*"] },
-  { "name": "ops", "groups": ["ops"], "email_domains": ["acme.com"], "allowed_models": ["glm-*", "claude-glm-*"] },
+  { "name": "eng", "groups": ["eng"], "allowed_models": ["claude-*"], "deny_models": ["claude-opus-*"] },
+  { "name": "ops", "groups": ["ops"], "email_domains": ["acme.com"], "allowed_models": ["glm-*", "claude-glm-*"], "budget_usd": 50, "budget_period": "monthly" },
   { "name": "admins", "groups": ["relay-admins"], "allowed_models": ["*"], "admin": true }
 ]
 ```
 
-`groups` supports `"*"` as a wildcard; `email_domains` matches the email domain; combine both for AND matching. `admin: true` grants dashboard/admin API access on top of the model list. `budget_usd` + `budget_period` (`monthly` | `daily` | `total`) apply a per-principal spend cap; over-budget requests return `402 billing_error`. The IdP `aud` must include one of the configured audiences (for Desktop, that is the Desktop `clientId`).
+`groups` supports `"*"` as a wildcard; `email_domains` matches the email domain; combine both for AND matching. `deny_models` globs always override `allowed_models`. `admin: true` grants dashboard/admin API access on top of the model list. `budget_usd` + `budget_period` (`monthly` | `daily` | `total`) apply a per-principal spend cap; over-budget requests return `402 billing_error`. The IdP `aud` must include one of the configured audiences (for Desktop, that is the Desktop `clientId`).
 
 **Dashboard sign-in:** set a Client ID (and secret if your IdP requires one) and register `<PUBLIC_URL>/admin/oidc/callback` as an allowed redirect URI. When enabled, the login screen shows **Sign in with SSO**. Relay sends an authorization-code + PKCE (`S256`) request with `state` and `nonce`, exchanges the code server-side, verifies the `id_token` (audience = Client ID, nonce, signature, `iss`/`exp`), and only creates a dashboard session when the account matches a policy with `"admin": true`. Set `PUBLIC_URL` when running behind a proxy so the redirect URI stays stable.
 

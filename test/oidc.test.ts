@@ -347,6 +347,44 @@ describe("OIDC authentication", () => {
     );
   });
 
+  test("deny_models globs override allowed_models", async () => {
+    await configureOidc([
+      {
+        name: "restricted",
+        groups: ["restricted"],
+        allowed_models: ["*"],
+        deny_models: ["claude-*"],
+      },
+    ]);
+    const token = await mint({ groups: ["restricted"] });
+    const models = (await (
+      await app.request("/v1/models", {
+        headers: { authorization: `Bearer ${token}` },
+      })
+    ).json()) as any;
+    expect(models.data.map((m: any) => m.id)).toEqual(["glm-4.6"]);
+
+    const denied = await app.request("/v1/messages", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-mock",
+        max_tokens: 16,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as any).error.type).toBe("permission_error");
+
+    const single = await app.request("/v1/models/claude-sonnet-mock", {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(single.status).toBe(404);
+  });
+
   test("policy budgets are enforced per OIDC principal", async () => {
     await configureOidc([
       {

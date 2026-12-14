@@ -577,7 +577,7 @@
             <label>Group → model policies (JSON, first match wins)</label>
             <textarea id="oidc-policies" rows="6" spellcheck="false" placeholder='[{"name":"eng","groups":["eng"],"allowed_models":["claude-*"]}]'></textarea>
           </div>
-          <p class="muted" style="font-size:11px;margin:6px 0 0"><span class="mono">groups</span> and/or <span class="mono">email_domains</span> select a policy; <span class="mono">allowed_models</span> globs grant models; <span class="mono">"admin": true</span> grants admin API access. No matching policy = no models.</p>
+          <p class="muted" style="font-size:11px;margin:6px 0 0"><span class="mono">groups</span> and/or <span class="mono">email_domains</span> select a policy; <span class="mono">allowed_models</span> globs grant models; <span class="mono">deny_models</span> globs always win; <span class="mono">budget_usd</span>/<span class="mono">budget_period</span> cap spend; <span class="mono">"admin": true</span> grants admin API access. No matching policy = no models.</p>
           <div class="inline-flex" style="margin-top:12px;gap:10px">
             <button class="btn primary sm" id="oidc-save">Save SSO</button>
             <span class="muted" id="oidc-status" style="font-size:12px"></span>

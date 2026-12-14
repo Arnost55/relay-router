@@ -28,8 +28,17 @@ function authAllowsModel(
   ids: Map<string, string>,
 ): boolean {
   const patterns = auth?.allowedModels ?? [];
-  if (!patterns.length) return true;
+  const denied = auth?.deniedModels ?? [];
   const publicId = publicIdFor(model, mode, ids);
+  if (
+    denied.length &&
+    (matchesAnyModel(model.slug, denied) ||
+      matchesAnyModel(model.upstreamId, denied) ||
+      matchesAnyModel(publicId, denied))
+  ) {
+    return false;
+  }
+  if (!patterns.length) return true;
   return (
     matchesAnyModel(model.slug, patterns) ||
     matchesAnyModel(model.upstreamId, patterns) ||

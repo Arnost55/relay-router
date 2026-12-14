@@ -293,6 +293,7 @@ function toAttempt(model: CatalogModel): Attempt | null {
 interface ResolveOptions {
   hidden?: Set<string>;
   allowedModels?: string[];
+  deniedModels?: string[];
   publicIds?: Map<string, string>;
 }
 
@@ -305,6 +306,15 @@ function isModelAllowed(model: CatalogModel, options: ResolveOptions): boolean {
     !matchesAnyModel(model.slug, allowed) &&
     !matchesAnyModel(model.upstreamId, allowed) &&
     !matchesAnyModel(publicId, allowed)
+  ) {
+    return false;
+  }
+  const denied = options.deniedModels ?? [];
+  if (
+    denied.length &&
+    (matchesAnyModel(model.slug, denied) ||
+      matchesAnyModel(model.upstreamId, denied) ||
+      matchesAnyModel(publicId, denied))
   ) {
     return false;
   }
@@ -349,7 +359,11 @@ async function resolveAttempts(
   //    work before discovery catches up, subject to visibility/allow-list rules.
   const unknownAllowed =
     !options.hidden?.has(requestedSlug) &&
-    matchesAnyModel(requestedSlug, options.allowedModels ?? []);
+    matchesAnyModel(requestedSlug, options.allowedModels ?? []) &&
+    !(
+      options.deniedModels?.length &&
+      matchesAnyModel(requestedSlug, options.deniedModels)
+    );
   if (!primary) {
     const fallbackProvider = unknownAllowed
       ? (getProviderByPreferredType("commandcode") ??
@@ -733,7 +747,11 @@ async function dispatchMessages(
     );
   }
   const allowedModels = meta.clientKey?.allowedModels ?? [];
-  if (allowedModels.length && !matchesAnyModel(body.model, allowedModels)) {
+  const deniedModels = meta.clientKey?.deniedModels ?? [];
+  if (
+    (allowedModels.length && !matchesAnyModel(body.model, allowedModels)) ||
+    (deniedModels.length && matchesAnyModel(body.model, deniedModels))
+  ) {
     return errorResponse(
       403,
       `this key is not allowed to use model '${body.model}'`,
@@ -746,7 +764,9 @@ async function dispatchMessages(
   let routeSlug = routedModelForClass(body.model, meta.requestClass);
   if (routeSlug !== body.model) {
     const routeAllowed =
-      !hidden.has(routeSlug) && matchesAnyModel(routeSlug, allowedModels);
+      !hidden.has(routeSlug) &&
+      matchesAnyModel(routeSlug, allowedModels) &&
+      !(deniedModels.length && matchesAnyModel(routeSlug, deniedModels));
     if (!routeAllowed) routeSlug = body.model;
   }
   const callBody = routeSlug === body.model ? body : { ...body, model: routeSlug };
@@ -813,7 +833,11 @@ async function dispatchMessages(
     }
   }
 
-  const attempts = await resolveAttempts(routeSlug, { hidden, allowedModels });
+  const attempts = await resolveAttempts(routeSlug, {
+    hidden,
+    allowedModels,
+    deniedModels,
+  });
   if (attempts.length === 0) {
     return errorResponse(
       404,
@@ -1042,6 +1066,7 @@ export async function countTokens(
   try {
     const attempts = await resolveAttempts(String(body?.model ?? ""), {
       allowedModels: meta?.clientKey?.allowedModels ?? [],
+      deniedModels: meta?.clientKey?.deniedModels ?? [],
     });
     for (const attempt of attempts) {
       if (modeFor(attempt.provider, attempt.upstreamId) !== "anthropic") continue;

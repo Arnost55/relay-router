@@ -5,6 +5,7 @@ export interface OidcPolicy {
   groups?: string[];
   email_domains?: string[];
   allowed_models?: string[];
+  deny_models?: string[];
   admin?: boolean;
   budget_usd?: number;
   budget_period?: string;
@@ -12,6 +13,7 @@ export interface OidcPolicy {
 
 export interface OidcAccess {
   allowedModels: string[];
+  deniedModels: string[];
   admin: boolean;
   policy: string | null;
   budgetUsd: number;
@@ -57,6 +59,12 @@ function normalizePolicy(raw: unknown, index: number): OidcPolicy {
       throw new Error(`policy #${index + 1}: allowed_models must be an array`);
     }
     policy.allowed_models = stringArray(obj.allowed_models);
+  }
+  if ("deny_models" in obj) {
+    if (!Array.isArray(obj.deny_models)) {
+      throw new Error(`policy #${index + 1}: deny_models must be an array`);
+    }
+    policy.deny_models = stringArray(obj.deny_models);
   }
   if (typeof obj.admin === "boolean") policy.admin = obj.admin;
   if ("budget_usd" in obj && obj.budget_usd !== null && obj.budget_usd !== undefined) {
@@ -135,6 +143,7 @@ export function resolveOidcAccess(groups: string[], email?: string): OidcAccess 
     const allowed = policy.allowed_models ?? [];
     return {
       allowedModels: allowed.length ? allowed : [OIDC_DENY_ALL_MODEL],
+      deniedModels: policy.deny_models ?? [],
       admin: policy.admin === true,
       policy: policy.name ?? null,
       budgetUsd: policy.budget_usd ?? 0,
@@ -144,6 +153,7 @@ export function resolveOidcAccess(groups: string[], email?: string): OidcAccess 
 
   return {
     allowedModels: [OIDC_DENY_ALL_MODEL],
+    deniedModels: [],
     admin: false,
     policy: null,
     budgetUsd: 0,

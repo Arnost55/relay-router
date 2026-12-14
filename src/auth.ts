@@ -68,6 +68,7 @@ async function authenticateOidc(token: string): Promise<ResolvedAuth | null> {
           : verified.claims.sub),
       scope: access.admin ? "admin" : "inference",
       allowedModels: access.allowedModels,
+      deniedModels: access.deniedModels,
       isMaster: false,
       budgetUsd: access.budgetUsd,
       budgetPeriod: access.budgetPeriod,

@@ -13,6 +13,8 @@ export interface ResolvedAuth {
   name: string;
   scope: KeyScope;
   allowedModels: string[];
+  /** Deny globs always win over the allow-list (OIDC policies). */
+  deniedModels?: string[];
   isMaster: boolean;
   budgetUsd: number;
   budgetPeriod: string;
