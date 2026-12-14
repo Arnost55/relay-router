@@ -34,6 +34,21 @@ beforeAll(async () => {
       const url = new URL(req.url);
       if (url.pathname === "/_last") return Response.json(lastHeaders);
       if (url.pathname === "/_last-auth") return Response.json(lastCatalogAuth);
+      if (url.pathname === "/badauth/v1/models") {
+        return Response.json({ data: [{ id: "acme/claude-bad-auth", name: "Bad" }] });
+      }
+      if (url.pathname === "/badauth/v1/messages") {
+        return new Response(
+          JSON.stringify({
+            type: "error",
+            error: {
+              type: "authentication_error",
+              message: "Invalid 'Authorization' header or token.",
+            },
+          }),
+          { status: 401, headers: { "content-type": "application/json" } },
+        );
+      }
       if (url.pathname === "/v1/messages") {
         lastHeaders = Object.fromEntries(req.headers.entries());
       }
@@ -96,6 +111,18 @@ beforeAll(async () => {
               error: { type: "invalid_request_error", message: "upstream says no" },
             }),
             { status: 400, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (String(body.model).includes("unauth")) {
+          return new Response(
+            JSON.stringify({
+              type: "error",
+              error: {
+                type: "authentication_error",
+                message: "Invalid 'Authorization' header or token.",
+              },
+            }),
+            { status: 401, headers: { "content-type": "application/json" } },
           );
         }
         if (body.stream) {
@@ -626,6 +653,67 @@ describe("wire fidelity integration", () => {
 
     const res = await fetch(`http://127.0.0.1:${server.port}/_last-auth`);
     expect(await res.json()).toBe("Bearer mock-key");
+  });
+
+  test("a provider 401 is surfaced as a provider credential error, not a caller auth error", async () => {
+    const res = await app.request("/v1/messages", {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "claude-unauth",
+        max_tokens: 8,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(res.status).toBe(502);
+    const body = (await res.json()) as any;
+    expect(body.error.type).toBe("authentication_error");
+    expect(body.error.message).toContain("rejected its API key");
+    expect(body.error.message).toContain("Mock");
+    expect(body.error.message).not.toBe("Invalid 'Authorization' header or token.");
+  });
+
+  test("provider test validates the key even when /models is public", async () => {
+    const bad = store.createProvider({
+      name: "BadAuth",
+      type: "commandcode",
+      base_url: `http://127.0.0.1:${server.port}/badauth/v1`,
+      api_key: "not-a-real-key",
+      enabled: true,
+    });
+    try {
+      const res = await app.request("/admin/providers/test", {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({ id: bad.id }),
+      });
+      const body = (await res.json()) as any;
+      expect(body.ok).toBe(false);
+      expect(String(body.error)).toMatch(/API key rejected|401/);
+    } finally {
+      store.deleteProvider(bad.id);
+    }
+  });
+
+  test("the default Command Code key syncs from env", async () => {
+    const { config } = await import("../src/config");
+    const { decryptSecret } = await import("../src/secrets");
+    const provider = store.createProvider({
+      name: "Command Code",
+      type: "commandcode",
+      base_url: "http://127.0.0.1:1/v1",
+      api_key: "old-key",
+      enabled: true,
+    });
+    (config as any).commandCodeKey = "new-env-key";
+    try {
+      store.seedDefaultProvider();
+      const updated = store.getProvider(provider.id)!;
+      expect(decryptSecret(updated.api_key)).toBe("new-env-key");
+    } finally {
+      (config as any).commandCodeKey = "";
+      store.deleteProvider(provider.id);
+    }
   });
 
   test("prometheus metrics render counters and labels", async () => {

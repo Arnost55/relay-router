@@ -947,6 +947,18 @@ async function dispatchMessages(
         meta.requestId,
       );
     }
+    // A provider 401 is a server-side credential problem, not the caller's
+    // router key. Try another provider if possible, otherwise return a clear
+    // 502 instead of leaking the upstream "invalid Authorization" body.
+    if (upstreamErr.status === 401) {
+      if (i < attempts.length - 1) continue;
+      return errorResponse(
+        502,
+        `upstream provider '${attempt.provider.name}' rejected its API key (HTTP 401). Update that provider's key in the dashboard (Command Code: create one in Studio → API keys). Upstream said: ${upstreamErr.message}`,
+        "authentication_error",
+        meta.requestId,
+      );
+    }
     if (upstreamErr.retryable) onFailure(attempt.provider.id);
 
     const hasNext = i < attempts.length - 1;

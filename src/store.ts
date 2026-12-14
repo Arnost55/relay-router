@@ -1,6 +1,6 @@
 import { db } from "./db";
 import { config } from "./config";
-import { encryptSecret } from "./secrets";
+import { decryptSecret, encryptSecret } from "./secrets";
 import type { Provider, ProviderType, RequestLog } from "./types";
 
 /* Process-local settings cache: avoids a SQLite read + JSON.parse on every
@@ -157,18 +157,33 @@ export function reorderProviders(ids: string[]): void {
 }
 
 export function seedDefaultProvider(): void {
-  const count = db
-    .query<{ c: number }, []>("SELECT COUNT(*) AS c FROM providers")
-    .get();
-  if (count && count.c > 0) return;
+  const providers = listProviders();
 
-  createProvider({
-    name: "Command Code",
-    type: "commandcode",
-    base_url: config.commandCodeBase,
-    api_key: config.commandCodeKey,
-    enabled: !!config.commandCodeKey,
-  });
+  if (providers.length === 0) {
+    createProvider({
+      name: "Command Code",
+      type: "commandcode",
+      base_url: config.commandCodeBase,
+      api_key: config.commandCodeKey,
+      enabled: !!config.commandCodeKey,
+    });
+    return;
+  }
+
+  // Keep the env-seeded default provider in sync with COMMANDCODE_API_KEY so
+  // editing .env actually takes effect on restart. Providers renamed/edited
+  // away from the default name are left alone.
+  if (!config.commandCodeKey) return;
+  const seeded = providers.find(
+    (p) => p.type === "commandcode" && p.name === "Command Code",
+  );
+  if (!seeded) return;
+  if (decryptSecret(seeded.api_key) !== config.commandCodeKey) {
+    updateProvider(seeded.id, { api_key: config.commandCodeKey });
+    console.log(
+      "[router] synced Command Code provider key from COMMANDCODE_API_KEY",
+    );
+  }
 }
 
 /* -------------------------------------------------------------------------- */

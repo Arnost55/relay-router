@@ -177,11 +177,93 @@ export interface ProbeResult {
   latencyMs: number;
 }
 
-/** Probe a provider's `/models` endpoint without touching the catalog cache. */
+function authProbeDetail(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw);
+    const message = parsed?.error?.message || parsed?.message;
+    if (typeof message === "string") return message.slice(0, 160);
+  } catch {
+    /* ignore */
+  }
+  return raw.slice(0, 160).replace(/\s+/g, " ");
+}
+
+/**
+ * Many providers serve `/models` publicly, so a successful model list does not
+ * prove the key works. Send a deliberately invalid model to an authenticated
+ * endpoint and treat 401/403 as a credential failure (400/404 means the key was
+ * accepted and only the fake model was rejected).
+ */
+async function probeAuth(provider: Provider): Promise<{ ok: boolean; error?: string }> {
+  if (provider.type === "ollama") return { ok: true };
+
+  const headers: Record<string, string> = {
+    ...authHeaders(provider),
+    "content-type": "application/json",
+  };
+  if (!headers.authorization && !headers["x-api-key"]) return { ok: true };
+
+  const anthropic =
+    provider.type === "anthropic" || provider.type === "commandcode";
+  const url = anthropic
+    ? `${normalizeBase(provider.base_url)}/messages`
+    : `${normalizeBase(provider.base_url)}/chat/completions`;
+  if (anthropic && !headers["anthropic-version"]) {
+    headers["anthropic-version"] = "2023-06-01";
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers,
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: "__router_auth_probe__",
+        max_tokens: 1,
+        messages: [{ role: "user", content: "ping" }],
+      }),
+    });
+    if (res.status === 401 || res.status === 403) {
+      let detail = "";
+      try {
+        detail = authProbeDetail(await res.text());
+      } catch {
+        /* ignore */
+      }
+      const label =
+        res.status === 401 ? "API key rejected" : "provider rejected the request";
+      return {
+        ok: false,
+        error: `${label} (HTTP ${res.status})${detail ? `: ${detail}` : ""}`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `auth probe failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Probe a provider's `/models` endpoint and validate its credential. */
 export async function probeProvider(provider: Provider): Promise<ProbeResult> {
   const started = Date.now();
   try {
     const raw = await discoverProvider(provider);
+    const auth = await probeAuth(provider);
+    if (!auth.ok) {
+      return {
+        ok: false,
+        modelCount: raw.length,
+        error: auth.error,
+        latencyMs: Date.now() - started,
+      };
+    }
     return { ok: true, modelCount: raw.length, latencyMs: Date.now() - started };
   } catch (err) {
     return {

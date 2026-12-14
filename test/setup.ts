@@ -12,6 +12,8 @@ process.env.ROUTER_ENCRYPTION_KEY = "integration-encryption-key";
 process.env.MODEL_CACHE_TTL_MS = "1";
 process.env.RESPONSE_CACHE_TTL_MS = "0";
 process.env.RATE_LIMIT_RPM = "0";
+process.env.COMMANDCODE_API_KEY = "";
+process.env.COMMAND_CODE_API_KEY = "";
 
 process.on("exit", () => {
   try {
