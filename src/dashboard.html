@@ -536,6 +536,10 @@
           <div id="audit-list" class="muted" style="font-size:12px;display:flex;flex-direction:column;gap:8px"></div>
         </div>
         <div class="card" style="max-width:720px;margin-top:18px">
+          <div class="card-title"><h3>Dashboard sessions</h3><span class="hint">per-user OIDC logins</span></div>
+          <div id="session-list" class="muted" style="font-size:12px;display:flex;flex-direction:column;gap:8px"></div>
+        </div>
+        <div class="card" style="max-width:720px;margin-top:18px">
           <div class="card-title"><h3>Model pricing</h3><span class="hint">USD per 1M tokens · estimates</span></div>
           <div id="price-list"></div>
           <div class="inline-flex" style="margin-top:10px;gap:8px;flex-wrap:wrap">
@@ -1816,8 +1820,32 @@ async function loadSettings() {
           ).join('')
         : '<span class="muted">No auth events yet.</span>';
     } catch {}
+
+    try {
+      const sessions = await api('/admin/sessions');
+      const rows = sessions.sessions || [];
+      $('#session-list').innerHTML = rows.length
+        ? rows.map((s) =>
+            '<div style="display:flex;gap:10px;justify-content:space-between;align-items:center"><span>' +
+              '<span class="mono">' + esc(s.email || s.principal) + '</span>' +
+              (s.policy ? ' · ' + esc(s.policy) : '') +
+              ' · expires ' + esc(new Date(s.expires_at).toLocaleString()) +
+            '</span><button class="btn sm" data-revoke-session="' + esc(s.id) + '">Revoke</button></div>'
+          ).join('')
+        : '<span class="muted">No active OIDC dashboard sessions.</span>';
+    } catch {}
   } catch (e) { toast(e.message, true); }
 }
+
+$('#session-list').addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-revoke-session]');
+  if (!btn) return;
+  try {
+    await api('/admin/sessions/' + encodeURIComponent(btn.dataset.revokeSession), { method: 'DELETE' });
+    toast('Session revoked');
+    loadSettings();
+  } catch (ex) { toast(ex.message, true); }
+});
 
 $('#claude-mode').addEventListener('change', () => {
   const on = $('#claude-mode').checked;

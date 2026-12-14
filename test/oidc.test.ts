@@ -541,6 +541,41 @@ describe("OIDC authentication", () => {
     expect(afterRevoke.status).toBe(401);
   });
 
+  test("logout revokes the per-user dashboard session", async () => {
+    await configureOidc([
+      {
+        name: "admins",
+        groups: ["relay-admins"],
+        allowed_models: ["*"],
+        admin: true,
+      },
+    ]);
+    pendingGroups = ["relay-admins"];
+    const login = await app.request("/admin/oidc/login", {
+      redirect: "manual",
+    });
+    const location = new URL(login.headers.get("location")!);
+    pendingNonce = location.searchParams.get("nonce")!;
+    pendingChallenge = location.searchParams.get("code_challenge")!;
+    const state = location.searchParams.get("state")!;
+    const callback = await app.request(
+      `/admin/oidc/callback?code=test-code&state=${encodeURIComponent(state)}`,
+      { redirect: "manual" },
+    );
+    const cookie = (callback.headers.get("set-cookie") || "").split(";")[0]!;
+    expect(
+      (await app.request("/admin/me", { headers: { cookie } })).status,
+    ).toBe(200);
+    const logout = await app.request("/admin/logout", {
+      method: "POST",
+      headers: { cookie },
+    });
+    expect(logout.status).toBe(200);
+    expect(
+      (await app.request("/admin/me", { headers: { cookie } })).status,
+    ).toBe(401);
+  });
+
   test("auth audit records OIDC sign-ins and admin login failures", async () => {
     await configureOidc([
       {
