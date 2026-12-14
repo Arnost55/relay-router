@@ -184,6 +184,14 @@ oauth.post("/oauth/revoke", async (c) => {
 /* -------------------------------------------------------------------------- */
 
 oauth.post("/oauth/device/approve", adminAuth, async (c) => {
+  if (!(c.req.header("content-type") || "").includes("application/json")) {
+    return oauthError(
+      c,
+      415,
+      "invalid_request",
+      "content-type must be application/json",
+    );
+  }
   const params = await readParams(c);
   const userCode = params.user_code || "";
   const decision = (params.decision || "approve").toLowerCase();

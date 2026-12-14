@@ -285,6 +285,19 @@ describe("OAuth device flow", () => {
     ).toBe(401);
   });
 
+  test("device approval rejects cross-site form content types", async () => {
+    const device = await startDevice();
+    const res = await app.request("/oauth/device/approve", {
+      method: "POST",
+      headers: {
+        ...master,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: `user_code=${encodeURIComponent(device.user_code)}&decision=approve`,
+    });
+    expect(res.status).toBe(415);
+  });
+
   test("device page requires admin sign-in", async () => {
     const anon = await app.request("/device?user_code=ABCD-EFGH");
     expect(anon.status).toBe(200);
