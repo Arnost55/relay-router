@@ -377,6 +377,18 @@ export function pruneLogs(): number {
     }
   }
 
+  if (config.auditMaxRows > 0) {
+    const row = db
+      .query<{ m: number | null }, []>("SELECT MAX(id) AS m FROM audit_events")
+      .get();
+    const max = row?.m ?? 0;
+    if (max > config.auditMaxRows) {
+      db.run("DELETE FROM audit_events WHERE id <= ?", [
+        max - config.auditMaxRows,
+      ]);
+    }
+  }
+
   pruneExpiredDashboardSessions();
   if (deleted > 0) invalidateAggregates();
   return deleted;

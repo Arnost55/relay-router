@@ -70,6 +70,7 @@ If `ROUTER_MASTER_KEY` is not set, a temporary key is generated and printed at s
 | `RATE_LIMIT_RPM` | `0` | Per-key requests/minute (0 = unlimited). |
 | `LOG_RETENTION_DAYS` | `30` | Prune logs older than N days (0 = keep). |
 | `LOG_MAX_ROWS` | `0` | Keep at most N log rows (0 = unlimited). |
+| `AUDIT_MAX_ROWS` | `50000` | Keep at most N audit rows (0 = unlimited). |
 | `RESPONSE_CACHE_TTL_MS` | `0` | Exact response cache TTL (0 = disabled). |
 | `RESPONSE_CACHE_MAX_ENTRIES` | `1000` | Max cached responses (LRU-evicted). |
 | `RESPONSE_CACHE_MAX_BYTES` | `33554432` | Max bytes held by the response cache (32 MB). |
@@ -87,7 +88,7 @@ If `ROUTER_MASTER_KEY` is not set, a temporary key is generated and printed at s
 | `BREAKER_COOLDOWN_MS` | `30000` | Breaker open duration before a half-open probe. |
 | `REDIS_URL` / `VALKEY_URL` | — | Shared catalog cache + rate-limit counters; empty = in-memory. |
 | `CORS_ORIGINS` | — | Comma-separated allowed origins for `/v1/*` (or `*`). |
-| `COOKIE_SECURE` / `TRUST_PROXY` | — | `1` sends the session cookie with `Secure`. |
+| `COOKIE_SECURE` / `TRUST_PROXY` | — | `1` sends the session cookie with `Secure`. `TRUST_PROXY=1` also trusts `X-Forwarded-*` for login-throttle/audit IPs and `redirect_uri` origin. |
 | `LOGIN_MAX_FAILURES` | `5` | Failed admin logins per IP before blocking. |
 | `LOGIN_WINDOW_MS` | `300000` | Login-throttle window. |
 

@@ -45,6 +45,7 @@ export const config = {
   rateLimitRpm: numEnv("RATE_LIMIT_RPM", 0),
   logRetentionDays: numEnv("LOG_RETENTION_DAYS", 30),
   logMaxRows: numEnv("LOG_MAX_ROWS", 0),
+  auditMaxRows: numEnv("AUDIT_MAX_ROWS", 50_000),
   // Resilience & concurrency
   maxConcurrentRequests: numEnv("MAX_CONCURRENT_REQUESTS", 0),
   retryAttempts: numEnv("RETRY_ATTEMPTS", 2),
