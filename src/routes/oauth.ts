@@ -147,7 +147,7 @@ oauth.post("/oauth/token", async (c) => {
     );
   } catch (error) {
     if (error instanceof DeviceFlowError) {
-      if (error.code !== "authorization_pending") {
+      if (error.code !== "authorization_pending" && error.code !== "slow_down") {
         insertAudit({
           event: "oauth.token",
           outcome: "failure",
