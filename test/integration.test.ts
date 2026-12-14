@@ -722,6 +722,65 @@ describe("wire fidelity integration", () => {
     }
   });
 
+  test("model discovery exposes family tiers and a family default", async () => {
+    const set = (body: Record<string, unknown>) =>
+      app.request("/admin/settings", {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+
+    await set({ claude_exposure: "all", claude_alias_tier: "sonnet" });
+    try {
+      const models = (await (
+        await app.request("/v1/models", { headers: auth })
+      ).json()) as any;
+      const alias = models.data.find((m: any) => m.id === "claude-glm-4-6");
+      const real = models.data.find((m: any) => m.id === "claude-sonnet-mock");
+      expect(alias?.anthropic_family_tier).toBe("sonnet");
+      expect(real?.anthropic_family_tier).toBe("sonnet");
+      expect(real?.is_family_default).toBe(true);
+      expect(alias?.is_family_default).toBeUndefined();
+
+      const one = (await (
+        await app.request("/v1/models/claude-glm-4-6", { headers: auth })
+      ).json()) as any;
+      expect(one.anthropic_family_tier).toBe("sonnet");
+    } finally {
+      await set({ claude_exposure: "off", claude_alias_tier: "none" });
+    }
+  });
+
+  test("credential helper output authenticates as a Relay key", async () => {
+    const keys = await import("../src/keys");
+    const created = keys.createApiKey({ name: "Credential helper key" });
+    try {
+      const proc = Bun.spawnSync({
+        cmd: [process.execPath, "scripts/credential-helper.ts"],
+        env: { ...process.env, RELAY_CLIENT_KEY: created.secret } as Record<
+          string,
+          string
+        >,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(proc.exitCode).toBe(0);
+      const token = proc.stdout.toString().trim();
+      expect(token).toBe(created.secret);
+
+      const viaKey = await app.request("/v1/models", {
+        headers: { "x-api-key": token },
+      });
+      expect(viaKey.status).toBe(200);
+      const viaBearer = await app.request("/v1/models", {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(viaBearer.status).toBe(200);
+    } finally {
+      keys.revokeApiKey(created.key.id);
+    }
+  });
+
   test("provider keys are encrypted at rest and decrypted for upstream auth", async () => {
     const row = db
       .query<{ api_key: string }, [string]>(

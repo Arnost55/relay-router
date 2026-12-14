@@ -565,6 +565,16 @@
             <label class="inline-flex muted" style="font-size:13px"><input type="radio" name="claude-scope" value="selected"> Only models visible in /v1/models</label>
           </div>
           <p class="muted" style="font-size:12px;margin:10px 0 0">When on, non-Claude models are listed as <span class="mono">claude-&lt;slug&gt;</span> (e.g. <span class="mono">claude-glm-4-6</span>) so Claude Desktop/Code shows them. Original slugs stay routable.</p>
+          <div class="field" style="margin-top:12px;max-width:260px">
+            <label>Family tier for aliases</label>
+            <select id="claude-tier">
+              <option value="none">none (no tier routing)</option>
+              <option value="haiku">haiku</option>
+              <option value="sonnet">sonnet</option>
+              <option value="opus">opus</option>
+            </select>
+            <p class="muted" style="font-size:11px;margin:6px 0 0">Lets Claude sessions/sub-agents that ask for a tier resolve to a custom model. Real Claude models keep their own tier; one model per tier is marked the family default.</p>
+          </div>
           <div class="inline-flex" style="margin-top:12px;gap:10px">
             <button class="btn primary sm" id="claude-save">Save exposure</button>
             <span class="muted" id="claude-status" style="font-size:12px"></span>
@@ -1345,6 +1355,7 @@ async function loadCatalog(force = false) {
           '<div class="model-row" data-row="' + esc(m.slug) + '">' +
             '<div class="meta"><div class="slug">' + esc(m.slug) + '</div><div class="upstream" title="' + esc(m.upstreamId) + '">' + esc(m.upstreamId) + '</div>' +
               (m.publicId && m.publicId !== m.slug ? '<div class="upstream" style="color:var(--muted)">exposed as ' + esc(m.publicId) + '</div>' : '') +
+              (m.familyTier ? '<div class="upstream" style="color:var(--muted)">tier ' + esc(m.familyTier) + (m.isFamilyDefault ? ' · default' : '') + '</div>' : '') +
             '</div>' +
             '<div class="test-result" data-result="' + esc(m.slug) + '"></div>' +
             '<button class="btn sm" data-test="' + esc(m.slug) + '">' + svg('play', 12) + '<span>Test</span></button>' +
@@ -1716,6 +1727,7 @@ async function loadSettings() {
       '<div style="display:flex;justify-content:space-between"><span>Response cache</span><span class="mono">' + (cache.enabled ? Math.round((cache.ttlMs || 0) / 1000) + 's · ' + (cache.size || 0) + ' entries' : 'disabled') + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Cost tracking</span><span class="mono">estimated USD</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Claude exposure</span><span class="mono">' + esc(settings.claude_exposure || 'off') + '</span></div>' +
+      '<div style="display:flex;justify-content:space-between"><span>Alias tier</span><span class="mono">' + esc(settings.claude_alias_tier || 'none') + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Hidden models</span><span class="mono">' + settings.hidden_count + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Master key</span><span class="mono">' + (settings.generated_master_key ? 'temporary (set ROUTER_MASTER_KEY)' : 'configured') + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Endpoint</span><span class="mono">/v1/messages</span></div>';
@@ -1730,6 +1742,7 @@ async function loadSettings() {
       radio.checked = radio.value === (exposure === 'all' ? 'all' : 'selected');
       radio.disabled = exposure === 'off';
     });
+    $('#claude-tier').value = settings.claude_alias_tier || 'none';
   } catch (e) { toast(e.message, true); }
 }
 
@@ -1744,7 +1757,10 @@ $('#claude-save').addEventListener('click', async () => {
   try {
     await api('/admin/settings', {
       method: 'POST',
-      body: { claude_exposure: on ? scope : 'off' },
+      body: {
+        claude_exposure: on ? scope : 'off',
+        claude_alias_tier: $('#claude-tier').value,
+      },
     });
     $('#claude-status').textContent = 'Saved';
     catalogCache = null;

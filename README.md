@@ -189,6 +189,20 @@ Aliases are generated as `claude-<slug>` (IDs already containing `claude`/`anthr
 
 Original slugs **remain routable**, responses echo the ID the client asked for, and cost/pricing is still computed against the real model. `POST /admin/settings {"claude_exposure":"off|all|selected"}` controls it programmatically.
 
+**Family tiers:** Settings → *Family tier for aliases* (`claude_alias_tier` = `none|haiku|sonnet|opus`) lets Claude sessions and sub-agents that ask for a tier resolve to a custom model. Real Claude models keep their own detected tier; exactly one model per tier is marked `is_family_default` (a real Claude model wins over an alias).
+
+### Credential helper
+
+For Claude Desktop's **Helper script** credential kind, point `inferenceCredentialHelper` at `scripts/credential-helper.ts`:
+
+```
+inferenceCredentialKind: "helper-script"
+inferenceCredentialHelper: "<absolute path>/scripts/credential-helper.ts"
+inferenceGatewayAuthScheme: "bearer"   # or x-api-key
+```
+
+The helper prints a Relay client key from `RELAY_CLIENT_KEY` (or `RELAY_CLIENT_KEY_FILE`); `--json` emits `{"token":"…","headers":{}}`. Exit code is non-zero when no key is configured, so Desktop surfaces the failure. Its stdout must contain only the credential; diagnostics go to stderr.
+
 ## Provider key pools
 
 Each provider can have multiple API keys (**Providers → Keys** in the dashboard, or `/admin/providers/:id/keys`). Keys are encrypted at rest, selected round-robin, and a key that returns 401/403/429 is quarantined for 60s and automatically rotated out. Providers without pooled keys fall back to their single configured key.

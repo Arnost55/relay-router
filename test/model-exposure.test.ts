@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   aliasFor,
+  buildFamilyMetadata,
   buildPublicIdMap,
   findModelByPublicId,
   isModelExposed,
@@ -52,6 +53,27 @@ describe("model exposure", () => {
     expect(findModelByPublicId(models, "claude-glm-4-6", "all")?.slug).toBe(
       "glm-4.6",
     );
+  });
+
+  test("assigns alias tiers while preferring real Claude defaults", () => {
+    const real: CatalogModel = {
+      ...model("claude-sonnet-mock"),
+      familyTier: "sonnet",
+    };
+    const alias = model("glm-4.6");
+
+    const sameTier = buildFamilyMetadata([real, alias], "all", "sonnet");
+    expect(sameTier.get("glm-4.6")?.tier).toBe("sonnet");
+    expect(sameTier.get("claude-sonnet-mock")?.isDefault).toBe(true);
+    expect(sameTier.get("glm-4.6")?.isDefault).toBe(false);
+
+    const opus = buildFamilyMetadata([real, alias], "all", "opus");
+    expect(opus.get("glm-4.6")?.tier).toBe("opus");
+    expect(opus.get("glm-4.6")?.isDefault).toBe(true);
+
+    const off = buildFamilyMetadata([alias], "off", "sonnet");
+    expect(off.get("glm-4.6")?.tier).toBeUndefined();
+    expect(off.get("glm-4.6")?.isDefault).toBe(false);
   });
 
   test("builds unique, Anthropic-safe ids", () => {

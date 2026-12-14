@@ -51,8 +51,11 @@ import { getPriceOverrides, setPriceOverrides } from "../pricing";
 import { cacheClear, cacheStats } from "../cache";
 import { getRequestClassModels, setRequestClassModels } from "../routing";
 import {
+  buildFamilyMetadata,
   buildPublicIdMap,
+  getAliasTier,
   getClaudeExposure,
+  setAliasTier,
   setClaudeExposure,
 } from "../model-exposure";
 import { secretHint } from "../secrets";
@@ -287,6 +290,7 @@ admin.get("/models", async (c) => {
   const hidden = getHiddenModels();
   const exposure = getClaudeExposure();
   const publicIds = buildPublicIdMap(catalog.models, exposure);
+  const family = buildFamilyMetadata(catalog.models, exposure, getAliasTier());
 
   const groups = new Map<
     string,
@@ -300,6 +304,8 @@ admin.get("/models", async (c) => {
         createdAt: string;
         visible: boolean;
         publicId: string;
+        familyTier: string | null;
+        isFamilyDefault: boolean;
       }[];
     }
   >();
@@ -321,6 +327,8 @@ admin.get("/models", async (c) => {
       createdAt: model.createdAt,
       visible: !hidden.has(model.slug),
       publicId: publicIds.get(model.slug) ?? model.slug,
+      familyTier: family.get(model.slug)?.tier ?? null,
+      isFamilyDefault: family.get(model.slug)?.isDefault ?? false,
     });
   }
 
@@ -652,6 +660,7 @@ admin.get("/settings", (c) => {
     response_cache: cacheStats(),
     request_class_models: getRequestClassModels(),
     claude_exposure: getClaudeExposure(),
+    claude_alias_tier: getAliasTier(),
     generated_master_key: config.generatedMasterKey,
   });
 });
@@ -662,6 +671,7 @@ admin.post("/settings", async (c) => {
     model_prices?: unknown;
     request_class_models?: unknown;
     claude_exposure?: unknown;
+    claude_alias_tier?: unknown;
   } | null;
   if (!body) return c.json({ error: { message: "invalid body" } }, 400);
   if (Array.isArray(body.fallback_chain)) {
@@ -681,12 +691,16 @@ admin.post("/settings", async (c) => {
   if (typeof body.claude_exposure === "string") {
     setClaudeExposure(body.claude_exposure);
   }
+  if (typeof body.claude_alias_tier === "string") {
+    setAliasTier(body.claude_alias_tier);
+  }
   return c.json({
     ok: true,
     fallback_chain: getFallbackChain(),
     model_prices: getPriceOverrides(),
     request_class_models: getRequestClassModels(),
     claude_exposure: getClaudeExposure(),
+    claude_alias_tier: getAliasTier(),
   });
 });
 

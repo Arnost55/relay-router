@@ -21,7 +21,7 @@ Claude Desktop's Gateway settings map to these managed config keys:
 | Gateway auth scheme (`bearer` / `x-api-key`) | `inferenceGatewayAuthScheme` | Done |
 
 ### E1 — Helper-script credential support
-**Status:** Planned · **Complexity:** small
+**Status:** Done · **Complexity:** small
 
 - Accept the token printed by an `inferenceCredentialHelper` as a Bearer credential.
 - Contract Desktop uses: executable path + optional args; exit 0; stdout is a bare token or `{"token":"…","headers":{…}}`; diagnostics on stderr only.
@@ -55,12 +55,12 @@ Claude Desktop's Gateway settings map to these managed config keys:
 - No client ID/secret from Desktop; no unattended/service-token flow (CI must use static keys or workload identity).
 
 ### E4 — Model discovery metadata for Claude Desktop
-**Status:** Planned · **Complexity:** small
+**Status:** Done · **Complexity:** small
 
 Claude filters to IDs containing `claude`/`anthropic` and reads:
 `id`, `display_name`, `description`, `anthropic_family_tier`, `is_family_default`, `supports_1m` (or `max_input_tokens ≥ 1,000,000`).
 
-- Add `anthropic_family_tier` + `is_family_default` for exposed aliases so sessions asking for `sonnet`/`opus` resolve correctly (sub-agents included).
+- Added `anthropic_family_tier` + `is_family_default` for exposed aliases, driven by the `claude_alias_tier` setting (`none|haiku|sonnet|opus`); real Claude models keep their detected tier and win the family default per tier.
 - Keep aliases `[a-z0-9-]` (done), native slugs routable (done), and collisions suffixed `-2`, `-3` (done).
 - Claude Code discovery: `GET /v1/models?limit=1000`, ~3 s timeout, **redirects are failures**. Ensure no redirects and fast responses.
 - `created_at` is not documented as read; keep it (harmless) but do not rely on it.
@@ -129,7 +129,7 @@ Reality check: **the Gateway panel does not define tools/MCP**. The gateway only
 | ID | Item | Status | Notes |
 | --- | --- | --- | --- |
 | D1 | Claude-only ID filtering | Done | Normalize aliases to lowercase `[a-z0-9-]`; IDs contain `claude`. |
-| D2 | `anthropic_family_tier` / `is_family_default` | Planned | Needed for tier-based sub-agent resolution. |
+| D2 | `anthropic_family_tier` / `is_family_default` | Done | Configurable alias tier; real Claude models win defaults. |
 | D3 | `supports_1m` / `max_input_tokens ≥ 1e6` | Done | Emitted from discovery. |
 | D4 | Discovery timeout / no redirects | Done | Keep `/v1/models` fast and non-redirecting. |
 | D5 | `display_name` / `description` | Done | Passed through from discovery. |

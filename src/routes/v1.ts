@@ -6,12 +6,15 @@ import { countTokens, executeMessages } from "../core";
 import { getHiddenModels } from "../store";
 import { checkRateLimitShared } from "../limits";
 import {
+  buildFamilyMetadata,
   buildPublicIdMap,
   findModelByPublicId,
+  getAliasTier,
   getClaudeExposure,
   isModelExposed,
   publicIdFor,
   type ClaudeExposure,
+  type FamilyMetadata,
 } from "../model-exposure";
 import type { CatalogModel } from "../types";
 
@@ -49,6 +52,7 @@ function publicModel(
   model: CatalogModel,
   mode: ClaudeExposure,
   ids?: Map<string, string>,
+  family?: Map<string, FamilyMetadata>,
 ): Dict {
   const id = publicIdFor(model, mode, ids);
   const out: Dict = {
@@ -62,7 +66,9 @@ function publicModel(
     out.max_input_tokens = model.maxInputTokens;
   }
   if (model.supports1m) out.supports_1m = true;
-  if (model.familyTier) out.anthropic_family_tier = model.familyTier;
+  const meta = family?.get(model.slug);
+  if (meta?.tier) out.anthropic_family_tier = meta.tier;
+  if (meta?.isDefault) out.is_family_default = true;
   return out;
 }
 
@@ -75,10 +81,11 @@ v1.get("/models", async (c) => {
   const hidden = getHiddenModels();
   const mode = getClaudeExposure();
   const ids = buildPublicIdMap(catalog.models, mode);
+  const family = buildFamilyMetadata(catalog.models, mode, getAliasTier());
 
   const data = catalog.models
     .filter((model) => isModelExposed(model, mode, hidden))
-    .map((model) => publicModel(model, mode, ids));
+    .map((model) => publicModel(model, mode, ids, family));
 
   return c.json({
     data,
@@ -98,6 +105,7 @@ v1.get("/models/:id", async (c) => {
   const mode = getClaudeExposure();
   const catalog = await getCatalog();
   const ids = buildPublicIdMap(catalog.models, mode);
+  const family = buildFamilyMetadata(catalog.models, mode, getAliasTier());
   const model = findModelByPublicId(catalog.models, slug, mode, ids);
   if (!model || !isModelExposed(model, mode, hidden)) {
     return c.json(
@@ -105,7 +113,7 @@ v1.get("/models/:id", async (c) => {
       404,
     );
   }
-  return c.json(publicModel(model, mode, ids));
+  return c.json(publicModel(model, mode, ids, family));
 });
 
 /* -------------------------------------------------------------------------- */

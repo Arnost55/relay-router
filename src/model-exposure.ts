@@ -86,6 +86,81 @@ export function isModelExposed(
   return !hidden.has(model.slug);
 }
 
+export type AliasTier = "none" | "haiku" | "sonnet" | "opus";
+
+const ALIAS_TIER_KEY = "claude_alias_tier";
+
+export function getAliasTier(): AliasTier {
+  const value = getSetting<string>(ALIAS_TIER_KEY, "none");
+  return value === "haiku" || value === "sonnet" || value === "opus"
+    ? value
+    : "none";
+}
+
+export function setAliasTier(value: string): AliasTier {
+  const tier: AliasTier =
+    value === "haiku" || value === "sonnet" || value === "opus"
+      ? value
+      : "none";
+  setSetting(ALIAS_TIER_KEY, tier);
+  return tier;
+}
+
+export interface FamilyMetadata {
+  tier?: string;
+  isDefault: boolean;
+}
+
+/**
+ * Claude Desktop uses `anthropic_family_tier` + `is_family_default` so sessions
+ * that ask for a tier (e.g. sub-agents requesting "sonnet") resolve to a known
+ * model. Real Claude models keep their detected tier; aliases can be assigned a
+ * configurable tier. One model per tier is marked default (real Claude preferred).
+ */
+export function buildFamilyMetadata(
+  models: CatalogModel[],
+  mode: ClaudeExposure,
+  aliasTier: AliasTier,
+): Map<string, FamilyMetadata> {
+  const entries = models.map((model) => {
+    const own = model.familyTier;
+    const tier =
+      own ?? (mode !== "off" && aliasTier !== "none" ? aliasTier : undefined);
+    return { model, tier, real: !!own };
+  });
+
+  const byTier = new Map<string, typeof entries>();
+  for (const entry of entries) {
+    if (!entry.tier) continue;
+    const list = byTier.get(entry.tier) ?? [];
+    list.push(entry);
+    byTier.set(entry.tier, list);
+  }
+
+  const defaults = new Set<string>();
+  for (const list of byTier.values()) {
+    list.sort((a, b) => {
+      const real = Number(b.real) - Number(a.real);
+      if (real !== 0) return real;
+      const latest =
+        Number(b.model.slug.includes("latest")) -
+        Number(a.model.slug.includes("latest"));
+      if (latest !== 0) return latest;
+      return a.model.slug.localeCompare(b.model.slug);
+    });
+    defaults.add(list[0]!.model.slug);
+  }
+
+  const out = new Map<string, FamilyMetadata>();
+  for (const entry of entries) {
+    out.set(entry.model.slug, {
+      tier: entry.tier,
+      isDefault: entry.tier ? defaults.has(entry.model.slug) : false,
+    });
+  }
+  return out;
+}
+
 export function findModelByPublicId(
   models: CatalogModel[],
   id: string,
