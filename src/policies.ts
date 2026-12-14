@@ -6,12 +6,16 @@ export interface OidcPolicy {
   email_domains?: string[];
   allowed_models?: string[];
   admin?: boolean;
+  budget_usd?: number;
+  budget_period?: string;
 }
 
 export interface OidcAccess {
   allowedModels: string[];
   admin: boolean;
   policy: string | null;
+  budgetUsd: number;
+  budgetPeriod: string;
 }
 
 /**
@@ -55,6 +59,24 @@ function normalizePolicy(raw: unknown, index: number): OidcPolicy {
     policy.allowed_models = stringArray(obj.allowed_models);
   }
   if (typeof obj.admin === "boolean") policy.admin = obj.admin;
+  if ("budget_usd" in obj && obj.budget_usd !== null && obj.budget_usd !== undefined) {
+    const value = Number(obj.budget_usd);
+    if (!Number.isFinite(value) || value < 0) {
+      throw new Error(`policy #${index + 1}: budget_usd must be a non-negative number`);
+    }
+    policy.budget_usd = value;
+  }
+  if ("budget_period" in obj && obj.budget_period !== undefined) {
+    if (
+      typeof obj.budget_period !== "string" ||
+      !["monthly", "daily", "total"].includes(obj.budget_period)
+    ) {
+      throw new Error(
+        `policy #${index + 1}: budget_period must be monthly, daily, or total`,
+      );
+    }
+    policy.budget_period = obj.budget_period;
+  }
   if (!policy.groups?.length && !policy.email_domains?.length) {
     throw new Error(
       `policy #${index + 1} must match by groups and/or email_domains`,
@@ -115,8 +137,16 @@ export function resolveOidcAccess(groups: string[], email?: string): OidcAccess 
       allowedModels: allowed.length ? allowed : [OIDC_DENY_ALL_MODEL],
       admin: policy.admin === true,
       policy: policy.name ?? null,
+      budgetUsd: policy.budget_usd ?? 0,
+      budgetPeriod: policy.budget_period ?? "monthly",
     };
   }
 
-  return { allowedModels: [OIDC_DENY_ALL_MODEL], admin: false, policy: null };
+  return {
+    allowedModels: [OIDC_DENY_ALL_MODEL],
+    admin: false,
+    policy: null,
+    budgetUsd: 0,
+    budgetPeriod: "monthly",
+  };
 }

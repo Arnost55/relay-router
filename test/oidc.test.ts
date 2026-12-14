@@ -347,6 +347,53 @@ describe("OIDC authentication", () => {
     );
   });
 
+  test("policy budgets are enforced per OIDC principal", async () => {
+    await configureOidc([
+      {
+        name: "budgeted",
+        groups: ["budgeted"],
+        allowed_models: ["claude-*"],
+        budget_usd: 1,
+        budget_period: "total",
+      },
+    ]);
+    store.insertLog({
+      method: "POST",
+      path: "/v1/messages",
+      model: "claude-sonnet-mock",
+      upstreamModel: "claude-sonnet-mock",
+      provider: "mock",
+      status: 200,
+      ok: true,
+      latencyMs: 10,
+      stream: false,
+      inputTokens: 10,
+      outputTokens: 10,
+      error: null,
+      attempt: 1,
+      keyId: "oidc:budget-user",
+      keyName: "budget@acme.test",
+      costUsd: 5,
+      requestId: null,
+    });
+    const token = await mint({ groups: ["budgeted"], sub: "budget-user" });
+    const res = await app.request("/v1/messages", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-mock",
+        max_tokens: 16,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(res.status).toBe(402);
+    const body = (await res.json()) as any;
+    expect(body.error.type).toBe("billing_error");
+  });
+
   test("dashboard OIDC login uses PKCE and sets an admin session", async () => {
     await configureOidc([
       {

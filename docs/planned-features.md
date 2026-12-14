@@ -81,7 +81,7 @@ Claude filters to IDs containing `claude`/`anthropic` and reads:
 **Implemented:** ordered first-match policies with `groups` (including `*`), `email_domains`, `allowed_models` globs, and `admin`; no match denies all; `/v1/models` filters by the policy allow-list and `/v1/messages` returns `403 permission_error` for denied models. Remaining follow-up: explicit deny globs and persisting `policy_id`/group hash into log rows.
 
 ### E6 — Per-user keys and attribution from SSO
-**Status:** Planned · **Complexity:** medium
+**Status:** Partial (core paths done) · **Complexity:** medium
 
 - On OIDC login, materialize a scoped Relay key (`sk-relay-*`) with expiry ≤ session TTL and `allowed_models` from the matched policy.
 - Rotate/revoke on logout or group change (re-check at refresh).

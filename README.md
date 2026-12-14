@@ -236,6 +236,12 @@ When Claude Desktop is configured with `inferenceCredentialKind: "interactive"` 
 - `POST /oauth/token` with `grant_type=refresh_token` rotates both tokens and revokes the previous key; `POST /oauth/revoke` revokes an access key or refresh token.
 - Pending device requests live in process memory (single-instance), so a restart cancels in-flight logins.
 
+## Claude Desktop deployment guide
+
+See [docs/claude-desktop-mdm.md](docs/claude-desktop-mdm.md) for managed profile
+examples for static keys, helper scripts, OIDC, and device-flow sign-in, plus
+session/model settings and the MCP boundary.
+
 ## Provider key pools
 
 Each provider can have multiple API keys (**Providers → Keys** in the dashboard, or `/admin/providers/:id/keys`). Keys are encrypted at rest, selected round-robin, and a key that returns 401/403/429 is quarantined for 60s and automatically rotated out. Providers without pooled keys fall back to their single configured key.

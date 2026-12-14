@@ -163,6 +163,37 @@ describe("OAuth device flow", () => {
     );
   });
 
+  test("admin can revoke all device sessions", async () => {
+    const device = await startDevice();
+    await app.request("/oauth/device/approve", {
+      method: "POST",
+      headers: { ...master, "content-type": "application/json" },
+      body: JSON.stringify({ user_code: device.user_code, decision: "approve" }),
+    });
+    const tokenRes = await form("/oauth/token", {
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      device_code: device.device_code,
+    });
+    const tokens = (await tokenRes.json()) as any;
+
+    const revokeAll = await app.request("/admin/oauth/revoke-all", {
+      method: "POST",
+      headers: master,
+    });
+    expect(revokeAll.status).toBe(200);
+    expect(((await revokeAll.json()) as any).revoked).toBeGreaterThanOrEqual(1);
+
+    const after = await app.request("/v1/models", {
+      headers: { authorization: `Bearer ${tokens.access_token}` },
+    });
+    expect(after.status).toBe(401);
+    const refresh = await form("/oauth/token", {
+      grant_type: "refresh_token",
+      refresh_token: tokens.refresh_token,
+    });
+    expect(refresh.status).toBe(400);
+  });
+
   test("device page requires admin sign-in", async () => {
     const anon = await app.request("/device?user_code=ABCD-EFGH");
     expect(anon.status).toBe(200);

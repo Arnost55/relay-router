@@ -66,6 +66,7 @@ import {
   OidcLoginError,
   startOidcLogin,
 } from "../oidc-login";
+import { revokeAllDeviceTokens } from "../device-flow";
 import {
   isSecureCookieEnabled,
   loginBlocked,
@@ -707,6 +708,11 @@ admin.get("/stats/timeseries", (c) => {
 admin.post("/cache/clear", (c) => {
   cacheClear();
   return c.json({ ok: true });
+});
+
+admin.post("/oauth/revoke-all", (c) => {
+  const revoked = revokeAllDeviceTokens();
+  return c.json({ ok: true, revoked });
 });
 
 admin.get("/settings", (c) => {

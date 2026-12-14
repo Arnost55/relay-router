@@ -36,6 +36,7 @@ const USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ23456789";
 const devices = new Map<string, DeviceRecord>();
 const userCodes = new Map<string, string>();
 const refreshes = new Map<string, RefreshRecord>();
+const issuedKeyIds = new Set<string>();
 
 export class DeviceFlowError extends Error {
   code: string;
@@ -206,6 +207,7 @@ function issueTokens(grant: DeviceGrant): TokenPayload {
     expiresAt: new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString(),
   });
 
+  issuedKeyIds.add(key.id);
   const refreshToken = randomToken(32);
   refreshes.set(hashToken(refreshToken), {
     grant,
@@ -261,6 +263,7 @@ export function refreshAccessToken(refreshToken: string): TokenPayload {
     throw new DeviceFlowError("invalid_grant", "invalid or expired refresh_token");
   }
   refreshes.delete(hash);
+  issuedKeyIds.delete(record.keyId);
   try {
     revokeApiKey(record.keyId);
   } catch {
@@ -277,6 +280,7 @@ export function revokeToken(token: string): boolean {
   const auth = resolveApiKey(token);
   if (auth && auth.id !== "master") {
     if (revokeApiKey(auth.id)) revoked = true;
+    issuedKeyIds.delete(auth.id);
     for (const [hash, record] of refreshes) {
       if (record.keyId === auth.id) {
         refreshes.delete(hash);
@@ -286,8 +290,31 @@ export function revokeToken(token: string): boolean {
   return revoked;
 }
 
+/** Revoke every key and refresh token issued by the device flow. */
+export function revokeAllDeviceTokens(): number {
+  let revoked = 0;
+  for (const record of refreshes.values()) {
+    try {
+      if (revokeApiKey(record.keyId)) revoked++;
+    } catch {
+      /* ignore */
+    }
+  }
+  refreshes.clear();
+  for (const id of issuedKeyIds) {
+    try {
+      if (revokeApiKey(id)) revoked++;
+    } catch {
+      /* ignore */
+    }
+  }
+  issuedKeyIds.clear();
+  return revoked;
+}
+
 export function resetDeviceFlow(): void {
   devices.clear();
   userCodes.clear();
   refreshes.clear();
+  issuedKeyIds.clear();
 }

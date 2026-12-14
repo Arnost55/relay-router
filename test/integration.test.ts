@@ -18,6 +18,7 @@ const { v1 } = await import("../src/routes/v1");
 const { admin } = await import("../src/routes/admin");
 
 let lastHeaders: Record<string, string> = {};
+let lastBody = "";
 let lastCatalogAuth = "";
 let server: ReturnType<typeof Bun.serve>;
 
@@ -33,6 +34,7 @@ beforeAll(async () => {
     async fetch(req) {
       const url = new URL(req.url);
       if (url.pathname === "/_last") return Response.json(lastHeaders);
+      if (url.pathname === "/_last-body") return Response.json(lastBody ? JSON.parse(lastBody) : null);
       if (url.pathname === "/_last-auth") return Response.json(lastCatalogAuth);
       if (url.pathname === "/badauth/v1/models") {
         return Response.json({ data: [{ id: "acme/claude-bad-auth", name: "Bad" }] });
@@ -103,7 +105,9 @@ beforeAll(async () => {
       }
 
       if (url.pathname === "/v1/messages") {
-        const body = (await req.json()) as any;
+        const raw = await req.text();
+        lastBody = raw;
+        const body = JSON.parse(raw) as any;
         if (String(body.model).includes("claude-bad")) {
           return new Response(
             JSON.stringify({
@@ -720,6 +724,49 @@ describe("wire fidelity integration", () => {
       store.setModelVisibility("glm-4.6", true);
       await setExposure("off");
     }
+  });
+
+  test("native pass-through preserves tool definitions, choices, and beta headers", async () => {
+    const tools = [
+      {
+        name: "web_search",
+        description: "search",
+        input_schema: { type: "object", properties: {} },
+        strict: true,
+        defer_loading: true,
+        tool_reference: "tool-search-tool-2025-10-19",
+      },
+    ];
+    const toolChoice = { type: "auto", disable_parallel_tool_use: true };
+    const response = await app.request("/v1/messages", {
+      method: "POST",
+      headers: {
+        ...auth,
+        "content-type": "application/json",
+        "anthropic-beta": "tool-search-tool-2025-10-19,prompt-caching-2024-07-31",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-mock",
+        max_tokens: 32,
+        messages: [{ role: "user", content: "search something" }],
+        tools,
+        tool_choice: toolChoice,
+      }),
+    });
+    expect(response.status).toBe(200);
+
+    const forwarded = (await (
+      await fetch(`http://127.0.0.1:${server.port}/_last-body`)
+    ).json()) as any;
+    expect(forwarded.tools).toEqual(tools);
+    expect(forwarded.tool_choice).toEqual(toolChoice);
+
+    const headers = (await (
+      await fetch(`http://127.0.0.1:${server.port}/_last`)
+    ).json()) as Record<string, string>;
+    expect(headers["anthropic-beta"]).toBe(
+      "tool-search-tool-2025-10-19,prompt-caching-2024-07-31",
+    );
   });
 
   test("model discovery exposes family tiers and a family default", async () => {
