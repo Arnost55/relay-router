@@ -8,8 +8,7 @@ Scope decisions:
 
 ## Implementation status
 
-- **Done:** E1 helper script · E2 OIDC SSO (API tokens + dashboard PKCE login + immutable `oid` preference) · E3 interactive device flow · E4 model discovery metadata · E5 group → model policies (allow/deny/budgets) · E6 per-user keys/sessions/attribution · E7 MDM guide + Test connection behavior · E8 central enterprise policy (managed MCP servers, skills, plugins, Claude Code settings via `/managed/settings` + Desktop profile bundles) · E9 portable base64 desktop setup config · T1 tool pass-through · T2 server-side tools (native pass-through + gateway-side `web_search` with builtin DuckDuckGo/SearXNG/Brave/Tavily/custom providers + Auto-mode safeguards contract) · O1, O2, O3 (logs + audit + metrics + OTLP traces), O4, O5 · D1–D6 · T3 boundary doc.
-- **Not planned:** emulating Anthropic's bootstrap/managed-settings server for arbitrary self-hosted bootstrap URLs (`bootstrapUrl` is restricted to Anthropic hosts); Desktop Chat/Cowork policy is delivered via the managed-profile bundle instead.
+- **Done:** E1 helper script · E2 OIDC SSO (API tokens + dashboard PKCE login + immutable `oid` preference) · E3 interactive device flow · E4 model discovery metadata · E5 group → model policies (allow/deny/budgets) · E6 per-user keys/sessions/attribution · E7 MDM guide + Test connection behavior · E8 central enterprise policy (managed MCP servers, skills, plugins, Claude Code settings via `/managed/settings`, **3P Desktop bootstrap config server `/desktop/bootstrap`**, + Desktop profile bundles) · E9 portable base64 desktop setup config · T1 tool pass-through · T2 server-side tools (native pass-through + gateway-side `web_search` with builtin DuckDuckGo/SearXNG/Brave/Tavily/custom providers + Auto-mode safeguards contract) · O1, O2, O3 (logs + audit + metrics + OTLP traces), O4, O5 · D1–D6 · T3 boundary doc.
 - **Usage:** [README](../README.md) · **Deployment profiles:** [claude-desktop-mdm.md](./claude-desktop-mdm.md).
 
 ---
@@ -105,7 +104,7 @@ Claude filters to IDs containing `claude`/`anthropic` and reads:
 - Static gateway key is MDM/bootstrap only (Admin Console cannot store secrets).
 - Document the “Test connection” behavior (real inference probe, may call `/v1/models` first). **Done** — see “Test connection behavior” in [docs/claude-desktop-mdm.md](./claude-desktop-mdm.md).
 
-**Implemented:** [docs/claude-desktop-mdm.md](./claude-desktop-mdm.md) covers static key, helper-script, OIDC, and interactive profiles, base-URL rules, `deploymentMode: "3p"`, session/model settings, IdP/policy setup, MCP/tools boundaries, a rollout checklist, and Relay's provider “Test connection” probe behavior.
+**Implemented:** [docs/claude-desktop-mdm.md](./claude-desktop-mdm.md) covers static key, helper-script, OIDC, and interactive profiles, base-URL rules, `deploymentMode: "3p"`, the central 3P bootstrap config server (`/desktop/bootstrap` + minimal per-device snippet), session/model settings, IdP/policy setup, MCP/tools boundaries, a rollout checklist, and Relay's provider “Test connection” probe behavior.
 
 ### E9 — Portable base64 desktop setup config
 **Status:** Done (npx applier package intentionally later) · **Complexity:** small/medium
@@ -115,12 +114,13 @@ Claude filters to IDs containing `claude`/`anthropic` and reads:
 - Bundle format `relay-desktop-config` v1 contains `baseUrl`, `credentialKind`, `modelCount`, and a strictly whitelisted `profile` for Claude Desktop's 3p managed profile. `src/desktop-config.ts` exports `encodeDesktopConfig`, `decodeDesktopConfig`, and `mergeDesktopProfile` (preserves unrelated keys, clears stale credential fields) for the future `npx` CLI applier. Base64 is not encryption; bundles with keys are secrets.
 
 ### E8 — Managed settings / MCP / skills delivery
-**Status:** Done via supported gateway surfaces (Anthropic-host bootstrap not emulated) · **Complexity:** large
+**Status:** Done via supported 3P gateway surfaces · **Complexity:** large
 
 - Central org-wide policy in Relay (`src/enterprise-policy.ts`, Dashboard → Enterprise, `GET/POST/DELETE /admin/enterprise-policy`) controls managed MCP servers (http/sse/stdio, headers/env, toolPolicy, defaultState, timeout), local-MCP restrictions (`disableLocalMcpServers`, `allowManagedMcpServersOnly`), skills (`disableBundledSkills`, `disableSkillShellExecution`, `skillOverrides`), plugin toggles (`userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`), raw Claude Code managed settings (`permissions`, `env`, `hooks`, `enabledPlugins`, `extraKnownMarketplaces`, allowed/denied MCP servers, …), and whitelisted Desktop profile extras (`orgPluginSettings`, `allowedPluginMarketplaces`, `overrideClaudeCodeSettings`, etc.).
 - **Claude Code / Code sessions:** `GET <gateway>/managed/settings` (gateway auth, ETag/304, `no-store`) returns `{settings}` in the Claude Code managed-settings shape (`.mcp.json`-shaped `managedMcpServers` keyed by name with `type`), so sessions pull central policy automatically.
-- **Claude Desktop Chat/Cowork:** derived Desktop managed-profile keys (`managedMcpServers` array with `transport`, skill/plugin toggles, `claudeCodeSettings`, raw overrides) are embedded into generated Desktop setup bundles (`/admin/desktop-config`) and served at `GET <gateway>/managed/desktop-profile` for the future npx applier/CLI or MDM.
-- **Boundary:** Relay does not emulate Anthropic's bootstrap/config server; Claude Desktop's `bootstrapUrl` is accepted only for Anthropic hosts, so self-hosted Chat/Cowork delivery uses the profile bundle/CLI path rather than a remote bootstrap URL.
+- **Claude Desktop 3P bootstrap config server:** Dashboard → Enterprise → **Desktop bootstrap server (3P)** (`GET/POST /admin/bootstrap-config`, `src/desktop-bootstrap.ts`) stores the delivered profile config (credential kind `interactive`/`external-idp`/`helper-script`/`static`, model scope, base URL, timeouts, write-only static key, rotate-once `relay-boot-…` token) and serves `GET <gateway>/desktop/bootstrap` — the flat 3P managed config document (inference/gateway settings, models, deployment flags, and derived enterprise policy: `managedMcpServers`, skills/plugins, `claudeCodeSettings`, Desktop overrides). Supports ETag/304, `no-store`, bootstrap-token or gateway auth. Devices only need a minimal local bootstrap snippet (`deploymentMode: "3p"`, `disableDeploymentModeChooser`, `bootstrapEnabled`, `bootstrapUrl`, `bootstrapHeaders`, `trustBootstrapDelivery: true`), deployed once via MDM/script; Desktop re-fetches and applies centrally.
+- **Bundles/offline:** the same derived Desktop managed-profile keys are also embedded in generated Desktop setup bundles (`/admin/desktop-config`) and served at `GET <gateway>/managed/desktop-profile` for MDM/CLI/offline applier flows.
+- **Boundary:** the minimal local bootstrap snippet still has to be placed on each device once (Relay cannot lift Desktop's local config-file/A2A boundary), and bootstrap-delivered MCP URLs follow Desktop's URL hygiene rules (HTTPS/non-loopback in packaged builds).
 
 ---
 

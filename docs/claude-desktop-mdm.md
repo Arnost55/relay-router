@@ -197,6 +197,65 @@ Relay cancels pending logins; issued keys persist in SQLite until revoked.
 - `inferenceSessionLifetimeSec` controls how long Desktop keeps a session
   before re-authenticating.
 
+## Central Desktop bootstrap config server (3P)
+
+Claude Desktop's 3P bootstrap surface lets a device hold only a tiny local
+bootstrap snippet and fetch the rest of its managed configuration from a
+customer-hosted config URL (`bootstrapUrl`). Relay implements that server.
+
+Configure it in **Dashboard → Enterprise → Desktop bootstrap server (3P)** or
+via the admin API:
+
+```bash
+curl -X POST http://localhost:4000/admin/bootstrap-config \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{"credential_kind":"interactive","models":"visible","require_token":true}'
+```
+
+`GET /admin/bootstrap-config` returns the safe config view, the endpoint URL
+(`<origin>/desktop/bootstrap`), and a minimal local bootstrap snippet. Saving
+with `require_token: true` (default) or `rotate_token: true` generates a new
+`relay-boot-…` token and returns it **once** in the response (never in GET).
+The endpoint accepts `X-Relay-Bootstrap-Token` or normal gateway credentials
+(master key, Relay client key, or OIDC token). Supported credential kinds for
+the delivered profile:
+
+- `interactive` (recommended): Desktop signs in through Relay's device-flow
+  authorization server; no per-device secret.
+- `external-idp`: OIDC block (`clientId`, `issuer`, optional `scopes`,
+  `bearerTokenType`, `authFlow`, `additionalRedirectReferrerHosts`).
+- `helper-script`: helper path/args/TTL/timeout executed on each device.
+- `static`: a write-only store of an active inference-scoped Relay client key
+  (master key rejected, key encrypted at rest, never returned by admin GET).
+
+Deploy this minimal local config once per device (MDM/script), with the token
+from the create/rotate response:
+
+```json
+{
+  "deploymentMode": "3p",
+  "disableDeploymentModeChooser": true,
+  "bootstrapEnabled": true,
+  "bootstrapUrl": "https://relay.example.com/desktop/bootstrap",
+  "bootstrapHeaders": { "X-Relay-Bootstrap-Token": "relay-boot-…" },
+  "trustBootstrapDelivery": true
+}
+```
+
+Claude Desktop fetches `GET /desktop/bootstrap` and receives the flat managed
+config document (not wrapped): inference provider/gateway settings, credential
+kind, Claude-safe `inferenceModels` from the selected scope (`visible`/`all`/
+custom list), deployment flags, and the derived enterprise policy (managed MCP
+servers, local-MCP restrictions, skills/plugin toggles, Claude Code settings,
+Desktop profile extras). The response supports `ETag`/`If-None-Match` (304) and
+`Cache-Control: no-store`; updating config/policy/models changes the ETag.
+`trustBootstrapDelivery: true` skips Desktop's consent prompt for delivered
+settings; without it users must approve config changes. Use HTTPS in
+production; `bootstrapHeaders` is remote-disabled and must stay in the local
+snippet. The token and any static key in the delivered profile are secrets.
+Note: bootstrap-delivered MCP URLs are subject to Desktop's URL hygiene
+(HTTPS/non-loopback in packaged builds).
+
 ## Enterprise policy (central MCP, skills, plugins, managed settings)
 
 Configure org-wide controls in **Dashboard → Enterprise** or via `GET/POST/DELETE /admin/enterprise-policy`. The policy contains:
@@ -209,7 +268,7 @@ Configure org-wide controls in **Dashboard → Enterprise** or via `GET/POST/DEL
 Delivery:
 
 1. **Claude Code / Code sessions** fetch `GET <gateway>/managed/settings` with their gateway credential (master key, Relay client key, or OIDC token). Relay returns `{ settings }` in the Claude Code managed-settings shape (`.mcp.json`-shaped `managedMcpServers` keyed by server name with `type`, toggles, `skillOverrides`, and raw settings). The endpoint supports ETag/`If-None-Match` (304) and `Cache-Control: no-store`; unauthenticated calls return 401. Updates apply to new/refreshed sessions automatically.
-2. **Claude Desktop Chat/Cowork** cannot be pushed remotely by a self-hosted gateway: Claude Desktop's `bootstrapUrl` is restricted to Anthropic hosts (`api.anthropic.com`, `api.claude.ai`, staging). Instead, the derived Desktop managed-profile keys (`managedMcpServers` array form with `transport`, `disableBundledSkills`, `userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`, `claudeCodeSettings`, and raw `desktopProfile` overrides) are embedded automatically into every generated **Desktop setup config** bundle (`POST /admin/desktop-config`) and served at `GET <gateway>/managed/desktop-profile` (gateway auth, ETag/304) so a future `npx` applier/MDM script can pull and merge them on each device.
+2. **Claude Desktop 3P devices** can pull the derived Desktop managed-profile keys (`managedMcpServers` array form with `transport`, `disableBundledSkills`, `userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`, `claudeCodeSettings`, and raw `desktopProfile` overrides) automatically through the **Desktop bootstrap config server**: `GET <gateway>/desktop/bootstrap` returns the flat 3P config document containing inference/gateway settings, models, and the derived enterprise profile (ETag/304, `no-store`). Each device needs only the minimal local bootstrap snippet (URL + `X-Relay-Bootstrap-Token` header + `trustBootstrapDelivery: true`) configured in **Enterprise → Desktop bootstrap server (3P)**. The same keys are also embedded in generated **Desktop setup config** bundles (`POST /admin/desktop-config`) and served at `GET <gateway>/managed/desktop-profile` for offline/MDM/CLI applier flows. See “Central Desktop bootstrap config server (3P)” above.
 
 **Security:** policy values may contain secrets in MCP `headers`/`env` or `claudeCodeSettings.env`; `/managed/*` requires valid gateway authentication and admin endpoints require admin auth. Treat generated bundles as secrets.
 
@@ -290,8 +349,13 @@ used.
   - Other server tools (e.g. `web_fetch`, code execution) and server-side
     `safeguards` execution on translated upstreams still require an
     Anthropic-native upstream or a remote MCP connector.
-- **Push settings** to clients: use MDM or the Claude Admin Console; Relay
-  cannot push desktop configuration.
+- **Push settings** to 3P Desktop devices: Claude Desktop pulls configuration
+  from the bootstrap URL configured locally; Relay serves the central 3P
+  bootstrap config at `GET /desktop/bootstrap` (configure it in **Enterprise →
+  Desktop bootstrap server (3P)**). The minimal bootstrap snippet itself still
+  has to be deployed once per device (MDM/script), and Claude Desktop decides
+  when to re-fetch/apply updates. For Claude Code/Code sessions, `/managed/settings`
+  is pulled automatically with the gateway credential.
 
 ## Rollout checklist
 
@@ -308,4 +372,9 @@ used.
       or `RELAY_CLIENT_KEY_FILE` is provisioned on every endpoint.
 - [ ] MDM profile deployed with `deploymentMode: "3p"` and
       `disableDeploymentModeChooser: true`.
+- [ ] Optionally, central 3P bootstrap: **Enterprise → Desktop bootstrap server
+      (3P)** configured and the minimal local snippet (`bootstrapUrl`,
+      `X-Relay-Bootstrap-Token` header, `trustBootstrapDelivery: true`)
+      deployed once per device; verify `GET /desktop/bootstrap` returns the
+      expected flat profile and changes ETag when policy/models change.
 - [ ] Logs and `/metrics` scraping enabled with `LOG_RETENTION_DAYS` set.

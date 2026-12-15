@@ -93,6 +93,11 @@ import {
 } from "../enterprise-policy";
 import { revokeAllDeviceTokens } from "../device-flow";
 import {
+  DesktopBootstrapError,
+  desktopBootstrapViewForRequest,
+  saveDesktopBootstrapConfig,
+} from "../desktop-bootstrap";
+import {
   clientIp,
   isSecureCookieEnabled,
   loginBlocked,
@@ -1092,6 +1097,39 @@ admin.post("/enterprise-policy", async (c) => {
 admin.delete("/enterprise-policy", (c) => {
   clearEnterprisePolicy();
   return c.json(enterprisePolicyResponse(c));
+});
+
+/* -------------------------------------------------------------------------- */
+/* Claude Desktop bootstrap config server                                     */
+/* -------------------------------------------------------------------------- */
+
+admin.get("/bootstrap-config", (c) => {
+  const view = desktopBootstrapViewForRequest(publicOrigin(c));
+  return c.json({
+    ok: true,
+    ...view,
+  });
+});
+
+admin.post("/bootstrap-config", async (c) => {
+  const parsed = await c.req.json().catch(() => null);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return c.json({ error: { message: "invalid body" } }, 400);
+  }
+  let result: ReturnType<typeof saveDesktopBootstrapConfig>;
+  try {
+    result = saveDesktopBootstrapConfig(parsed);
+  } catch (error) {
+    if (error instanceof DesktopBootstrapError) {
+      return c.json({ error: { message: error.message } }, 400);
+    }
+    throw error;
+  }
+  const view = desktopBootstrapViewForRequest(publicOrigin(c), result.token);
+  return c.json({
+    ok: true,
+    ...view,
+  });
 });
 
 /* -------------------------------------------------------------------------- */
