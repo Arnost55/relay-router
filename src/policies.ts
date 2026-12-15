@@ -1,4 +1,9 @@
 import { getSetting, setSetting } from "./store";
+import {
+  explainModelAccess,
+  type ModelAccessVerdict,
+} from "./core";
+import { listApiKeys } from "./keys";
 
 export interface OidcPolicy {
   name?: string;
@@ -17,6 +22,8 @@ export interface OidcAccess {
   admin: boolean;
   /** Named policy that matched, or null (policies may be unnamed). */
   policy: string | null;
+  /** Index of the matched policy in the stored policy list, or null. */
+  policyIndex: number | null;
   /** True when any policy matched; false on the default-deny fallthrough. */
   matched: boolean;
   budgetUsd: number;
@@ -118,17 +125,27 @@ export function setOidcPolicies(input: unknown): OidcPolicy[] {
   return policies;
 }
 
+export interface OidcPolicyMatch {
+  policy: OidcPolicy;
+  index: number;
+}
+
 /**
- * Resolve an OIDC principal's model access from its group/email claims.
- * First matching policy wins. No match → deny all models (default-deny).
+ * Find the first OIDC policy matching the supplied group/email claims.
+ * Shared by enforcement (`resolveOidcAccess`) and the access explainer.
  */
-export function resolveOidcAccess(groups: string[], email?: string): OidcAccess {
+export function matchOidcPolicy(
+  groups: string[],
+  email?: string,
+): OidcPolicyMatch | null {
   const groupSet = new Set(groups);
   const domain = email && email.includes("@")
     ? email.split("@").pop()!.toLowerCase()
     : "";
 
-  for (const policy of getOidcPolicies()) {
+  const policies = getOidcPolicies();
+  for (let index = 0; index < policies.length; index++) {
+    const policy = policies[index]!;
     const groupsCfg = policy.groups ?? [];
     if (groupsCfg.length) {
       const groupMatch =
@@ -143,12 +160,26 @@ export function resolveOidcAccess(groups: string[], email?: string): OidcAccess 
       );
       if (!domainMatch) continue;
     }
+    return { policy, index };
+  }
+  return null;
+}
+
+/**
+ * Resolve an OIDC principal's model access from its group/email claims.
+ * First matching policy wins. No match → deny all models (default-deny).
+ */
+export function resolveOidcAccess(groups: string[], email?: string): OidcAccess {
+  const match = matchOidcPolicy(groups, email);
+  if (match) {
+    const { policy, index } = match;
     const allowed = policy.allowed_models ?? [];
     return {
       allowedModels: allowed.length ? allowed : [OIDC_DENY_ALL_MODEL],
       deniedModels: policy.deny_models ?? [],
       admin: policy.admin === true,
       policy: policy.name ?? null,
+      policyIndex: index,
       matched: true,
       budgetUsd: policy.budget_usd ?? 0,
       budgetPeriod: policy.budget_period ?? "monthly",
@@ -160,8 +191,130 @@ export function resolveOidcAccess(groups: string[], email?: string): OidcAccess 
     deniedModels: [],
     admin: false,
     policy: null,
+    policyIndex: null,
     matched: false,
     budgetUsd: 0,
     budgetPeriod: "monthly",
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Access explainer                                                           */
+/* -------------------------------------------------------------------------- */
+
+export interface ExplainAccessInput {
+  email?: string;
+  groups?: string[];
+  keyId?: string;
+  models?: string[];
+}
+
+export interface ExplainAccessResult {
+  identity: Record<string, unknown>;
+  policy: Record<string, unknown> | null;
+  key: Record<string, unknown> | null;
+  verdicts: ModelAccessVerdict[];
+}
+
+function unavailableVerdicts(
+  models: string[],
+  reasons: string[],
+  status: number,
+): ModelAccessVerdict[] {
+  return models.map((model) => ({
+    model,
+    allowed: false,
+    reasons: [...reasons],
+    hidden: false,
+    visible: false,
+    status,
+  }));
+}
+
+/**
+ * Explain the effective model access for a client key or OIDC identity.
+ * Uses the same policy resolution and model-visibility helpers as request
+ * enforcement so the explanation cannot drift from actual behavior.
+ */
+export async function explainAccess(
+  input: ExplainAccessInput,
+): Promise<ExplainAccessResult> {
+  const models = Array.isArray(input.models) ? input.models : [];
+  const groups = Array.isArray(input.groups) ? input.groups : [];
+  const email = input.email;
+
+  if (input.keyId) {
+    const found = listApiKeys().find((key) => key.id === input.keyId) ?? null;
+    const identity = {
+      kind: "key",
+      keyId: input.keyId,
+      email: email ?? null,
+      groups,
+    };
+    if (!found) {
+      return {
+        identity,
+        policy: null,
+        key: { found: false, id: input.keyId },
+        verdicts: unavailableVerdicts(models, ["key_not_found"], 403),
+      };
+    }
+    const key = {
+      found: true,
+      id: found.id,
+      name: found.name,
+      prefix: found.prefix,
+      scope: found.scope,
+      status: found.status,
+      active: found.status === "active",
+      expired: found.status === "expired",
+      revoked: found.status === "revoked",
+      allowedModels: found.allowed_models,
+      deniedModels: found.denied_models,
+      budgetUsd: found.budget_usd,
+      budgetPeriod: found.budget_period,
+      configDelivery: found.config_delivery,
+      expiresAt: found.expires_at,
+      revokedAt: found.revoked_at,
+    };
+    if (found.status !== "active") {
+      const reason = found.status === "revoked" ? "key_revoked" : "key_expired";
+      return {
+        identity,
+        policy: null,
+        key,
+        verdicts: unavailableVerdicts(models, [reason], 401),
+      };
+    }
+    const verdicts = await explainModelAccess(models, {
+      allowedModels: found.allowed_models,
+      deniedModels: found.denied_models,
+    });
+    return { identity, policy: null, key, verdicts };
+  }
+
+  const access = resolveOidcAccess(groups, email);
+  const identity = {
+    kind: "oidc",
+    keyId: null,
+    email: email ?? null,
+    groups,
+  };
+  const policy = {
+    matched: access.matched,
+    index: access.policyIndex,
+    name: access.policy,
+    admin: access.admin,
+    allowedModels: access.allowedModels,
+    deniedModels: access.deniedModels,
+    budgetUsd: access.budgetUsd,
+    budgetPeriod: access.budgetPeriod,
+    defaultDeny: !access.matched,
+    reason: access.matched ? null : "no_matching_policy",
+  };
+  const verdicts = await explainModelAccess(models, {
+    allowedModels: access.allowedModels,
+    deniedModels: access.deniedModels,
+  });
+  return { identity, policy, key: null, verdicts };
 }

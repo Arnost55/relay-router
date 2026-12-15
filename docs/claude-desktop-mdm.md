@@ -165,7 +165,13 @@ Desktop runs RFC 8628 against Relay:
 2. The user signs in with the master key or an SSO admin session and approves
    the code.
 3. Desktop polls `/oauth/token` and receives a Relay client key (1 h) plus a
-   refresh token (30 d). Refresh rotates and revokes the previous key.
+   refresh token (30 d). Refresh rotates and revokes the previous key; a
+   refresh token that is replayed after rotation is treated as compromise and
+   revokes the entire refresh family (every access key and refresh token from
+   that login). A family expires 30 days after the original login regardless of
+   rotations. `POST /oauth/token` is rate-limited per IP (120/min → `429`
+   `slow_down` + `retry_after`/`Retry-After`), so a normal 5 s poll is never
+   affected.
 4. Set `PUBLIC_URL` behind a proxy so verification links and discovery metadata
    use the public origin.
 
@@ -216,9 +222,37 @@ curl -X POST http://localhost:4000/admin/bootstrap-config \
 (`<origin>/desktop/bootstrap`), and a minimal local bootstrap snippet. Saving
 with `require_token: true` (default) or `rotate_token: true` generates a new
 `relay-boot-…` token and returns it **once** in the response (never in GET).
-The endpoint accepts `X-Relay-Bootstrap-Token` or normal gateway credentials
-(master key, Relay client key, or OIDC token). Supported credential kinds for
-the delivered profile:
+
+**Authorization on `GET /desktop/bootstrap`:**
+
+- `require_token: true` (default): the request is accepted with the
+  `X-Relay-Bootstrap-Token` header **or** an admin credential (master key,
+  admin-scope client key, or an OIDC principal whose policy has `"admin": true`).
+  An **inference client key is never accepted**, even if it has
+  `config_delivery`. If `require_token` is true but no token is stored, nothing
+  authenticates (`401`).
+- `require_token: false`: the endpoint is open to anyone who can reach it. Only
+  use this on a network-isolated listener; **Test as device** warns about it.
+
+`POST /admin/bootstrap-config/test` (**Test as device**) simulates exactly what
+a device receives — same token verification, same config build — without an
+HTTP loopback:
+
+```bash
+curl -X POST http://localhost:4000/admin/bootstrap-config/test \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{"token":"relay-boot-…"}'
+```
+
+It returns `{ ok, status, tokenAccepted, profileKeys, modelCount,
+credentialKind, baseUrl, warnings }`, or `{ ok: false, status: 401,
+tokenAccepted: false, error: "bootstrap token rejected", warnings }` when the
+token is missing/wrong. Warnings flag a non-HTTPS or loopback base URL, an
+unset `PUBLIC_URL`, `require_token=false`, a missing token while
+`require_token=true`, a stale/expired static key, and a profile with zero
+models. Omit the body to simulate a token-less device.
+
+Supported credential kinds for the delivered profile:
 
 - `interactive` (recommended): Desktop signs in through Relay's device-flow
   authorization server; no per-device secret.
@@ -267,10 +301,33 @@ Configure org-wide controls in **Dashboard → Enterprise** or via `GET/POST/DEL
 
 Delivery:
 
-1. **Claude Code / Code sessions** fetch `GET <gateway>/managed/settings` with their gateway credential (master key, Relay client key, or OIDC token). Relay returns `{ settings }` in the Claude Code managed-settings shape (`.mcp.json`-shaped `managedMcpServers` keyed by server name with `type`, toggles, `skillOverrides`, and raw settings). The endpoint supports ETag/`If-None-Match` (304) and `Cache-Control: no-store`; unauthenticated calls return 401. Updates apply to new/refreshed sessions automatically.
+1. **Claude Code / Code sessions** fetch `GET <gateway>/managed/settings` with their gateway credential. Relay returns `{ settings }` in the Claude Code managed-settings shape (`.mcp.json`-shaped `managedMcpServers` keyed by server name with `type`, toggles, `skillOverrides`, and raw settings). The endpoint supports ETag/`If-None-Match` (304) and `Cache-Control: no-store`; unauthenticated calls return 401. Updates apply to new/refreshed sessions automatically.
 2. **Claude Desktop 3P devices** can pull the derived Desktop managed-profile keys (`managedMcpServers` array form with `transport`, `disableBundledSkills`, `userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`, `claudeCodeSettings`, and raw `desktopProfile` overrides) automatically through the **Desktop bootstrap config server**: `GET <gateway>/desktop/bootstrap` returns the flat 3P config document containing inference/gateway settings, models, and the derived enterprise profile (ETag/304, `no-store`). Each device needs only the minimal local bootstrap snippet (URL + `X-Relay-Bootstrap-Token` header + `trustBootstrapDelivery: true`) configured in **Enterprise → Desktop bootstrap server (3P)**. The same keys are also embedded in generated **Desktop setup config** bundles (`POST /admin/desktop-config`) and served at `GET <gateway>/managed/desktop-profile` for offline/MDM/CLI applier flows. See “Central Desktop bootstrap config server (3P)” above.
 
-**Security:** policy values may contain secrets in MCP `headers`/`env` or `claudeCodeSettings.env`; `/managed/*` requires valid gateway authentication and admin endpoints require admin auth. Treat generated bundles as secrets.
+**Managed config delivery is a separate credential capability.** Reading
+`/managed/settings` or `/managed/desktop-profile` requires one of:
+
+- the master key,
+- an admin-scope client key or an OIDC principal whose policy has
+  `"admin": true`,
+- an inference client key created or edited with `config_delivery: true`
+  (admin UI: **Allow managed config delivery**).
+
+A plain inference key gets `403 permission_error`
+(`credential is not authorized to read managed configuration`). Enable it on a
+key with:
+
+```bash
+curl -X PATCH http://localhost:4000/admin/keys/<key-id> \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{"config_delivery":true}'
+```
+
+`GET /desktop/bootstrap` is stricter: with `require_token: true` it accepts the
+bootstrap token or an **admin** credential; an inference key is never accepted
+there, with or without `config_delivery`.
+
+**Security:** policy values may contain secrets in MCP `headers`/`env` or `claudeCodeSettings.env`; that is why config delivery is opt-in per key. `/managed/*` requires an allowed credential (401 unauthenticated, 403 without the capability) and admin endpoints require admin auth. Treat generated bundles as secrets.
 
 ## Portable base64 setup config (future npx applier)
 
@@ -361,12 +418,20 @@ used.
 
 - [ ] Relay reachable over HTTPS with `PUBLIC_URL` set.
 - [ ] `ROUTER_MASTER_KEY` and `ROUTER_ENCRYPTION_KEY` stored in a secret manager.
+      `ROUTER_ENCRYPTION_KEY` also encrypts settings-backed secrets (bootstrap
+      static key, bootstrap token, `OIDC_CLIENT_SECRET`); startup warns when
+      stored secrets are plaintext or undecryptable.
 - [ ] Claude Desktop model exposure configured and verified via
       `GET /v1/models` with a test key.
 - [ ] OIDC issuer/audience/policies configured and tested with a non-admin user
       (expect filtered models) and an admin group (expect dashboard access).
+      OIDC endpoints must be HTTPS (loopback HTTP only for dev); outbound
+      provider/OIDC fetches reject redirects.
 - [ ] Per-group budgets set; verify 402 `billing_error` behavior.
 - [ ] Static/helper keys have explicit `allowed_models` globs and expiry.
+- [ ] Claude Code / Code keys that must read `/managed/settings` have
+      `config_delivery: true` (**Allow managed config delivery**); plain
+      inference keys stay at 403.
 - [ ] Helper-script deployments: the wrapper (`credential-helper.sh` / `.cmd`)
       is present at the configured path and executable, and `RELAY_CLIENT_KEY`
       or `RELAY_CLIENT_KEY_FILE` is provisioned on every endpoint.
@@ -376,5 +441,22 @@ used.
       (3P)** configured and the minimal local snippet (`bootstrapUrl`,
       `X-Relay-Bootstrap-Token` header, `trustBootstrapDelivery: true`)
       deployed once per device; verify `GET /desktop/bootstrap` returns the
-      expected flat profile and changes ETag when policy/models change.
+      expected flat profile and changes ETag when policy/models change. Use
+      **Test as device** (`POST /admin/bootstrap-config/test`) with the device
+      token and confirm `tokenAccepted: true`, a non-zero `modelCount`, and no
+      warnings.
 - [ ] Logs and `/metrics` scraping enabled with `LOG_RETENTION_DAYS` set.
+- [ ] Online backups scheduled (`POST /admin/backups` or
+      `bun run scripts/backup.ts`) and `BACKUP_RETENTION_COUNT` chosen; verify
+      `GET /readyz` returns `200` (it checks DB writability and returns `503`
+      when the database or `DATA_DIR` is not writable).
+
+## Environment variables touched by this guide
+
+`ROUTER_MASTER_KEY`, `ROUTER_ENCRYPTION_KEY`, `PUBLIC_URL`, `DATA_DIR`,
+`OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`,
+`OIDC_GROUPS_CLAIM`, `OIDC_EMAIL_CLAIM`, `OIDC_SCOPES`, `BACKUP_RETENTION_COUNT`,
+`STREAM_IDLE_TIMEOUT_MS` (Relay's per-stream idle abort; keep Desktop's
+`inferenceStreamIdleTimeoutSec` below it and below any proxy idle timeout), and
+`MAX_SSE_BUFFER_BYTES`. Full reference:
+[README → Environment](../README.md#environment).

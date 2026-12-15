@@ -31,6 +31,19 @@ function unauthenticated(c: Context): Response {
   );
 }
 
+function forbiddenConfigDelivery(c: Context): Response {
+  return c.json(
+    {
+      type: "error",
+      error: {
+        type: "permission_error",
+        message: "credential is not authorized to read managed configuration",
+      },
+    },
+    403,
+  );
+}
+
 function respondWithEtag(c: Context, payload: unknown): Response {
   const serialized = JSON.stringify(payload);
   const etag = `"${createHash("sha256")
@@ -68,6 +81,9 @@ function respondWithEtag(c: Context, payload: unknown): Response {
 managed.get("/managed/settings", async (c) => {
   const auth = await authenticate(c);
   if (!auth) return unauthenticated(c);
+  if (auth.scope !== "admin" && !auth.configDelivery) {
+    return forbiddenConfigDelivery(c);
+  }
   return respondWithEtag(c, { settings: buildClaudeCodeManagedSettings() });
 });
 
@@ -78,6 +94,9 @@ managed.get("/managed/settings", async (c) => {
 managed.get("/managed/desktop-profile", async (c) => {
   const auth = await authenticate(c);
   if (!auth) return unauthenticated(c);
+  if (auth.scope !== "admin" && !auth.configDelivery) {
+    return forbiddenConfigDelivery(c);
+  }
   return respondWithEtag(c, { profile: buildDesktopManagedProfile() });
 });
 
@@ -92,10 +111,13 @@ managed.get("/managed/desktop-profile", async (c) => {
 managed.get("/desktop/bootstrap", async (c) => {
   const config = getDesktopBootstrapConfig();
   const tokenHeader = c.req.header("x-relay-bootstrap-token");
+  // Accept the bootstrap request token, or (only for an explicit admin
+  // credential) the master/admin key / OIDC admin. Inference client keys are
+  // never a fallback for delivering managed configuration.
   let authorized = verifyBootstrapToken(tokenHeader);
-  if (!authorized) {
+  if (!authorized && config.require_token) {
     const auth = await authenticate(c);
-    authorized = !!auth;
+    authorized = !!auth && auth.scope === "admin";
   }
   if (!authorized) return unauthenticated(c);
 

@@ -22,6 +22,34 @@ function normalizeBase(url: string): string {
   return url.trim().replace(/\/+$/, "");
 }
 
+/**
+ * Provider URLs must be absolute http(s) URLs with a host. Rejects file://,
+ * javascript:, credential-bearing URLs, and anything fetch could interpret
+ * unexpectedly before any credential header is attached.
+ */
+function validateProviderUrl(raw: string, label = "provider URL"): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`${label} must be a valid http(s) URL`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`${label} must use http or https`);
+  }
+  if (!parsed.hostname) {
+    throw new Error(`${label} must include a hostname`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`${label} must not include credentials`);
+  }
+  return parsed;
+}
+
+function isRedirectStatus(status: number): boolean {
+  return status >= 300 && status < 400;
+}
+
 function authHeaders(provider: Provider): Record<string, string> {
   const headers: Record<string, string> = { accept: "application/json" };
   const pooled = pickProviderKey(provider.id);
@@ -138,10 +166,20 @@ async function fetchJson(
   headers: Record<string, string>,
   timeoutMs = 6000,
 ): Promise<unknown> {
+  const parsed = validateProviderUrl(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { headers, signal: controller.signal });
+    const res = await fetch(parsed.toString(), {
+      headers,
+      signal: controller.signal,
+      // Never follow redirects on credentialed discovery requests: a 3xx
+      // could exfiltrate the Authorization header to another host.
+      redirect: "manual",
+    });
+    if (isRedirectStatus(res.status)) {
+      throw new Error(`HTTP ${res.status} redirect from ${url} is not allowed`);
+    }
     if (!res.ok) {
       throw new Error(`HTTP ${res.status} from ${url}`);
     }
@@ -154,6 +192,7 @@ async function fetchJson(
 async function discoverProvider(provider: Provider): Promise<RawModel[]> {
   const base = normalizeBase(provider.base_url);
   if (!base) throw new Error("no base_url configured");
+  validateProviderUrl(base, "provider base_url");
   const headers = authHeaders(provider);
 
   try {
@@ -212,19 +251,36 @@ async function probeAuth(provider: Provider): Promise<{ ok: boolean; error?: str
     headers["anthropic-version"] = "2023-06-01";
   }
 
+  let parsedUrl: URL;
+  try {
+    parsedUrl = validateProviderUrl(url);
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetch(url, {
+    const res = await fetch(parsedUrl.toString(), {
       method: "POST",
       headers,
       signal: controller.signal,
+      redirect: "manual",
       body: JSON.stringify({
         model: "__router_auth_probe__",
         max_tokens: 1,
         messages: [{ role: "user", content: "ping" }],
       }),
     });
+    if (isRedirectStatus(res.status)) {
+      return {
+        ok: false,
+        error: `HTTP ${res.status} redirect from ${url} is not allowed`,
+      };
+    }
     if (res.status === 401 || res.status === 403) {
       let detail = "";
       try {

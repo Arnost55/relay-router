@@ -15,20 +15,34 @@ export interface RateLimitResult {
   limit?: number;
 }
 
+function effectiveLimit(rpm: number): number {
+  const requested = Number(rpm);
+  if (Number.isFinite(requested) && requested > 0) return requested;
+  return config.rateLimitRpm;
+}
+
 /**
  * Fixed-window per-key requests-per-minute limiter. `RATE_LIMIT_RPM=0` disables
  * limiting. Master key and all client keys share the same mechanism.
  */
-export function checkRateLimit(keyId: string): RateLimitResult {
-  return takeToken(keyId, config.rateLimitRpm);
+export function checkRateLimit(
+  keyId: string,
+  rpm = config.rateLimitRpm,
+): RateLimitResult {
+  return takeToken(keyId, effectiveLimit(rpm));
 }
 
 /**
  * Shared (cross-instance) variant. Falls back to the in-process limiter if the
  * shared backend is unavailable, so a state outage never blocks traffic.
+ * `rpm` is the per-key override; 0 (or invalid) falls back to the global
+ * RATE_LIMIT_RPM (which may itself be 0 = unlimited).
  */
-export async function checkRateLimitShared(keyId: string): Promise<RateLimitResult> {
-  const limit = config.rateLimitRpm;
+export async function checkRateLimitShared(
+  keyId: string,
+  rpm = config.rateLimitRpm,
+): Promise<RateLimitResult> {
+  const limit = effectiveLimit(rpm);
   if (!limit || limit <= 0) return { ok: true };
 
   try {
@@ -43,7 +57,7 @@ export async function checkRateLimitShared(keyId: string): Promise<RateLimitResu
       limit,
     };
   } catch {
-    return checkRateLimit(keyId);
+    return checkRateLimit(keyId, limit);
   }
 }
 

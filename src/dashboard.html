@@ -54,6 +54,10 @@
   a { color: var(--text); }
   .icon { flex: 0 0 auto; }
   .hidden { display: none !important; }
+  .sr-only {
+    position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+  }
   .mono { font-family: var(--font-mono); }
   .muted { color: var(--muted); }
   .faint { color: var(--faint); }
@@ -358,6 +362,24 @@
   .settings-nav a:hover { color: var(--text); border-color: var(--border-strong); }
   .error-text[role="alert"]:empty { min-height: 0; }
 
+  /* ---------------------------- Onboarding ---------------------------- */
+  .onboard-progress { font-size: 12px; color: var(--faint); margin-bottom: 8px; }
+  .onboard-step {
+    display: flex; align-items: flex-start; gap: 12px; padding: 10px 0;
+    border-bottom: 1px solid rgba(30,30,35,.7);
+  }
+  .onboard-step:last-child { border-bottom: 0; }
+  .onboard-mark {
+    width: 20px; height: 20px; flex: 0 0 auto; border-radius: 50%;
+    display: grid; place-items: center; font-size: 11px;
+    border: 1px solid var(--border-strong); color: var(--muted); margin-top: 1px;
+  }
+  .onboard-step.done .onboard-mark { background: var(--accent); color: #0a0a0b; border-color: var(--accent); font-weight: 700; }
+  .onboard-main { flex: 1; min-width: 0; }
+  .onboard-title { font-size: 13px; font-weight: 500; }
+  .onboard-step.done .onboard-title { color: var(--muted); }
+  .onboard-detail { font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+
   /* ---------------------------- Enterprise ---------------------------- */
   .ent-endpoint-row { display: flex; align-items: center; gap: 8px; }
   .ent-endpoint-row input { flex: 1; min-width: 0; }
@@ -502,6 +524,16 @@
     <main class="content" id="main">
       <!-- Overview -->
       <section class="view active" id="view-overview">
+        <div class="card" id="onboarding-card" style="margin-bottom:18px">
+          <div class="card-title" style="margin-bottom:10px">
+            <h3>Get started</h3>
+            <span class="hint" id="onboarding-hint" aria-live="polite"></span>
+          </div>
+          <div id="onboarding-body" aria-label="Readiness checklist">
+            <div class="skeleton" style="width:55%;margin-bottom:10px"></div>
+            <div class="skeleton" style="width:75%"></div>
+          </div>
+        </div>
         <div class="stat-grid">
           <div class="stat"><div class="label">Requests</div><div class="value" id="stat-total">—</div><div class="trend" id="stat-total-sub">all time</div></div>
           <div class="stat"><div class="label">Success rate</div><div class="value" id="stat-success">—</div><div class="trend" id="stat-success-sub">—</div></div>
@@ -546,7 +578,7 @@
         </div>
         <div class="card flush">
           <div class="table-wrap"><table aria-label="Client keys">
-            <thead><tr><th scope="col">Name</th><th scope="col">Key</th><th scope="col">Scope</th><th scope="col">Models</th><th scope="col">Spend</th><th scope="col">Last used</th><th scope="col">Status</th><th scope="col"><span class="hidden">Actions</span></th></tr></thead>
+            <thead><tr><th scope="col">Name</th><th scope="col">Key</th><th scope="col">Scope</th><th scope="col">Models</th><th scope="col">Limits</th><th scope="col">Spend</th><th scope="col">Last used</th><th scope="col">Status</th><th scope="col"><span class="hidden">Actions</span></th></tr></thead>
             <tbody id="keys-body"></tbody>
           </table></div>
         </div>
@@ -596,13 +628,14 @@
         </div>
         <div class="card flush">
           <div class="table-wrap"><table aria-label="Request logs">
-            <thead><tr><th scope="col">Time</th><th scope="col">Model</th><th scope="col">Provider</th><th scope="col">Key</th><th scope="col" class="num">Status</th><th scope="col" class="num">Latency</th><th scope="col" class="num">In</th><th scope="col" class="num">Out</th><th scope="col">Mode</th></tr></thead>
+            <thead><tr><th scope="col">Time</th><th scope="col">Model</th><th scope="col">Provider</th><th scope="col">Key</th><th scope="col" class="num">Status</th><th scope="col" class="num">Latency</th><th scope="col" class="num">In</th><th scope="col" class="num">Out</th><th scope="col">Mode</th><th scope="col">Details</th></tr></thead>
             <tbody id="logs-body"></tbody>
           </table></div>
         </div>
-        <div class="inline-flex" style="margin-top:14px;gap:12px">
+        <div class="inline-flex" style="margin-top:14px;gap:12px;flex-wrap:wrap">
           <button class="btn sm" id="logs-older" disabled>Load older</button>
           <span class="muted" id="logs-count" style="font-size:12px" aria-live="polite"></span>
+          <span class="muted" id="logs-stream-status" style="font-size:12px" role="status" aria-live="polite"></span>
         </div>
       </section>
 
@@ -626,6 +659,37 @@
           <div class="card-title"><h3>Latency</h3><span class="hint">average ms</span></div>
           <div id="analytics-latency"></div>
         </div>
+        <div class="card" style="margin-top:18px" id="analytics-breakdown-card">
+          <div class="card-title" style="flex-wrap:wrap">
+            <h3>Spend &amp; blocked breakdown</h3>
+            <div class="filters">
+              <select id="bd-hours" aria-label="Breakdown time range">
+                <option value="24">Last 24h</option>
+                <option value="168">Last 7d</option>
+                <option value="720">Last 30d</option>
+              </select>
+              <select id="bd-group" aria-label="Group breakdown by">
+                <option value="model">By model</option>
+                <option value="key">By key</option>
+                <option value="policy">By policy</option>
+              </select>
+            </div>
+          </div>
+          <div class="muted" id="bd-summary" style="font-size:12px;margin-bottom:10px" aria-live="polite"></div>
+          <div class="table-wrap"><table aria-label="Spend and blocked breakdown">
+            <thead><tr>
+              <th scope="col">Group</th>
+              <th scope="col" class="num">Requests</th>
+              <th scope="col" class="num">Errors</th>
+              <th scope="col" class="num">Cost</th>
+              <th scope="col" class="num">Tokens</th>
+              <th scope="col" class="num">402</th>
+              <th scope="col" class="num">403</th>
+              <th scope="col" class="num">Success</th>
+            </tr></thead>
+            <tbody id="bd-body"></tbody>
+          </table></div>
+        </div>
       </section>
 
       <!-- Settings -->
@@ -640,6 +704,7 @@
           <a href="#settings-sessions">Sessions</a>
           <a href="#settings-pricing">Pricing &amp; cache</a>
           <a href="#settings-routing">Request routing</a>
+          <a href="#settings-model-map">Model request map</a>
           <a href="#settings-sso">Enterprise SSO</a>
           <a href="#settings-claude">Claude exposure</a>
           <a href="#settings-desktop">Desktop setup</a>
@@ -683,6 +748,8 @@
             <input id="price-model" type="text" placeholder="model or glob" style="flex:1;min-width:160px" aria-label="Price model or glob" />
             <input id="price-in" type="number" step="0.01" min="0" placeholder="input $" style="width:100px" aria-label="Input price per million tokens" />
             <input id="price-out" type="number" step="0.01" min="0" placeholder="output $" style="width:100px" aria-label="Output price per million tokens" />
+            <input id="price-cache-read" type="number" step="0.01" min="0" placeholder="cache read $" style="width:118px" aria-label="Cache read price per million tokens (optional; defaults to 0.1× input)" />
+            <input id="price-cache-write" type="number" step="0.01" min="0" placeholder="cache write $" style="width:118px" aria-label="Cache write price per million tokens (optional; defaults to 1.25× input)" />
             <button class="btn sm" id="price-add">Add</button>
           </div>
           <div class="error-text" id="price-error" role="alert" aria-live="polite" style="margin-top:6px"></div>
@@ -704,6 +771,22 @@
             <span class="muted" id="rc-status" style="font-size:12px" aria-live="polite"></span>
           </div>
           <p class="muted" style="font-size:12px;margin:10px 0 0">Requests carrying <span class="mono">x-claude-code-request-class: auxiliary</span> route to the configured model when the key is allowed to use it.</p>
+        </div>
+        <div class="card" id="settings-model-map" style="max-width:720px;margin-top:18px">
+          <div class="card-title"><h3>Model request map</h3><span class="hint">alias → target model</span></div>
+          <p class="muted" style="font-size:12px;margin:0 0 12px">Map incoming model IDs to another model (JSON object of <span class="mono">alias</span> → <span class="mono">target</span>). Exact model IDs always win over the map; the map applies before public aliases and passthrough, and still respects hidden models, key allow/deny lists, budgets and policies.</p>
+          <div class="field" style="margin-bottom:10px">
+            <label for="model-map-json">Model map (JSON object)</label>
+            <textarea id="model-map-json" rows="6" spellcheck="false" class="mono" placeholder='{"fast":"glm-4.6"}' aria-describedby="model-map-help"></textarea>
+          </div>
+          <p class="muted" id="model-map-help" style="font-size:11px;margin:0 0 10px">Values must be non-empty model ID strings. Use <span class="mono">{}</span> to clear the map.</p>
+          <div class="error-text" id="model-map-error" role="alert" aria-live="polite"></div>
+          <div class="inline-flex" style="margin-top:8px;gap:10px;flex-wrap:wrap;align-items:center">
+            <button class="btn sm" id="model-map-save">Save map</button>
+            <button class="btn sm" id="model-map-reload">Reload</button>
+            <button class="btn sm" id="model-map-reset">Reset</button>
+            <span class="muted" id="model-map-status" style="font-size:12px" aria-live="polite"></span>
+          </div>
         </div>
         <div class="card" id="settings-sso" style="max-width:720px;margin-top:18px">
           <div class="card-title"><h3>Enterprise SSO (OIDC)</h3><span class="hint" id="oidc-state">disabled</span></div>
@@ -808,6 +891,46 @@
             </div>
           </div>
           <div class="muted" style="font-size:12px;margin-top:10px" id="ent-updated">Not loaded</div>
+        </div>
+
+        <div class="card" id="ent-access-card" style="margin-top:18px">
+          <div class="card-title"><h3>Access explainer</h3><span class="hint">why a model is allowed or denied</span></div>
+          <p class="muted" style="font-size:12.5px;margin:0 0 14px">Evaluate effective model access for a client key or an OIDC identity (email and/or groups) using the same policy resolution and model-visibility logic as request enforcement.</p>
+          <div class="grid-2">
+            <div class="field">
+              <label for="ax-identity-mode">Identity source</label>
+              <select id="ax-identity-mode">
+                <option value="key">Client key</option>
+                <option value="oidc">OIDC email / groups</option>
+              </select>
+            </div>
+            <div class="field" id="ax-key-field">
+              <label for="ax-key">Client key</label>
+              <select id="ax-key"><option value="">Loading keys…</option></select>
+            </div>
+          </div>
+          <div id="ax-oidc-fields" class="hidden">
+            <div class="grid-2">
+              <div class="field">
+                <label for="ax-email">Email (optional)</label>
+                <input id="ax-email" type="email" placeholder="user@example.com" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="ax-groups">Groups (comma or space separated)</label>
+                <input id="ax-groups" type="text" placeholder="eng, admins" autocomplete="off" />
+              </div>
+            </div>
+          </div>
+          <div class="field">
+            <label for="ax-models">Model(s) to test (comma or newline separated, optional)</label>
+            <textarea id="ax-models" rows="2" spellcheck="false" class="mono" placeholder="claude-sonnet-4-5, my-alias"></textarea>
+          </div>
+          <div class="inline-flex" style="margin-top:4px;gap:10px;flex-wrap:wrap;align-items:center">
+            <button class="btn primary sm" id="ax-run" type="button">Explain access</button>
+            <span class="muted" id="ax-status" style="font-size:12px" aria-live="polite"></span>
+          </div>
+          <div class="error-text" id="ax-error" role="alert" aria-live="polite" style="margin-top:6px"></div>
+          <div id="ax-result" class="hidden" style="margin-top:14px"></div>
         </div>
 
         <div class="card" id="boots-card" style="margin-top:18px">
@@ -950,6 +1073,15 @@
                 </div>
               </div>
             </div>
+
+            <div class="card-title" style="margin:22px 0 10px"><h3>Test as device</h3><span class="hint">simulate device bootstrap</span></div>
+            <p class="muted" style="font-size:12px;margin:0 0 10px">Simulates <span class="mono">GET /desktop/bootstrap</span> using the saved config without making a network request. Uses the one-time bootstrap token generated in this session when present; otherwise paste a token below.</p>
+            <div class="inline-flex" style="gap:8px;flex-wrap:wrap;align-items:center;width:100%">
+              <input id="boots-test-token" class="mono" type="text" placeholder="bootstrap token" aria-label="Bootstrap token for test" autocomplete="off" spellcheck="false" style="flex:1;min-width:180px" />
+              <button class="btn sm" id="boots-test" type="button">Test as device</button>
+              <span class="muted" id="boots-test-status" style="font-size:12px" aria-live="polite"></span>
+            </div>
+            <div id="boots-test-result" class="hidden" style="margin-top:12px"></div>
 
             <div class="error-text" id="boots-form-error" role="alert" aria-live="polite"></div>
             <div class="inline-flex" style="margin-top:6px;gap:10px;align-items:center;flex-wrap:wrap">
@@ -1397,6 +1529,12 @@ $('#logs-body').addEventListener('click', (e) => {
     loadLogs(true);
     return;
   }
+  const detailBtn = e.target.closest('[data-log-detail]');
+  if (detailBtn) {
+    e.preventDefault();
+    openLogDetail(detailBtn.dataset.logDetail);
+    return;
+  }
   const tr = e.target.closest('tr[data-id]');
   if (tr) openLogDetail(tr.dataset.id);
 });
@@ -1471,10 +1609,123 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+function navigateToTarget(target) {
+  const raw = String(target || '').trim();
+  if (!raw) return;
+  const hash = raw.charAt(0) === '#' ? raw.slice(1) : raw;
+  if (!hash) return;
+  if (hash.indexOf('view-') === 0) {
+    const id = hash.slice(5);
+    if (NAV.some((n) => n.id === id)) {
+      setView(id);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+  }
+  if (hash.indexOf('settings-') === 0 && currentView !== 'settings') setView('settings');
+  const el = document.getElementById(hash);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+  try { el.focus({ preventScroll: true }); } catch {}
+}
+
+/* =========================================================================
+   Onboarding readiness checklist
+   ========================================================================= */
+let onboardingSeq = 0;
+let onboardingCache = null;
+
+function onboardingStepsHtml(steps) {
+  return (Array.isArray(steps) ? steps : []).map((s) => {
+    const done = !!s.done;
+    const target = typeof s.target === 'string' ? s.target : '';
+    return '<div class="onboard-step' + (done ? ' done' : '') + '">' +
+      '<span class="onboard-mark" aria-hidden="true">' + (done ? '&#10003;' : '&#9675;') + '</span>' +
+      '<div class="onboard-main">' +
+        '<div class="onboard-title">' + esc(s.title || s.id || 'Step') +
+          (s.optional ? ' <span class="badge">optional</span>' : '') +
+          ' <span class="sr-only">' + (done ? '(completed)' : '(not completed)') + '</span>' +
+        '</div>' +
+        (s.detail ? '<div class="onboard-detail muted">' + esc(s.detail) + '</div>' : '') +
+      '</div>' +
+      (target
+        ? '<a class="btn sm" href="' + esc(target) + '" data-onboard-target="' + esc(target) + '" aria-label="' + (done ? 'Review' : 'Go to') + ' ' + esc(s.title || s.id || 'step') + '">' + (done ? 'Review' : 'Go') + '</a>'
+        : '') +
+    '</div>';
+  }).join('');
+}
+
+function renderOnboarding(ob) {
+  const body = $('#onboarding-body');
+  const hint = $('#onboarding-hint');
+  if (!body) return;
+  const completed = Number(ob.completed) || 0;
+  const total = Number(ob.total) || 0;
+  const reqCompleted = Number(ob.requiredCompleted) || 0;
+  const reqTotal = Number(ob.requiredTotal) || 0;
+  if (hint) hint.textContent = completed + ' of ' + total + ' complete';
+  const listHtml = onboardingStepsHtml(ob.steps);
+  const allDone = !!ob.ready && completed >= total && total > 0;
+  if (allDone) {
+    body.innerHTML =
+      '<div class="inline-flex" style="gap:10px;flex-wrap:wrap;align-items:center">' +
+        '<span class="badge live">All set</span>' +
+        '<span class="muted" style="font-size:12.5px">' + esc(completed + ' of ' + total + ' steps complete — your gateway is ready.') + '</span>' +
+      '</div>' +
+      '<details class="ent-preview-details" style="margin-top:10px">' +
+        '<summary>Show completed steps</summary>' +
+        '<div style="margin-top:8px">' + listHtml + '</div>' +
+      '</details>';
+    return;
+  }
+  body.innerHTML =
+    '<div class="onboard-progress">Required ' + esc(String(reqCompleted)) + ' of ' + esc(String(reqTotal)) + ' complete' +
+      (ob.ready ? ' · ready' : ' · finish the remaining steps to get ready') + '</div>' +
+    listHtml;
+}
+
+async function loadOnboarding() {
+  const body = $('#onboarding-body');
+  if (!body) return;
+  const seq = ++onboardingSeq;
+  if (!onboardingCache) {
+    body.innerHTML = '<div class="skeleton" style="width:55%;margin-bottom:10px"></div><div class="skeleton" style="width:75%"></div>';
+  }
+  try {
+    const data = await api('/admin/onboarding');
+    if (seq !== onboardingSeq) return;
+    const ob = data && data.onboarding;
+    if (!ob || !Array.isArray(ob.steps)) throw new Error('Unexpected onboarding response');
+    onboardingCache = ob;
+    renderOnboarding(ob);
+  } catch (e) {
+    if (seq !== onboardingSeq) return;
+    if (e && e.silent) return;
+    const hint = $('#onboarding-hint');
+    if (hint) hint.textContent = '';
+    body.innerHTML =
+      '<div class="banner" role="alert" style="margin-bottom:0">' +
+        '<div style="flex:1;min-width:0">Could not load the readiness checklist: ' + esc((e && e.message) || 'unknown error') + '</div>' +
+        '<button class="btn sm" type="button" data-onboard-retry>Retry</button>' +
+      '</div>';
+  }
+}
+
+$('#onboarding-body').addEventListener('click', (e) => {
+  const retry = e.target.closest('[data-onboard-retry]');
+  if (retry) { loadOnboarding(); return; }
+  const link = e.target.closest('[data-onboard-target]');
+  if (!link) return;
+  e.preventDefault();
+  navigateToTarget(link.dataset.onboardTarget);
+});
+
 /* =========================================================================
    Overview
    ========================================================================= */
 async function loadOverview() {
+  void loadOnboarding();
   try {
     const [statsRes, logsRes] = await Promise.all([
       api('/admin/stats'),
@@ -1590,7 +1841,7 @@ async function loadProviders() {
         danger: true,
       });
       if (!ok) return;
-      try { await api('/admin/providers/' + b.dataset.del, { method: 'DELETE' }); toast('Provider deleted'); invalidateLocalCatalog(); loadProviders(); }
+      try { await api('/admin/providers/' + b.dataset.del, { method: 'DELETE' }); toast('Provider deleted'); invalidateLocalCatalog(); loadProviders(); void loadOnboarding(); }
       catch (e) { toast(e.message, true); }
     })));
     body.querySelectorAll('[data-up],[data-down]').forEach((b) => b.addEventListener('click', () => withBusy(b, async () => {
@@ -1623,6 +1874,7 @@ async function loadProviders() {
       try {
         await api('/admin/providers/' + input.dataset.toggle, { method: 'PATCH', body: { enabled: input.checked } });
         toast(input.checked ? 'Provider enabled' : 'Provider disabled');
+        void loadOnboarding();
       } catch (e) { toast(e.message, true); input.checked = !input.checked; }
       finally { input.disabled = false; }
     }));
@@ -1716,6 +1968,7 @@ function openProviderModal(provider) {
         closeModal();
         invalidateLocalCatalog();
         loadProviders();
+        void loadOnboarding();
       } catch (ex) {
         const out = $('#p-error');
         if (out) { out.style.color = ''; out.textContent = ex.message; }
@@ -1857,41 +2110,82 @@ function invalidateLocalCatalog() {
    ========================================================================= */
 async function loadClients() {
   const body = $('#keys-body');
-  body.innerHTML = '<tr><td colspan="8"><div class="skeleton" style="width:50%"></div></td></tr>';
+  body.innerHTML = '<tr><td colspan="9"><div class="skeleton" style="width:50%"></div></td></tr>';
   try {
     const data = await api('/admin/keys');
     if (!data.keys.length) {
-      body.innerHTML = '<tr><td colspan="8"><div class="empty">No client keys yet. Create one so a client can call the gateway without the master key.</div></td></tr>';
+      body.innerHTML = '<tr><td colspan="9"><div class="empty">No client keys yet. Create one so a client can call the gateway without the master key.</div></td></tr>';
       return;
     }
     body.innerHTML = data.keys.map((k) => {
       const statusBadge = k.status === 'active'
         ? '<span class="badge live">active</span>'
-        : '<span class="badge">' + esc(k.status) + '</span>';
-      const models = (k.allowed_models && k.allowed_models.length)
-        ? k.allowed_models.map(esc).join(', ')
+        : k.status === 'revoked'
+          ? '<span class="badge">revoked</span>'
+          : '<span class="badge">' + esc(k.status) + '</span>';
+      const allowed = Array.isArray(k.allowed_models) ? k.allowed_models : [];
+      const denied = Array.isArray(k.denied_models) ? k.denied_models : [];
+      const models = allowed.length
+        ? allowed.map(esc).join(', ')
         : '<span class="faint">all models</span>';
+      const limits =
+        '<div style="display:flex;flex-direction:column;gap:3px;font-size:11.5px">' +
+          (denied.length
+            ? '<span class="mono" style="color:#d9b8b8" title="' + esc(denied.join(', ')) + '">deny: ' + denied.map(esc).join(', ') + '</span>'
+            : '') +
+          '<span class="faint">' + (Number(k.rpm) > 0 ? esc(fmtNum(k.rpm)) + ' rpm' : 'no rpm limit') + '</span>' +
+          '<span>' + (k.config_delivery
+            ? '<span class="badge live">config delivery</span>'
+            : '<span class="faint">config delivery off</span>') + '</span>' +
+          '<span class="faint">' + (k.expires_at ? 'expires ' + esc(new Date(k.expires_at).toLocaleString()) : 'never expires') + '</span>' +
+        '</div>';
+      const revoked = k.status === 'revoked';
       return '<tr>' +
         '<td><div style="font-weight:500">' + esc(k.name) + '</div></td>' +
         '<td class="mono" style="font-size:12px;color:var(--muted)">' + esc(k.prefix) + '…</td>' +
         '<td><span class="badge">' + esc(k.scope) + '</span></td>' +
-        '<td class="truncate" style="font-size:12px;max-width:220px" title="' + esc((k.allowed_models || []).join(', ')) + '">' + models + '</td>' +
+        '<td class="truncate" style="font-size:12px;max-width:220px" title="' + esc(allowed.join(', ')) + '">' + models + '</td>' +
+        '<td>' + limits + '</td>' +
         '<td class="mono" style="font-size:12px">$' + ((k.usage && k.usage.costUsd) || 0).toFixed(4) +
-          (k.budget_usd > 0 ? ' <span class="faint">/ $' + k.budget_usd + ' ' + esc(k.budget_period) + '</span>' : '') + '</td>' +
+          (k.budget_usd > 0 ? ' <span class="faint">/ $' + esc(String(k.budget_usd)) + ' ' + esc(k.budget_period) + '</span>' : '') + '</td>' +
         '<td class="mono" style="font-size:12px;color:var(--muted)">' + (k.last_used_at ? fmtTime(k.last_used_at) : '—') + '</td>' +
         '<td>' + statusBadge + '</td>' +
         '<td><div class="row-actions">' +
-          (k.status !== 'revoked' ? '<button class="btn sm" data-budget="' + k.id + '">Budget</button>' : '') +
-          (k.status !== 'revoked' ? '<button class="btn sm danger" data-revoke="' + k.id + '">Revoke</button>' : '') +
+          (!revoked ? '<button class="btn sm" data-edit-key="' + esc(k.id) + '" aria-label="Edit key ' + esc(k.name) + '">Edit</button>' : '') +
+          (!revoked ? '<button class="btn sm" data-budget="' + esc(k.id) + '" aria-label="Edit budget for ' + esc(k.name) + '">Budget</button>' : '') +
+          (!revoked ? '<button class="btn sm" data-rotate="' + esc(k.id) + '" aria-label="Rotate key ' + esc(k.name) + '">Rotate</button>' : '') +
+          (!revoked ? '<button class="btn sm danger" data-revoke="' + esc(k.id) + '" aria-label="Revoke key ' + esc(k.name) + '">Revoke</button>' : '') +
+          (revoked ? '<span class="faint" style="font-size:12px">—</span>' : '') +
         '</div></td>' +
       '</tr>';
     }).join('');
 
+    body.querySelectorAll('[data-edit-key]').forEach((b) => b.addEventListener('click', () => {
+      const k = data.keys.find((x) => x.id === b.dataset.editKey);
+      if (k) openEditKeyModal(k);
+    }));
     body.querySelectorAll('[data-budget]').forEach((b) => b.addEventListener('click', () => {
       const k = data.keys.find((x) => x.id === b.dataset.budget);
       if (k) openBudgetModal(k);
     }));
-    body.querySelectorAll('[data-revoke]').forEach((b) => b.addEventListener('click', async () => {
+    body.querySelectorAll('[data-rotate]').forEach((b) => b.addEventListener('click', () => withBusy(b, async () => {
+      const k = data.keys.find((x) => x.id === b.dataset.rotate);
+      const ok = await confirmDialog({
+        title: 'Rotate key' + (k ? ' — ' + k.name : '?'),
+        body: 'A new secret is generated and the old secret stops working immediately. The new secret is shown only once.',
+        confirmLabel: 'Rotate key',
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const r = await api('/admin/keys/' + b.dataset.rotate + '/rotate', { method: 'POST' });
+        showSecret(r.secret);
+        toast('Key rotated — copy the new secret now');
+        loadClients();
+        void loadOnboarding();
+      } catch (e) { toast(e.message, true); }
+    })));
+    body.querySelectorAll('[data-revoke]').forEach((b) => b.addEventListener('click', () => withBusy(b, async () => {
       const ok = await confirmDialog({
         title: 'Revoke key',
         body: 'Clients using this key will stop working immediately.',
@@ -1903,10 +2197,11 @@ async function loadClients() {
         await api('/admin/keys/' + b.dataset.revoke, { method: 'DELETE' });
         toast('Key revoked');
         loadClients();
+        void loadOnboarding();
       } catch (e) { toast(e.message, true); }
-    }));
+    })));
   } catch (e) {
-    body.innerHTML = '<tr><td colspan="8"><div class="empty">' + esc(e.message) + '</div></td></tr>';
+    body.innerHTML = '<tr><td colspan="9"><div class="empty">' + esc(e.message) + '</div></td></tr>';
   }
 }
 
@@ -1949,22 +2244,65 @@ function openBudgetModal(k) {
   });
 }
 
+function parseModelListInput(raw) {
+  return String(raw || '').split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
+}
+
+function parseKeyExpiry(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const ms = Date.parse(s);
+  if (Number.isNaN(ms)) throw new Error('Expiry must be a valid ISO date (or blank for no expiry)');
+  return new Date(ms).toISOString();
+}
+
+function parseKeyRpm(raw) {
+  const s = String(raw ?? '').trim();
+  if (s === '') return 0;
+  const n = Number(s);
+  if (!Number.isInteger(n) || n < 0 || n > 1000000) throw new Error('RPM must be an integer between 0 and 1000000');
+  return n;
+}
+
+function keyFormFields(prefix, k, isEdit) {
+  const key = k || {};
+  const allowed = Array.isArray(key.allowed_models) ? key.allowed_models.join(', ') : '';
+  const denied = Array.isArray(key.denied_models) ? key.denied_models.join(', ') : '';
+  const rpmField = '<div class="field"><label for="' + prefix + '-rpm">RPM limit (0 = unlimited)</label><input id="' + prefix + '-rpm" type="number" min="0" step="1" inputmode="numeric" placeholder="0" value="' + esc(String(key.rpm || 0)) + '" /></div>';
+  const expiresField = '<div class="field"><label for="' + prefix + '-expires">Expires at (ISO, optional)</label><input id="' + prefix + '-expires" type="text" class="mono" placeholder="2026-12-31T00:00:00Z" value="' + esc(key.expires_at || '') + '" autocomplete="off" spellcheck="false" /></div>';
+  return '' +
+    '<div class="field"><label for="' + prefix + '-name">Name</label><input id="' + prefix + '-name" type="text" placeholder="Claude Desktop — laptop" value="' + esc(key.name || '') + '" required /></div>' +
+    (isEdit
+      ? '<div class="grid-2">' + rpmField + expiresField + '</div>'
+      : '<div class="grid-2">' +
+          '<div class="field"><label for="' + prefix + '-scope">Scope</label><select id="' + prefix + '-scope"><option value="inference"' + (key.scope !== 'admin' ? ' selected' : '') + '>inference</option><option value="admin"' + (key.scope === 'admin' ? ' selected' : '') + '>admin</option></select></div>' +
+          rpmField +
+        '</div>' +
+        '<div class="grid-2">' +
+          expiresField +
+          '<div class="field"><label for="' + prefix + '-days">Expires in days (when no date)</label><input id="' + prefix + '-days" type="number" min="0" step="1" placeholder="never" /></div>' +
+        '</div>') +
+    '<div class="field"><label for="' + prefix + '-models">Allowed models (optional globs)</label><input id="' + prefix + '-models" type="text" class="mono" placeholder="claude-*, glm-4.6 — blank = all" value="' + esc(allowed) + '" /></div>' +
+    '<div class="field"><label for="' + prefix + '-denied">Denied models (optional globs, always win)</label><input id="' + prefix + '-denied" type="text" class="mono" placeholder="dangerous-*, *-experimental" value="' + esc(denied) + '" /></div>' +
+    '<div class="check-row">' +
+      '<label class="switch"><input id="' + prefix + '-config" type="checkbox" aria-label="Allow managed config delivery"' + (key.config_delivery ? ' checked' : '') + '><span class="slider"></span></label>' +
+      '<label for="' + prefix + '-config" class="muted" style="font-size:13px">Allow managed config delivery</label>' +
+    '</div>' +
+    '<div class="grid-2" style="margin-top:14px">' +
+      '<div class="field"><label for="' + prefix + '-budget">Budget USD (optional)</label><input id="' + prefix + '-budget" type="number" min="0" step="0.01" placeholder="0 = unlimited" value="' + esc(String(key.budget_usd || 0)) + '" /></div>' +
+      '<div class="field"><label for="' + prefix + '-period">Budget period</label><select id="' + prefix + '-period">' +
+        ['monthly', 'daily', 'total'].map((p) => '<option value="' + p + '"' + (key.budget_period === p ? ' selected' : '') + '>' + p + '</option>').join('') +
+      '</select></div>' +
+    '</div>';
+}
+
 function openKeyModal() {
   $('#modal-root').innerHTML =
-    '<div class="modal-overlay" id="modal-overlay"><div class="modal">' +
+    '<div class="modal-overlay" id="modal-overlay"><div class="modal" style="max-width:560px">' +
       '<h2>New client key</h2>' +
       '<div class="modal-sub">The secret is shown once. Store it in the client config.</div>' +
       '<form id="key-form">' +
-        '<div class="field"><label for="k-name">Name</label><input id="k-name" type="text" placeholder="Claude Desktop — laptop" required /></div>' +
-        '<div class="grid-2">' +
-          '<div class="field"><label for="k-scope">Scope</label><select id="k-scope"><option value="inference">inference</option><option value="admin">admin</option></select></div>' +
-          '<div class="field"><label for="k-days">Expires in days</label><input id="k-days" type="number" min="0" placeholder="never" /></div>' +
-        '</div>' +
-        '<div class="field"><label for="k-models">Allowed models (optional globs)</label><input id="k-models" type="text" placeholder="claude-*, glm-4.6 — blank = all" /></div>' +
-        '<div class="grid-2">' +
-          '<div class="field"><label for="k-budget">Budget USD (optional)</label><input id="k-budget" type="number" min="0" step="0.01" placeholder="0 = unlimited" /></div>' +
-          '<div class="field"><label for="k-period">Budget period</label><select id="k-period"><option value="monthly">monthly</option><option value="daily">daily</option><option value="total">total</option></select></div>' +
-        '</div>' +
+        keyFormFields('k', { scope: 'inference', budget_period: 'monthly', config_delivery: false }, false) +
         '<div class="error-text" id="k-error" role="alert" aria-live="polite"></div>' +
         '<div class="modal-actions">' +
           '<button type="button" class="btn" id="k-cancel">Cancel</button>' +
@@ -1978,26 +2316,99 @@ function openKeyModal() {
   $('#key-form').addEventListener('submit', (e) => {
     e.preventDefault();
     withBusy($('#k-create'), async () => {
-      const models = $('#k-models').value.split(',').map((s) => s.trim()).filter(Boolean);
-      const days = Number($('#k-days').value);
+      const errEl = $('#k-error');
+      errEl.textContent = '';
+      let expiresAt;
+      let rpm;
       try {
-        const r = await api('/admin/keys', {
-          method: 'POST',
-          body: {
-            name: $('#k-name').value.trim(),
-            scope: $('#k-scope').value,
-            allowed_models: models,
-            expires_in_days: Number.isFinite(days) && days > 0 ? days : 0,
-            budget_usd: Number($('#k-budget').value) || 0,
-            budget_period: $('#k-period').value,
-          },
-        });
+        expiresAt = parseKeyExpiry($('#k-expires').value);
+        rpm = parseKeyRpm($('#k-rpm').value);
+      } catch (ex) {
+        errEl.textContent = ex.message;
+        return;
+      }
+      const days = Number($('#k-days').value);
+      const body = {
+        name: $('#k-name').value.trim(),
+        scope: $('#k-scope').value,
+        allowedModels: parseModelListInput($('#k-models').value),
+        deniedModels: parseModelListInput($('#k-denied').value),
+        budgetUsd: Number($('#k-budget').value) || 0,
+        budgetPeriod: $('#k-period').value,
+        rpm,
+        configDelivery: $('#k-config').checked,
+      };
+      if (expiresAt) body.expiresAt = expiresAt;
+      else if (Number.isFinite(days) && days > 0) body.expires_in_days = days;
+      if (!body.name) { errEl.textContent = 'Name is required'; return; }
+      try {
+        const r = await api('/admin/keys', { method: 'POST', body });
         showSecret(r.secret);
         loadClients();
+        void loadOnboarding();
       } catch (ex) {
-        $('#k-error').textContent = ex.message;
+        errEl.textContent = ex.message;
       }
     }, 'Creating…');
+  });
+}
+
+function openEditKeyModal(k) {
+  if (!k) return;
+  $('#modal-root').innerHTML =
+    '<div class="modal-overlay" id="modal-overlay"><div class="modal" style="max-width:560px">' +
+      '<h2>Edit key — ' + esc(k.name) + '</h2>' +
+      '<div class="modal-sub">Update limits and lifecycle. Blank expiry removes the expiration.</div>' +
+      '<form id="ek-form">' +
+        keyFormFields('ek', k, true) +
+        '<div class="error-text" id="ek-error" role="alert" aria-live="polite"></div>' +
+        '<div class="modal-actions">' +
+          '<button type="button" class="btn" id="ek-cancel">Cancel</button>' +
+          '<button type="submit" class="btn primary" id="ek-save">Save changes</button>' +
+        '</div>' +
+      '</form>' +
+    '</div></div>';
+
+  $('#ek-cancel').addEventListener('click', closeModal);
+  $('#modal-overlay').addEventListener('click', (e) => { if (e.target.id === 'modal-overlay') closeModal(); });
+  $('#ek-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    withBusy($('#ek-save'), async () => {
+      const errEl = $('#ek-error');
+      errEl.textContent = '';
+      let expiresAt;
+      let rpm;
+      try {
+        expiresAt = parseKeyExpiry($('#ek-expires').value);
+        rpm = parseKeyRpm($('#ek-rpm').value);
+      } catch (ex) {
+        errEl.textContent = ex.message;
+        return;
+      }
+      const name = $('#ek-name').value.trim();
+      if (!name) { errEl.textContent = 'Name is required'; return; }
+      try {
+        await api('/admin/keys/' + encodeURIComponent(k.id), {
+          method: 'PATCH',
+          body: {
+            name,
+            allowedModels: parseModelListInput($('#ek-models').value),
+            deniedModels: parseModelListInput($('#ek-denied').value),
+            expiresAt,
+            rpm,
+            configDelivery: $('#ek-config').checked,
+            budgetUsd: Number($('#ek-budget').value) || 0,
+            budgetPeriod: $('#ek-period').value,
+          },
+        });
+        toast('Key updated');
+        closeModal();
+        loadClients();
+        void loadOnboarding();
+      } catch (ex) {
+        errEl.textContent = ex.message;
+      }
+    }, 'Saving…');
   });
 }
 
@@ -2084,6 +2495,7 @@ async function loadCatalog(force = false) {
       const suffix = catalogCache.exposure && catalogCache.exposure !== 'off' ? ' · Claude aliases (' + catalogCache.exposure + ')' : '';
       $('#catalog-sub').textContent = fmtNum(catalogCache.total) + ' models · ' + fmtNum(catalogCache.visible) + ' visible · refreshed ' + fmtTime(catalogCache.refreshedAt) + suffix;
       toast(input.checked ? 'Visible in /v1/models' : 'Hidden from /v1/models');
+      void loadOnboarding();
     } catch (e) {
       toast(e.message, true);
       input.checked = !input.checked;
@@ -2126,6 +2538,7 @@ async function loadCatalog(force = false) {
       toast('Updated ' + r.updated + ' models');
       catalogCache = null;
       await loadCatalog(false);
+      void loadOnboarding();
     } catch (e) {
       toast(e.message, true);
     }
@@ -2154,12 +2567,40 @@ function applyCatalogSearch() {
 $('#catalog-refresh-btn').addEventListener('click', () => withBusy($('#catalog-refresh-btn'), async () => {
   catalogCache = null;
   await loadCatalog(true);
+  void loadOnboarding();
 }, 'Refreshing…'));
 
 /* =========================================================================
    Logs
    ========================================================================= */
 const seenLogIds = new Set();
+const MAX_SEEN_LOG_IDS = 5000;
+let lastSeenLogId = 0;
+
+function rememberLogId(id) {
+  if (id == null) return false;
+  let added = false;
+  if (!seenLogIds.has(id)) {
+    seenLogIds.add(id);
+    added = true;
+    if (seenLogIds.size > MAX_SEEN_LOG_IDS) {
+      let remove = seenLogIds.size - Math.floor(MAX_SEEN_LOG_IDS * 0.8);
+      for (const old of seenLogIds) {
+        if (remove <= 0) break;
+        seenLogIds.delete(old);
+        remove -= 1;
+      }
+    }
+  }
+  const n = Number(id);
+  if (Number.isFinite(n) && n > lastSeenLogId) lastSeenLogId = n;
+  return added;
+}
+
+function setLogStreamStatus(text) {
+  const el = $('#logs-stream-status');
+  if (el) el.textContent = text || '';
+}
 
 function fmtSmartTime(iso) {
   if (!iso) return '—';
@@ -2181,14 +2622,15 @@ function logRowHtml(l) {
     '<td class="num">' + fmtNum(l.input_tokens) + '</td>' +
     '<td class="num">' + fmtNum(l.output_tokens) + '</td>' +
     '<td>' + (l.cached ? '<span class="badge stream">cache</span>' : (l.stream ? '<span class="badge stream">stream</span>' : '<span class="badge">json</span>')) + '</td>' +
+    '<td><button type="button" class="btn sm" data-log-detail="' + esc(String(l.id)) + '" aria-label="View details for request #' + esc(String(l.id)) + '">Details</button></td>' +
   '</tr>';
 }
 function emptyLogsRow(message) {
-  return '<tr><td colspan="9"><div class="empty">' + message + '</div></td></tr>';
+  return '<tr><td colspan="10"><div class="empty">' + message + '</div></td></tr>';
 }
 function renderLogRows(tbody, logs, compact = false) {
   if (!logs.length) {
-    tbody.innerHTML = '<tr><td colspan="' + (compact ? 5 : 9) + '"><div class="empty">No requests yet.</div></td></tr>';
+    tbody.innerHTML = '<tr><td colspan="' + (compact ? 5 : 10) + '"><div class="empty">No requests yet.</div></td></tr>';
     return;
   }
   tbody.innerHTML = logs.map((l) => compact
@@ -2261,7 +2703,7 @@ async function loadLogs(reset = true) {
   if (!reset && !logsCursor) return;
   const seq = ++logsSeq;
   if (reset) {
-    body.innerHTML = '<tr><td colspan="9"><div class="skeleton" style="width:50%"></div></td></tr>';
+    body.innerHTML = '<tr><td colspan="10"><div class="skeleton" style="width:50%"></div></td></tr>';
     logsCursor = null;
     logsHasMore = false;
     $('#logs-older').disabled = true;
@@ -2272,9 +2714,14 @@ async function loadLogs(reset = true) {
     if (seq !== logsSeq) return;
     if (reset) {
       seenLogIds.clear();
+      lastSeenLogId = 0;
       body.innerHTML = '';
     }
-    data.logs.forEach((l) => seenLogIds.add(l.id));
+    data.logs.forEach((l) => rememberLogId(l.id));
+    if (reset) {
+      const serverMax = Number(data.lastId);
+      if (Number.isFinite(serverMax) && serverMax > lastSeenLogId) lastSeenLogId = serverMax;
+    }
     if (data.logs.length === 0) {
       if (reset) {
         const f = currentLogFilters();
@@ -2296,7 +2743,7 @@ async function loadLogs(reset = true) {
   } catch (e) {
     if (seq !== logsSeq) return;
     if (reset) {
-      body.innerHTML = '<tr><td colspan="9"><div class="empty">' + esc(e.message) + '</div></td></tr>';
+      body.innerHTML = '<tr><td colspan="10"><div class="empty">' + esc(e.message) + '</div></td></tr>';
     } else {
       toast(e.message, true);
     }
@@ -2371,18 +2818,20 @@ function closeLogStream() {
     try { logSource.close(); } catch {}
     logSource = null;
   }
+  setLogStreamStatus('');
 }
 function connectLogStream() {
   if (logSource || currentView !== 'logs') return;
   if ($('#app').classList.contains('hidden')) return;
   logStreamStopped = false;
-  const source = new EventSource('/admin/logs/stream');
+  const url = '/admin/logs/stream' + (lastSeenLogId > 0 ? '?after=' + encodeURIComponent(String(lastSeenLogId)) : '');
+  setLogStreamStatus('Connecting…');
+  const source = new EventSource(url);
   logSource = source;
   source.addEventListener('log', (ev) => {
     try {
       const l = JSON.parse(ev.data);
-      if (seenLogIds.has(l.id)) return;
-      seenLogIds.add(l.id);
+      if (!rememberLogId(l.id)) return;
       if (currentView !== 'logs') return;
       const f = currentLogFilters();
       if (!logMatchesFilters(l, f)) return;
@@ -2396,6 +2845,7 @@ function connectLogStream() {
   });
   source.addEventListener('error', () => {
     setConnectionState(false, 'Reconnecting…');
+    setLogStreamStatus('Reconnecting…');
     if (logReconnectTimer) return;
     const attempt = ++logRetryCount;
     const delay = Math.min(30000, 2000 * Math.pow(2, Math.min(attempt - 1, 4)));
@@ -2416,15 +2866,22 @@ function connectLogStream() {
       } catch {}
       if (logRetryCount > 5) {
         setConnectionState(false, 'Log stream disconnected');
+        setLogStreamStatus('Disconnected');
         return;
       }
       setConnectionState(true, 'Connected');
       connectLogStream();
     }, delay);
   });
-  source.addEventListener('ready', () => {
+  source.addEventListener('ready', (ev) => {
     logRetryCount = 0;
+    try {
+      const info = JSON.parse(ev.data || '{}');
+      const serverLast = Number(info.lastId);
+      if (Number.isFinite(serverLast) && serverLast > lastSeenLogId) lastSeenLogId = serverLast;
+    } catch {}
     setConnectionState(true, 'Connected');
+    setLogStreamStatus('Live');
   });
 }
 
@@ -2439,6 +2896,7 @@ $('#logs-clear-btn').addEventListener('click', () => withBusy($('#logs-clear-btn
   try {
     await api('/admin/logs', { method: 'DELETE' });
     seenLogIds.clear();
+    lastSeenLogId = 0;
     logsCursor = null;
     logsHasMore = false;
     renderLogRows($('#logs-body'), []);
@@ -2454,6 +2912,7 @@ $('#logs-clear-btn').addEventListener('click', () => withBusy($('#logs-clear-btn
 let analyticsSeq = 0;
 async function loadAnalytics() {
   const hours = Number($('#analytics-range').value || 24);
+  void loadBreakdown();
   const reqEl = $('#analytics-requests');
   const latEl = $('#analytics-latency');
   const seq = ++analyticsSeq;
@@ -2477,6 +2936,67 @@ async function loadAnalytics() {
   }
 }
 
+let breakdownSeq = 0;
+async function loadBreakdown() {
+  const body = $('#bd-body');
+  if (!body) return;
+  const summary = $('#bd-summary');
+  const hours = $('#bd-hours').value || '24';
+  const groupBy = $('#bd-group').value || 'model';
+  const seq = ++breakdownSeq;
+  body.innerHTML = '<tr><td colspan="8"><div class="skeleton" style="width:50%"></div></td></tr>';
+  if (summary) summary.textContent = 'Loading breakdown…';
+  try {
+    const data = await api('/admin/stats/breakdown?hours=' + encodeURIComponent(hours) + '&group_by=' + encodeURIComponent(groupBy));
+    if (seq !== breakdownSeq) return;
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    const blocked = data.blocked && typeof data.blocked === 'object' ? data.blocked : {};
+    const blocked402 = Number(blocked.budget) || 0;
+    const blocked403 = Number(blocked.policy) || 0;
+    if (summary) {
+      summary.textContent = 'Blocked by budget (402): ' + fmtNum(blocked402) +
+        ' · Blocked by policy (403): ' + fmtNum(blocked403) +
+        (data.since ? ' · since ' + new Date(data.since).toLocaleString() : '');
+    }
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="8"><div class="empty">No traffic in this range.</div></td></tr>';
+      return;
+    }
+    const shown = rows.slice(0, 25);
+    body.innerHTML = shown.map((r) => {
+      const requests = Number(r.requests) || 0;
+      const errors = Number(r.errors) || 0;
+      const cost = Number(r.cost_usd) || 0;
+      const tokens = Number(r.total_tokens) || 0;
+      const rate = typeof r.success_rate === 'number'
+        ? r.success_rate
+        : (requests ? (requests - errors) / requests : 0);
+      const group = r.group == null ? '(unknown)' : String(r.group);
+      return '<tr>' +
+        '<td class="truncate mono" style="font-size:12px;max-width:260px" title="' + esc(group) + '">' + esc(group) + '</td>' +
+        '<td class="num">' + fmtNum(requests) + '</td>' +
+        '<td class="num">' + fmtNum(errors) + '</td>' +
+        '<td class="num">$' + cost.toFixed(4) + '</td>' +
+        '<td class="num">' + fmtNum(tokens) + '</td>' +
+        '<td class="num">' + fmtNum(Number(r.blocked_402) || 0) + '</td>' +
+        '<td class="num">' + fmtNum(Number(r.blocked_403) || 0) + '</td>' +
+        '<td class="num">' + (rate * 100).toFixed(1) + '%</td>' +
+      '</tr>';
+    }).join('');
+    if (summary && rows.length > shown.length) {
+      summary.textContent += ' · showing top ' + shown.length + ' of ' + rows.length + ' rows';
+    }
+  } catch (e) {
+    if (seq !== breakdownSeq) return;
+    if (e && e.silent) return;
+    if (summary) summary.textContent = '';
+    body.innerHTML = '<tr><td colspan="8"><div class="empty">' + esc((e && e.message) || 'Failed to load breakdown') + '</div></td></tr>';
+  }
+}
+
+$('#bd-hours').addEventListener('change', () => loadBreakdown());
+$('#bd-group').addEventListener('change', () => loadBreakdown());
+
 function renderBarChart(points) {
   if (!points.length) return '<div class="empty">No data in this range.</div>';
   const W = 600, H = 150, pad = 12;
@@ -2495,10 +3015,15 @@ function renderBarChart(points) {
         : '') +
       '</g>';
   }).join('');
-  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="150" preserveAspectRatio="none" style="display:block" role="img" aria-label="Requests per time bucket">' +
+  const summary = '<table class="sr-only" id="analytics-requests-summary">' +
+    '<caption>Requests per time bucket: bucket, requests, errors</caption>' +
+    '<thead><tr><th scope="col">Bucket</th><th scope="col">Requests</th><th scope="col">Errors</th></tr></thead><tbody>' +
+    points.map((p) => '<tr><td>' + esc(String(p.bucket || '') + ':00') + '</td><td>' + esc(String(p.requests)) + '</td><td>' + esc(String(p.errors)) + '</td></tr>').join('') +
+    '</tbody></table>';
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="150" preserveAspectRatio="none" style="display:block" role="img" aria-label="Requests per time bucket" aria-describedby="analytics-requests-summary">' +
     '<line x1="' + pad + '" y1="' + (H - pad) + '" x2="' + (W - pad) + '" y2="' + (H - pad) + '" stroke="#2a2a31"/>' +
     '<line x1="' + pad + '" y1="' + pad + '" x2="' + pad + '" y2="' + (H - pad) + '" stroke="#2a2a31"/>' +
-    bars + '</svg>' +
+    bars + '</svg>' + summary +
     '<div class="muted" style="font-size:11px;margin-top:8px;display:flex;gap:16px"><span>■ requests</span><span style="color:#8b8b94">■ errors</span></div>';
 }
 
@@ -2510,10 +3035,15 @@ function renderLineChart(points) {
   const coords = points
     .map((p, i) => (pad + i * step) + ',' + (H - pad - (p.avgLatency / max) * (H - pad * 2)))
     .join(' ');
-  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="130" preserveAspectRatio="none" style="display:block" role="img" aria-label="Average latency over time">' +
+  const summary = '<table class="sr-only" id="analytics-latency-summary">' +
+    '<caption>Average latency by time bucket</caption>' +
+    '<thead><tr><th scope="col">Bucket</th><th scope="col">Average latency</th></tr></thead><tbody>' +
+    points.map((p) => '<tr><td>' + esc(String(p.bucket || '') + ':00') + '</td><td>' + esc((Math.round(Number(p.avgLatency) || 0)) + ' ms') + '</td></tr>').join('') +
+    '</tbody></table>';
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="130" preserveAspectRatio="none" style="display:block" role="img" aria-label="Average latency over time" aria-describedby="analytics-latency-summary">' +
     '<line x1="' + pad + '" y1="' + (H - pad) + '" x2="' + (W - pad) + '" y2="' + (H - pad) + '" stroke="#2a2a31"/>' +
     '<polyline fill="none" stroke="#d8d8dc" stroke-width="1.5" points="' + coords + '"/>' +
-    '</svg>';
+    '</svg>' + summary;
 }
 
 /* =========================================================================
@@ -2522,6 +3052,7 @@ function renderLineChart(points) {
 let chain = [];
 
 async function loadSettings() {
+  void loadModelMap();
   try {
     const [settings, cat] = await Promise.all([api('/admin/settings'), api('/admin/models')]);
     chain = Array.isArray(settings.fallback_chain) ? settings.fallback_chain.slice() : [];
@@ -2720,6 +3251,7 @@ $('#claude-save').addEventListener('click', () => withBusy($('#claude-save'), as
     $('#claude-status').textContent = 'Saved';
     catalogCache = null;
     toast('Claude model exposure saved');
+    void loadOnboarding();
     setTimeout(() => { $('#claude-status').textContent = ''; }, 2500);
   } catch (e) { toast(e.message, true); }
 }));
@@ -2779,16 +3311,20 @@ $('#rc-save').addEventListener('click', () => withBusy($('#rc-save'), async () =
   } catch (e) { toast(e.message, true); }
 }));
 
-function addPriceRow(model, input, output) {
+function addPriceRow(model, input, output, cacheRead, cacheWrite) {
   const list = $('#price-list');
   const empty = list.querySelector('.empty');
   if (empty) empty.remove();
   const row = document.createElement('div');
   row.className = 'price-row chain-item';
+  const cr = cacheRead === undefined || cacheRead === null ? '' : String(cacheRead);
+  const cw = cacheWrite === undefined || cacheWrite === null ? '' : String(cacheWrite);
   row.innerHTML =
     '<input class="pr-model mono" aria-label="Model or glob" value="' + esc(model) + '" placeholder="model or glob" style="flex:1" />' +
-    '<input class="pr-in" aria-label="Input price per million tokens" type="number" step="0.01" min="0" value="' + esc(String(input)) + '" placeholder="in $" style="width:96px" />' +
-    '<input class="pr-out" aria-label="Output price per million tokens" type="number" step="0.01" min="0" value="' + esc(String(output)) + '" placeholder="out $" style="width:96px" />' +
+    '<input class="pr-in" aria-label="Input price per million tokens" type="number" step="0.01" min="0" value="' + esc(String(input)) + '" placeholder="in $" style="width:88px" />' +
+    '<input class="pr-out" aria-label="Output price per million tokens" type="number" step="0.01" min="0" value="' + esc(String(output)) + '" placeholder="out $" style="width:88px" />' +
+    '<input class="pr-cache-read" aria-label="Cache read price per million tokens" type="number" step="0.01" min="0" value="' + esc(cr) + '" placeholder="cache rd $" style="width:104px" />' +
+    '<input class="pr-cache-write" aria-label="Cache write price per million tokens" type="number" step="0.01" min="0" value="' + esc(cw) + '" placeholder="cache wr $" style="width:104px" />' +
     '<button class="btn sm icon-only danger" title="Remove" aria-label="Remove price override">' + svg('x', 13) + '</button>';
   row.querySelector('button').addEventListener('click', () => row.remove());
   list.appendChild(row);
@@ -2800,7 +3336,7 @@ function renderPrices(prices) {
   list.innerHTML = entries.length
     ? ''
     : '<div class="empty" style="padding:14px">No overrides — approximate built-in defaults apply.</div>';
-  entries.forEach(([model, p]) => addPriceRow(model, p.input, p.output));
+  entries.forEach(([model, p]) => addPriceRow(model, p.input, p.output, p.cacheReadUsdPerMtok, p.cacheWriteUsdPerMtok));
 }
 
 function parsePrice(raw) {
@@ -2819,15 +3355,21 @@ $('#price-add').addEventListener('click', () => {
   const model = $('#price-model').value.trim();
   const input = parsePrice($('#price-in').value);
   const output = parsePrice($('#price-out').value);
-  if (!model || input === null || output === null) {
-    setPriceError('Enter a model and non-negative input/output prices.');
+  const cacheReadRaw = $('#price-cache-read').value.trim();
+  const cacheWriteRaw = $('#price-cache-write').value.trim();
+  const cacheRead = cacheReadRaw === '' ? null : parsePrice(cacheReadRaw);
+  const cacheWrite = cacheWriteRaw === '' ? null : parsePrice(cacheWriteRaw);
+  if (!model || input === null || output === null || (cacheReadRaw !== '' && cacheRead === null) || (cacheWriteRaw !== '' && cacheWrite === null)) {
+    setPriceError('Enter a model and non-negative input/output prices (optional non-negative cache rates).');
     return;
   }
   setPriceError('');
-  addPriceRow(model.toLowerCase(), input, output);
+  addPriceRow(model.toLowerCase(), input, output, cacheRead ?? undefined, cacheWrite ?? undefined);
   $('#price-model').value = '';
   $('#price-in').value = '';
   $('#price-out').value = '';
+  $('#price-cache-read').value = '';
+  $('#price-cache-write').value = '';
 });
 
 $('#price-save').addEventListener('click', () => withBusy($('#price-save'), async () => {
@@ -2837,14 +3379,21 @@ $('#price-save').addEventListener('click', () => withBusy($('#price-save'), asyn
     const model = row.querySelector('.pr-model').value.trim().toLowerCase();
     const input = parsePrice(row.querySelector('.pr-in').value);
     const output = parsePrice(row.querySelector('.pr-out').value);
-    if (!model || input === null || output === null) {
+    const cacheReadRaw = row.querySelector('.pr-cache-read').value.trim();
+    const cacheWriteRaw = row.querySelector('.pr-cache-write').value.trim();
+    const cacheRead = cacheReadRaw === '' ? null : parsePrice(cacheReadRaw);
+    const cacheWrite = cacheWriteRaw === '' ? null : parsePrice(cacheWriteRaw);
+    if (!model || input === null || output === null || (cacheReadRaw !== '' && cacheRead === null) || (cacheWriteRaw !== '' && cacheWrite === null)) {
       invalid = true;
       return;
     }
-    map[model] = { input, output };
+    const entry = { input, output };
+    if (cacheRead !== null) entry.cacheReadUsdPerMtok = cacheRead;
+    if (cacheWrite !== null) entry.cacheWriteUsdPerMtok = cacheWrite;
+    map[model] = entry;
   });
   if (invalid) {
-    setPriceError('Every price row needs a model and non-negative input/output prices.');
+    setPriceError('Every price row needs a model and non-negative input/output prices (cache rates optional).');
     toast('Fix invalid price rows before saving', true);
     return;
   }
@@ -2922,6 +3471,100 @@ $('#chain-save-btn').addEventListener('click', () => withBusy($('#chain-save-btn
     setTimeout(() => { $('#chain-status').textContent = ''; }, 2500);
   } catch (e) { toast(e.message, true); }
 }));
+
+/* =========================================================================
+   Model request map
+   ========================================================================= */
+let modelMapSavedJson = '{}';
+
+function setModelMapError(msg) {
+  const el = $('#model-map-error');
+  if (el) el.textContent = msg || '';
+}
+
+function applyModelMap(map) {
+  const obj = map && typeof map === 'object' && !Array.isArray(map) ? map : {};
+  modelMapSavedJson = JSON.stringify(obj, null, 2);
+  const ta = $('#model-map-json');
+  if (ta) ta.value = modelMapSavedJson;
+}
+
+async function loadModelMap() {
+  const ta = $('#model-map-json');
+  if (!ta) return;
+  setModelMapError('');
+  const status = $('#model-map-status');
+  if (status) status.textContent = 'Loading…';
+  try {
+    const data = await api('/admin/model-map');
+    const map = data && data.map && typeof data.map === 'object' && !Array.isArray(data.map) ? data.map : {};
+    applyModelMap(map);
+    const statusEl = $('#model-map-status');
+    if (statusEl) statusEl.textContent = '';
+  } catch (e) {
+    if (e && e.silent) return;
+    const statusEl = $('#model-map-status');
+    if (statusEl) statusEl.textContent = '';
+    setModelMapError('Failed to load model map: ' + ((e && e.message) || 'unknown error'));
+  }
+}
+
+$('#model-map-save').addEventListener('click', () => withBusy($('#model-map-save'), async () => {
+  const status = $('#model-map-status');
+  setModelMapError('');
+  if (status) status.textContent = '';
+  const raw = ($('#model-map-json').value || '').trim();
+  let parsed;
+  try {
+    parsed = raw ? JSON.parse(raw) : {};
+  } catch (ex) {
+    setModelMapError('Model map must be valid JSON: ' + ex.message);
+    toast('Model map must be valid JSON', true);
+    return;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    setModelMapError('Model map must be a JSON object of alias → target model strings.');
+    toast('Model map must be a JSON object', true);
+    return;
+  }
+  for (const [alias, target] of Object.entries(parsed)) {
+    if (!alias.trim()) {
+      setModelMapError('Model map aliases cannot be empty.');
+      return;
+    }
+    if (typeof target !== 'string' || !target.trim()) {
+      setModelMapError('Map value for "' + alias + '" must be a non-empty model ID string.');
+      return;
+    }
+  }
+  try {
+    const res = await api('/admin/model-map', { method: 'POST', body: { map: parsed } });
+    applyModelMap(res && res.map ? res.map : parsed);
+    if (status) {
+      status.textContent = 'Saved';
+      setTimeout(() => { if (status.textContent === 'Saved') status.textContent = ''; }, 2500);
+    }
+    toast('Model request map saved');
+    void loadOnboarding();
+  } catch (ex) {
+    if (ex && ex.silent) return;
+    setModelMapError((ex && ex.message) || 'Save failed');
+    if (status) status.textContent = 'Save failed';
+    toast(ex.message, true);
+  }
+}, 'Saving…'));
+
+$('#model-map-reload').addEventListener('click', () => withBusy($('#model-map-reload'), async () => {
+  await loadModelMap();
+}, 'Loading…'));
+
+$('#model-map-reset').addEventListener('click', () => {
+  const ta = $('#model-map-json');
+  if (ta) ta.value = modelMapSavedJson;
+  setModelMapError('');
+  const status = $('#model-map-status');
+  if (status) status.textContent = 'Reset to last loaded map';
+});
 
 /* =========================================================================
    Enterprise managed policy
@@ -3143,6 +3786,7 @@ async function loadEnterprisePolicy() {
   const seq = ++entLoadSeq;
   setEnterpriseUi('loading');
   void loadBootstrapConfig();
+  void loadAccessKeys(true);
   const updEl = $('#ent-updated');
   if (updEl) updEl.textContent = 'Loading…';
   try {
@@ -3359,6 +4003,7 @@ $('#ent-save').addEventListener('click', () => withBusy($('#ent-save'), async ()
     else await loadEnterprisePolicy();
     if (status) status.textContent = 'Saved';
     toast('Enterprise policy saved');
+    void loadOnboarding();
   } catch (e) {
     if (e && e.silent) return;
     const msg = (e && e.message) || 'Save failed';
@@ -3383,6 +4028,7 @@ $('#ent-reset').addEventListener('click', () => withBusy($('#ent-reset'), async 
     else await loadEnterprisePolicy();
     if (status) status.textContent = 'Reset to defaults';
     toast('Enterprise policy reset');
+    void loadOnboarding();
   } catch (e) {
     if (e && e.silent) return;
     const msg = (e && e.message) || 'Reset failed';
@@ -3390,6 +4036,162 @@ $('#ent-reset').addEventListener('click', () => withBusy($('#ent-reset'), async 
     toast(msg, true);
   }
 }, 'Resetting…'));
+
+/* =========================================================================
+   Access explainer
+   ========================================================================= */
+let accessKeysSeq = 0;
+
+async function loadAccessKeys(force = false) {
+  const sel = $('#ax-key');
+  if (!sel) return;
+  if (!force && sel.dataset.loaded === '1') return;
+  const seq = ++accessKeysSeq;
+  try {
+    const data = await api('/admin/keys');
+    if (seq !== accessKeysSeq) return;
+    const keys = Array.isArray(data.keys) ? data.keys : [];
+    sel.dataset.loaded = '1';
+    sel.innerHTML = '<option value="">Select a client key…</option>' + keys.map((k) =>
+      '<option value="' + esc(k.id) + '">' + esc(k.name) + ' (' + esc(k.prefix) + '…) · ' + esc(k.status) + '</option>'
+    ).join('');
+    if (!keys.length) sel.innerHTML = '<option value="">No client keys yet</option>';
+  } catch (e) {
+    if (e && e.silent) return;
+    if (seq !== accessKeysSeq) return;
+    sel.dataset.loaded = '0';
+    sel.innerHTML = '<option value="">Failed to load keys</option>';
+  }
+}
+
+function syncAccessIdentityMode() {
+  const mode = $('#ax-identity-mode').value;
+  const keyField = $('#ax-key-field');
+  const oidcFields = $('#ax-oidc-fields');
+  const keySel = $('#ax-key');
+  if (keyField) keyField.classList.toggle('hidden', mode !== 'key');
+  if (oidcFields) oidcFields.classList.toggle('hidden', mode !== 'oidc');
+  if (keySel) keySel.disabled = mode !== 'key';
+}
+
+function accessList(value, label) {
+  if (!value || typeof value !== 'object') return '';
+  const items = Array.isArray(value) ? value : [value];
+  if (!items.length) return '<span class="faint">none</span>';
+  return '<span class="mono" style="font-size:11.5px">' + esc(items.join(', ')) + '</span>';
+}
+
+function renderAccessExplanation(res) {
+  const out = $('#ax-result');
+  if (!out) return;
+  const identity = res && res.identity && typeof res.identity === 'object' ? res.identity : {};
+  const policy = res && res.policy && typeof res.policy === 'object' ? res.policy : null;
+  const key = res && res.key && typeof res.key === 'object' ? res.key : null;
+  const verdicts = res && Array.isArray(res.verdicts) ? res.verdicts : [];
+  let html = '<div style="display:flex;flex-direction:column;gap:8px">';
+
+  html += '<div class="card-title" style="margin:0"><h3 style="font-size:13px">Identity</h3></div>' +
+    rowKV('Kind', esc(identity.kind || '—')) +
+    (identity.keyId ? rowKV('Key ID', '<span class="mono" style="font-size:11.5px">' + esc(identity.keyId) + '</span>') : '') +
+    (identity.email ? rowKV('Email', esc(identity.email)) : '') +
+    (Array.isArray(identity.groups) && identity.groups.length ? rowKV('Groups', accessList(identity.groups)) : '');
+
+  html += '<div class="card-title" style="margin:14px 0 0"><h3 style="font-size:13px">Policy</h3></div>';
+  if (policy) {
+    html += rowKV('Result', policy.matched
+      ? '<span class="badge live">matched</span>'
+      : '<span class="badge">default deny</span>') +
+      rowKV('Policy', policy.matched
+        ? esc(policy.name || ('policy #' + (policy.index != null ? Number(policy.index) + 1 : '?')))
+        : esc(policy.reason || 'no_matching_policy')) +
+      rowKV('Admin', policy.admin ? 'yes' : 'no') +
+      rowKV('Allowed models', accessList(policy.allowedModels)) +
+      rowKV('Denied models', accessList(policy.deniedModels)) +
+      (policy.budgetUsd ? rowKV('Budget', '$' + esc(String(policy.budgetUsd)) + ' ' + esc(policy.budgetPeriod || '')) : '');
+  } else {
+    html += '<div class="muted" style="font-size:12px">No OIDC policy is consulted for client keys — key-level allow/deny lists apply.</div>';
+  }
+
+  if (key) {
+    html += '<div class="card-title" style="margin:14px 0 0"><h3 style="font-size:13px">Key</h3></div>' +
+      rowKV('State', key.found
+        ? '<span class="badge' + (key.active ? ' live' : '') + '">' + esc(key.status || 'unknown') + '</span>'
+        : '<span class="badge">not found</span>');
+    if (key.found) {
+      html += rowKV('Name', esc(key.name || '—')) +
+        rowKV('Prefix', '<span class="mono" style="font-size:11.5px">' + esc(key.prefix || '—') + '…</span>') +
+        rowKV('Allowed models', accessList(key.allowedModels)) +
+        rowKV('Denied models', accessList(key.deniedModels)) +
+        rowKV('Config delivery', key.configDelivery ? 'enabled' : 'disabled') +
+        rowKV('Expires', key.expiresAt ? esc(new Date(key.expiresAt).toLocaleString()) : 'never');
+    }
+  }
+
+  html += '<div class="card-title" style="margin:14px 0 0"><h3 style="font-size:13px">Model verdicts</h3></div>';
+  if (!verdicts.length) {
+    html += '<div class="muted" style="font-size:12px">No models specified — enter one or more model IDs above.</div>';
+  } else {
+    html += '<div class="table-wrap"><table aria-label="Model access verdicts">' +
+      '<thead><tr><th scope="col">Model</th><th scope="col">Verdict</th><th scope="col" class="num">HTTP</th><th scope="col">Mapped to</th><th scope="col">Visibility</th><th scope="col">Reasons</th></tr></thead><tbody>' +
+      verdicts.map((v) => {
+        const reasons = Array.isArray(v.reasons) ? v.reasons : [];
+        const visibility = v.hidden ? 'hidden' : (v.visible ? 'visible' : '—');
+        return '<tr>' +
+          '<td class="mono" style="font-size:12px">' + esc(v.model || '—') + '</td>' +
+          '<td>' + (v.allowed ? '<span class="badge live">allowed</span>' : '<span class="badge">denied</span>') + '</td>' +
+          '<td class="num">' + esc(String(v.status == null ? '—' : v.status)) + '</td>' +
+          '<td class="mono" style="font-size:11.5px">' + (v.mappedTo ? esc(v.mappedTo) : '<span class="faint">—</span>') + '</td>' +
+          '<td style="font-size:12px">' + esc(visibility) + '</td>' +
+          '<td style="font-size:11.5px">' + (reasons.length ? esc(reasons.join(', ')) : '<span class="faint">—</span>') + '</td>' +
+        '</tr>';
+      }).join('') +
+      '</tbody></table></div>';
+  }
+  html += '</div>';
+  out.innerHTML = html;
+  out.classList.remove('hidden');
+}
+
+$('#ax-identity-mode').addEventListener('change', syncAccessIdentityMode);
+syncAccessIdentityMode();
+
+$('#ax-run').addEventListener('click', () => withBusy($('#ax-run'), async () => {
+  const errEl = $('#ax-error');
+  const status = $('#ax-status');
+  const out = $('#ax-result');
+  if (errEl) errEl.textContent = '';
+  if (status) status.textContent = 'Running…';
+  const mode = $('#ax-identity-mode').value;
+  const body = {};
+  if (mode === 'key') {
+    const keyId = $('#ax-key').value;
+    if (!keyId) {
+      if (errEl) errEl.textContent = 'Select a client key or switch to OIDC email / groups.';
+      if (status) status.textContent = '';
+      return;
+    }
+    body.key_id = keyId;
+  } else {
+    const email = $('#ax-email').value.trim();
+    const groups = parseModelListInput($('#ax-groups').value.replace(/\s+/g, ','));
+    if (email) body.email = email;
+    if (groups.length) body.groups = groups;
+  }
+  const models = parseModelListInput($('#ax-models').value);
+  if (models.length === 1) body.model = models[0];
+  else if (models.length > 1) body.models = models;
+  try {
+    const res = await api('/admin/access/explain', { method: 'POST', body });
+    renderAccessExplanation(res);
+    if (status) status.textContent = 'Evaluated';
+  } catch (e) {
+    if (e && e.silent) return;
+    if (status) status.textContent = '';
+    if (errEl) errEl.textContent = (e && e.message) || 'Access explanation failed';
+    if (out) out.classList.add('hidden');
+    toast((e && e.message) || 'Access explanation failed', true);
+  }
+}, 'Running…'));
 
 /* =========================================================================
    Desktop bootstrap server (3P)
@@ -3446,6 +4248,60 @@ function showBootstrapToken() {
   const has = typeof bootstrapToken === 'string' && bootstrapToken.length > 0;
   callout.classList.toggle('hidden', !has);
   if (has) valEl.value = bootstrapToken;
+  syncBootstrapTestToken();
+}
+
+function syncBootstrapTestToken() {
+  const input = $('#boots-test-token');
+  if (!input) return;
+  const hasStateToken = typeof bootstrapToken === 'string' && bootstrapToken.length > 0;
+  input.classList.toggle('hidden', hasStateToken);
+}
+
+function resetBootstrapTest() {
+  const out = $('#boots-test-result');
+  if (out) {
+    out.innerHTML = '';
+    out.classList.add('hidden');
+  }
+  const status = $('#boots-test-status');
+  if (status) status.textContent = '';
+}
+
+function renderBootstrapTestResult(r) {
+  const out = $('#boots-test-result');
+  if (!out) return;
+  const res = r && typeof r === 'object' ? r : {};
+  const ok = !!res.ok;
+  const warnings = Array.isArray(res.warnings) ? res.warnings : [];
+  const status = res.status == null ? (ok ? 200 : '—') : res.status;
+  let html = '<div style="display:flex;flex-direction:column;gap:8px">';
+  html += '<div class="inline-flex" style="gap:8px;flex-wrap:wrap;align-items:center">' +
+    '<span class="badge' + (ok ? ' live' : '') + '">HTTP ' + esc(String(status)) + '</span>' +
+    '<span class="badge' + (res.tokenAccepted ? ' live' : '') + '">' + (res.tokenAccepted ? 'token accepted' : 'token rejected') + '</span>' +
+    (res.credentialKind ? '<span class="badge">' + esc(res.credentialKind) + '</span>' : '') +
+  '</div>';
+  if (res.error) {
+    html += '<div class="banner" role="alert" style="margin-bottom:0">' + svg('info', 15) + '<div>' + esc(res.error) + '</div></div>';
+  }
+  if (ok) {
+    const keys = Array.isArray(res.profileKeys) ? res.profileKeys : [];
+    html += rowKV('Profile keys', keys.length
+      ? '<span class="mono" style="font-size:11.5px;text-align:right;word-break:break-word">' + esc(keys.join(', ')) + '</span>'
+      : '<span class="faint">none</span>') +
+      rowKV('Models in profile', fmtNum(res.modelCount || 0)) +
+      rowKV('Credential kind', esc(res.credentialKind || '—')) +
+      rowKV('Base URL', '<span class="mono" style="font-size:11.5px;word-break:break-all">' + esc(res.baseUrl || '—') + '</span>');
+  }
+  if (warnings.length) {
+    html += '<div class="banner info" style="margin-bottom:0">' + svg('info', 15) +
+      '<div><strong>Warnings</strong><ul style="margin:6px 0 0;padding-left:18px">' +
+        warnings.map((w) => '<li>' + esc(w) + '</li>').join('') +
+      '</ul></div></div>';
+  }
+  html += '</div>';
+  out.innerHTML = html;
+  out.classList.remove('hidden');
 }
 
 function syncBootstrapFields() {
@@ -3553,6 +4409,7 @@ function applyBootstrapResponse(data, opts = {}) {
   const formErr = $('#boots-form-error');
   if (formErr) formErr.textContent = '';
   if (opts.tokenReturned) showBootstrapToken();
+  syncBootstrapTestToken();
   syncBootstrapFields();
   renderBootstrapMinimal();
   setBootstrapUi('ready');
@@ -3712,6 +4569,8 @@ async function submitBootstrapConfig(rotate) {
     applyBootstrapResponse(res, { tokenReturned });
     if (status) status.textContent = tokenReturned ? 'Saved — new token generated (copy it now)' : 'Saved';
     toast(tokenReturned ? 'Bootstrap config saved — new token generated' : 'Bootstrap config saved');
+    resetBootstrapTest();
+    void loadOnboarding();
   } catch (e) {
     if (e && e.silent) return;
     const msg = (e && e.message) || 'Save failed';
@@ -3754,6 +4613,28 @@ $('#boots-require-token').addEventListener('change', () => {
   syncBootstrapFields();
   renderBootstrapMinimal();
 });
+
+$('#boots-test').addEventListener('click', () => withBusy($('#boots-test'), async () => {
+  const statusEl = $('#boots-test-status');
+  if (statusEl) statusEl.textContent = 'Testing…';
+  const pasted = ($('#boots-test-token').value || '').trim();
+  const token = (typeof bootstrapToken === 'string' && bootstrapToken) ? bootstrapToken : pasted;
+  const body = token ? { token } : {};
+  try {
+    const res = await api('/admin/bootstrap-config/test', { method: 'POST', body });
+    renderBootstrapTestResult(res);
+    if (statusEl) statusEl.textContent = res && res.ok ? 'Device would receive HTTP ' + (res.status || 200) : 'Device request rejected';
+  } catch (e) {
+    if (e && e.silent) return;
+    const out = $('#boots-test-result');
+    if (out) {
+      out.innerHTML = '<div class="banner" role="alert" style="margin-bottom:0">' + svg('info', 15) +
+        '<div>' + esc((e && e.message) || 'Bootstrap test failed') + '</div></div>';
+      out.classList.remove('hidden');
+    }
+    if (statusEl) statusEl.textContent = 'Test failed';
+  }
+}, 'Testing…'));
 
 $('#boots-save').addEventListener('click', () => withBusy($('#boots-save'), async () => {
   await submitBootstrapConfig(false);

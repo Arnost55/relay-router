@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": [
+    "src/**/*.ts",
+    "scripts/backup.ts",
+    "test/backup-readyz.test.ts",
+    "test/perf-fixes.test.ts"
+  ]
+}

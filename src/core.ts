@@ -13,15 +13,28 @@ import { checkBudget, matchesAnyModel, type ResolvedAuth } from "./keys";
 import { cacheEnabled, cacheGet, cacheKey, cacheSet } from "./cache";
 import { computeCost } from "./pricing";
 import { routedModelForClass } from "./routing";
-import { recordRequest } from "./metrics";
+import { startUpstreamSpan } from "./otel";
+import {
+  addStreamBytes,
+  decInflight,
+  incInflight,
+  recordClientRequest,
+  recordConcurrencyRejected,
+  recordRequest,
+  recordStreamError,
+  recordUpstreamAttempt,
+} from "./metrics";
 import { decryptSecret } from "./secrets";
 import {
   aliasFor,
   buildPublicIdMap,
   findModelByPublicId,
   getClaudeExposure,
+  isModelExposed,
+  publicIdFor,
   type ClaudeExposure,
 } from "./model-exposure";
+import { resolveModelRequestMap } from "./model-map";
 import { markProviderKeyCooldown, pickProviderKey } from "./provider-keys";
 import type { Catalog, CatalogModel, Provider } from "./types";
 import { anthropicToOpenAI, mapStopReason, openAIToAnthropic } from "./translate";
@@ -29,7 +42,11 @@ import {
   createBackpressure,
   createSseNormalizer,
   MAX_STREAM_BYTES,
+  maxSseBufferBytes,
   passthroughAnthropicStream,
+  readWithIdleTimeout,
+  SSE_TRUNCATED_MESSAGE,
+  streamIdleTimeoutMs,
   transformOpenAIStream,
   type BackpressureControl,
   type StreamOutcome,
@@ -316,6 +333,16 @@ async function throwUpstreamError(
   res: Response,
   keyId: string | null = null,
 ): Promise<never> {
+  if (res.status >= 300 && res.status < 400) {
+    // Never follow provider redirects: a 3xx could leak credentials or enable
+    // SSRF to an internal origin. Surface it as a non-retryable upstream error.
+    await readLimitedBody(res, 4096);
+    throw new UpstreamError(
+      `upstream returned redirect HTTP ${res.status}; redirects are not followed`,
+      502,
+      false,
+    );
+  }
   const rawBody = await readLimitedBody(res, 8192);
   const contentType = res.headers.get("content-type") || undefined;
   const message =
@@ -357,31 +384,73 @@ interface ResolveOptions {
   publicIds?: Map<string, string>;
 }
 
-function isModelAllowed(model: CatalogModel, options: ResolveOptions): boolean {
-  if (options.hidden?.has(model.slug)) return false;
-  const allowed = options.allowedModels ?? [];
-  const publicId = options.publicIds?.get(model.slug) ?? aliasFor(model.slug);
+/**
+ * Evaluate a model against allow/deny globs using the same fields as
+ * enforcement (slug, upstream id, public alias). Returns the reasons it is
+ * blocked (empty when allowed). Exported so the access explainer shares the
+ * exact matching logic.
+ */
+export function modelAccessReasons(
+  slug: string,
+  upstreamId: string,
+  publicId: string,
+  allowedModels: string[],
+  deniedModels: string[],
+): string[] {
+  const reasons: string[] = [];
   if (
-    allowed.length &&
-    !matchesAnyModel(model.slug, allowed) &&
-    !matchesAnyModel(model.upstreamId, allowed) &&
-    !matchesAnyModel(publicId, allowed)
+    allowedModels.length &&
+    !matchesAnyModel(slug, allowedModels) &&
+    !matchesAnyModel(upstreamId, allowedModels) &&
+    !matchesAnyModel(publicId, allowedModels)
   ) {
-    return false;
+    reasons.push("not_in_allowed_models");
   }
-  const denied = options.deniedModels ?? [];
   if (
-    denied.length &&
-    (matchesAnyModel(model.slug, denied) ||
-      matchesAnyModel(model.upstreamId, denied) ||
-      matchesAnyModel(publicId, denied))
+    deniedModels.length &&
+    (matchesAnyModel(slug, deniedModels) ||
+      matchesAnyModel(upstreamId, deniedModels) ||
+      matchesAnyModel(publicId, deniedModels))
   ) {
-    return false;
+    reasons.push("denied_by_deny_list");
   }
-  return true;
+  return reasons;
 }
 
-function resolveRequestedModel(
+export function modelBlockedByPatterns(
+  slug: string,
+  upstreamId: string,
+  publicId: string,
+  allowedModels: string[],
+  deniedModels: string[],
+): boolean {
+  return (
+    modelAccessReasons(slug, upstreamId, publicId, allowedModels, deniedModels)
+      .length > 0
+  );
+}
+
+export function isModelAllowed(
+  model: CatalogModel,
+  options: ResolveOptions,
+): boolean {
+  if (options.hidden?.has(model.slug)) return false;
+  const publicId = options.publicIds?.get(model.slug) ?? aliasFor(model.slug);
+  return !modelBlockedByPatterns(
+    model.slug,
+    model.upstreamId,
+    publicId,
+    options.allowedModels ?? [],
+    options.deniedModels ?? [],
+  );
+}
+
+/**
+ * Resolve a requested model name with precedence:
+ * exact catalog slug / upstream id > admin model map > generated public alias >
+ * passthrough (undefined; handled by the caller).
+ */
+export function resolveRequestedModel(
   catalog: Catalog,
   requested: string,
   mode: ClaudeExposure,
@@ -389,7 +458,19 @@ function resolveRequestedModel(
 ): CatalogModel | undefined {
   let model = catalog.bySlug.get(requested);
   if (!model) model = catalog.byUpstreamId.get(requested);
-  if (!model && mode !== "off") {
+  if (model) return model;
+
+  const mapped = resolveModelRequestMap(requested);
+  if (mapped) {
+    let target = catalog.bySlug.get(mapped);
+    if (!target) target = catalog.byUpstreamId.get(mapped);
+    if (!target && mode !== "off") {
+      target = findModelByPublicId(catalog.models, mapped, mode, publicIds);
+    }
+    return target;
+  }
+
+  if (mode !== "off") {
     model = findModelByPublicId(catalog.models, requested, mode, publicIds);
   }
   return model;
@@ -417,17 +498,26 @@ async function resolveAttempts(
     attempts.push(attempt);
   };
 
-  // 1. Exact slug, full upstream id, or Claude-compatible alias.
+  // 1. Exact slug, full upstream id, admin map, or Claude-compatible alias.
+  const exact =
+    catalog.bySlug.get(requestedSlug) ??
+    catalog.byUpstreamId.get(requestedSlug);
+  const mappedTarget = exact
+    ? undefined
+    : resolveModelRequestMap(requestedSlug);
+  const effectiveRequested = mappedTarget ?? requestedSlug;
   const primary = resolveRequestedModel(catalog, requestedSlug, mode, publicIds);
 
   // 3. Unknown model — pass it straight to the primary provider so fresh models
   //    work before discovery catches up, subject to visibility/allow-list rules.
+  //    A mapped alias validates the mapped target, never just the alias.
   const unknownAllowed =
     !options.hidden?.has(requestedSlug) &&
-    matchesAnyModel(requestedSlug, options.allowedModels ?? []) &&
+    !options.hidden?.has(effectiveRequested) &&
+    matchesAnyModel(effectiveRequested, options.allowedModels ?? []) &&
     !(
       options.deniedModels?.length &&
-      matchesAnyModel(requestedSlug, options.deniedModels)
+      matchesAnyModel(effectiveRequested, options.deniedModels)
     );
   if (!primary) {
     const fallbackProvider = unknownAllowed
@@ -437,11 +527,11 @@ async function resolveAttempts(
       : null;
     if (fallbackProvider) {
       attempts.push({
-        slug: requestedSlug,
-        upstreamId: requestedSlug,
+        slug: effectiveRequested,
+        upstreamId: effectiveRequested,
         provider: fallbackProvider,
       });
-      seen.add(fallbackProvider.id + "::" + requestedSlug);
+      seen.add(fallbackProvider.id + "::" + effectiveRequested);
     }
   } else {
     // A requested primary that exists but is blocked must not silently fall
@@ -458,6 +548,147 @@ async function resolveAttempts(
   }
 
   return attempts;
+}
+
+export interface ModelAccessVerdict {
+  model: string;
+  allowed: boolean;
+  reasons: string[];
+  mappedTo?: string;
+  hidden?: boolean;
+  visible?: boolean;
+  status: number;
+  resolvedModel?: { slug: string; upstreamId: string } | null;
+}
+
+export interface ExplainModelAccessOptions {
+  allowedModels?: string[];
+  deniedModels?: string[];
+  hidden?: Set<string>;
+  allowHidden?: boolean;
+}
+
+/**
+ * Explain model access using the same resolution/visibility/allow-list logic
+ * as request enforcement and `/v1/models`. Never expands the admin map into
+ * model listings (visibility is evaluated for the requested identifier).
+ */
+export async function explainModelAccess(
+  models: string[],
+  options: ExplainModelAccessOptions = {},
+): Promise<ModelAccessVerdict[]> {
+  const catalog = await getCatalog();
+  const mode = getClaudeExposure();
+  const publicIds = buildPublicIdMap(catalog.models, mode);
+  const rawHidden = options.hidden ?? getHiddenModels();
+  const hidden =
+    options.allowHidden || mode === "all" ? new Set<string>() : rawHidden;
+  const allowedModels = options.allowedModels ?? [];
+  const deniedModels = options.deniedModels ?? [];
+  const verdicts: ModelAccessVerdict[] = [];
+
+  for (const requested of models) {
+    const exact =
+      catalog.bySlug.get(requested) ?? catalog.byUpstreamId.get(requested);
+    const mapped = exact ? undefined : resolveModelRequestMap(requested);
+    const primary = resolveRequestedModel(catalog, requested, mode, publicIds);
+    const reasons: string[] = [];
+
+    const hiddenHit =
+      hidden.has(requested) ||
+      (mapped !== undefined && hidden.has(mapped)) ||
+      (primary !== undefined && hidden.has(primary.slug));
+
+    let allowed = true;
+    let status = 200;
+
+    if (hiddenHit) {
+      allowed = false;
+      status = 404;
+      reasons.push("hidden_model");
+    } else {
+      const target = primary
+        ? {
+            slug: primary.slug,
+            upstreamId: primary.upstreamId,
+            publicId: publicIds.get(primary.slug) ?? aliasFor(primary.slug),
+          }
+        : {
+            slug: mapped ?? requested,
+            upstreamId: mapped ?? requested,
+            publicId: mapped ?? requested,
+          };
+      const blockReasons = modelAccessReasons(
+        target.slug,
+        target.upstreamId,
+        target.publicId,
+        allowedModels,
+        deniedModels,
+      );
+      if (blockReasons.length) {
+        allowed = false;
+        status = 403;
+        reasons.push(...blockReasons);
+      } else if (!primary) {
+        reasons.push(
+          mapped !== undefined
+            ? "unknown_mapped_target_passthrough"
+            : "unknown_model_passthrough",
+        );
+      }
+      // An explicit deny on the requested alias always wins, even if the
+      // mapped target itself would be allowed.
+      if (
+        mapped !== undefined &&
+        deniedModels.length &&
+        matchesAnyModel(requested, deniedModels) &&
+        !reasons.includes("denied_by_deny_list")
+      ) {
+        allowed = false;
+        status = 403;
+        reasons.push("denied_by_deny_list");
+      }
+    }
+
+    // Visibility in GET /v1/models (mappings are not expanded into listings).
+    let visible = false;
+    for (const model of catalog.models) {
+      if (!isModelExposed(model, mode, rawHidden)) continue;
+      const id = publicIdFor(model, mode, publicIds);
+      if (id !== requested) continue;
+      if (
+        modelBlockedByPatterns(
+          model.slug,
+          model.upstreamId,
+          id,
+          allowedModels,
+          deniedModels,
+        )
+      ) {
+        continue;
+      }
+      visible = true;
+      break;
+    }
+
+    const verdict: ModelAccessVerdict = {
+      model: requested,
+      allowed,
+      reasons,
+      hidden: hiddenHit,
+      visible,
+      status,
+      resolvedModel: primary
+        ? { slug: primary.slug, upstreamId: primary.upstreamId }
+        : null,
+    };
+    if (mapped !== undefined && mapped !== requested) {
+      verdict.mappedTo = mapped;
+    }
+    verdicts.push(verdict);
+  }
+
+  return verdicts;
 }
 
 function getProviderByPreferredType(type: Provider["type"]): Provider | null {
@@ -486,6 +717,7 @@ async function callAnthropic(
       headers,
       body: JSON.stringify(payload),
       signal: abort.signal,
+      redirect: "manual",
     });
   } catch (err) {
     abort.clear();
@@ -641,6 +873,7 @@ async function fetchUpstream(
       headers,
       body: JSON.stringify(payload),
       signal: abort.signal,
+      redirect: "manual",
     });
     return { res, abort };
   } catch (err) {
@@ -718,6 +951,8 @@ async function consumeOpenAISSE(
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   const normalizer = createSseNormalizer();
+  const bufferCap = maxSseBufferBytes();
+  const idleTimeoutMs = streamIdleTimeoutMs();
   let buffer = "";
   let sawDone = false;
   const result: StreamTurnResult = {
@@ -832,13 +1067,20 @@ async function consumeOpenAISSE(
   };
   try {
     while (!sawDone && !(isCancelled?.() ?? false)) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readWithIdleTimeout(reader, idleTimeoutMs);
       if (done) break;
       if (value && value.byteLength > 0) {
         const normalized = normalizer.push(decoder.decode(value, { stream: true }));
         if (normalized) {
           buffer += normalized;
           drain();
+          if (buffer.length > bufferCap) {
+            throw new UpstreamError(
+              `SSE buffer exceeded maximum size of ${bufferCap} bytes`,
+              502,
+              false,
+            );
+          }
         }
       }
       if (waitForCapacity) await waitForCapacity();
@@ -848,8 +1090,26 @@ async function consumeOpenAISSE(
       if (tail) buffer += normalizer.push(tail);
       const trailing = normalizer.flush();
       if (trailing) buffer += trailing;
+      if (buffer.length > bufferCap) {
+        throw new UpstreamError(
+          `SSE buffer exceeded maximum size of ${bufferCap} bytes`,
+          502,
+          false,
+        );
+      }
       if (buffer.trim()) processEvent(buffer);
+      // A clean EOF without finish_reason or [DONE] is a silent truncation.
+      if (!sawDone && result.finishReason === null) {
+        throw new UpstreamError(SSE_TRUNCATED_MESSAGE, 502, false);
+      }
     }
+  } catch (err) {
+    try {
+      await reader.cancel();
+    } catch {
+      /* ignore */
+    }
+    throw err;
   } finally {
     try {
       reader.releaseLock();
@@ -1498,6 +1758,7 @@ async function callOpenAI(
       headers,
       body: JSON.stringify(payload),
       signal: abort.signal,
+      redirect: "manual",
     });
   } catch (err) {
     abort.clear();
@@ -1550,15 +1811,15 @@ async function callOpenAI(
 function wrapWithLogging(
   stream: ReadableStream<Uint8Array>,
   outcome: StreamOutcome,
-  finalize: (ok: boolean) => void,
+  finalize: (ok: boolean, kind?: string) => void,
 ): ReadableStream<Uint8Array> {
   const reader = stream.getReader();
   let finalized = false;
   let bpRef: BackpressureControl | null = null;
-  const finish = (ok: boolean) => {
+  const finish = (ok: boolean, kind?: string) => {
     if (finalized) return;
     finalized = true;
-    finalize(ok);
+    finalize(ok, kind);
   };
   return new ReadableStream<Uint8Array>({
     start(controller) {
@@ -1567,6 +1828,7 @@ function wrapWithLogging(
       void (async () => {
       let streamedBytes = 0;
       let failed = false;
+      let errorKind: string | undefined;
       try {
         while (!bp.cancelled) {
           const { done, value } = await reader.read();
@@ -1576,6 +1838,7 @@ function wrapWithLogging(
             if (streamedBytes > MAX_STREAM_BYTES) {
               outcome.errored = true;
               failed = true;
+              errorKind = "too_large";
               try {
                 await reader.cancel();
               } catch {
@@ -1594,6 +1857,7 @@ function wrapWithLogging(
             }
             try {
               controller.enqueue(value);
+              addStreamBytes("outbound", value.byteLength);
             } catch {
               /* downstream cancelled */
               bp.cancel();
@@ -1604,6 +1868,7 @@ function wrapWithLogging(
         }
       } catch {
         outcome.errored = true;
+        errorKind = "upstream";
       } finally {
         if (!failed) {
           try {
@@ -1612,7 +1877,8 @@ function wrapWithLogging(
             /* ignore */
           }
         }
-        finish(!outcome.errored);
+        const ok = !outcome.errored;
+        finish(ok, ok ? undefined : (errorKind ?? "upstream"));
       }
       })();
     },
@@ -1621,7 +1887,7 @@ function wrapWithLogging(
     },
     cancel(reason) {
       bpRef?.cancel();
-      finish(false);
+      finish(false, "cancelled");
       return reader.cancel(reason);
     },
   });
@@ -1648,8 +1914,7 @@ function logEntry(
         : typeof body.model === "string"
           ? body.model
           : "",
-      usage.input,
-      usage.output,
+      usage,
     );
     insertLog({
       method: "POST",
@@ -1707,6 +1972,8 @@ export interface ExecuteMeta {
 interface SlotState {
   released: boolean;
   streaming: boolean;
+  /** Set by executeMessages so stream completion records client metrics once. */
+  onStreamFinalize: ((ok: boolean, kind?: string) => void) | null;
 }
 
 /**
@@ -1717,7 +1984,26 @@ export async function executeMessages(
   body: Dict,
   meta: ExecuteMeta,
 ): Promise<Response> {
+  const startedHr = process.hrtime.bigint();
+  const modelLabel =
+    body && typeof body === "object" && typeof body.model === "string"
+      ? body.model
+      : "unknown";
+  const streamRequested =
+    !!body && typeof body === "object" && body.stream === true;
+  const durationSeconds = () => {
+    const ns = Number(process.hrtime.bigint() - startedHr) / 1_000_000_000;
+    return Number.isFinite(ns) && ns > 0 ? ns : 0;
+  };
+
   if (!tryAcquire()) {
+    recordConcurrencyRejected();
+    recordClientRequest({
+      model: modelLabel,
+      status: 429,
+      stream: streamRequested,
+      durationSeconds: durationSeconds(),
+    });
     return errorResponse(
       429,
       "too many concurrent requests",
@@ -1725,14 +2011,44 @@ export async function executeMessages(
       meta.requestId,
     );
   }
-  const slot: SlotState = { released: false, streaming: false };
+
+  incInflight();
+  let clientFinalized = false;
+  let inflightReleased = false;
+  const finalizeClient = (status: number, streamErrorKind?: string) => {
+    if (clientFinalized) return;
+    clientFinalized = true;
+    recordClientRequest({
+      model: modelLabel,
+      status,
+      stream: streamRequested,
+      durationSeconds: durationSeconds(),
+    });
+    if (streamErrorKind) recordStreamError(streamErrorKind);
+    if (!inflightReleased) {
+      inflightReleased = true;
+      decInflight();
+    }
+  };
+
+  const slot: SlotState = {
+    released: false,
+    streaming: false,
+    onStreamFinalize: (ok, kind) =>
+      finalizeClient(ok ? 200 : 502, ok ? undefined : (kind ?? "upstream")),
+  };
   const releaseSlot = () => {
     if (slot.released) return;
     slot.released = true;
     release();
   };
   try {
-    return await dispatchMessages(body, meta, slot, releaseSlot);
+    const response = await dispatchMessages(body, meta, slot, releaseSlot);
+    if (!slot.streaming) finalizeClient(response.status);
+    return response;
+  } catch (err) {
+    if (!slot.streaming) finalizeClient(500);
+    throw err;
   } finally {
     // Streaming responses hold the slot until their stream finalizes.
     if (!slot.streaming) releaseSlot();
@@ -1797,6 +2113,11 @@ async function dispatchMessages(
 
   const catalog = await getCatalog();
   const publicIds = buildPublicIdMap(catalog.models, exposureMode);
+  const requestedExact =
+    catalog.bySlug.get(body.model) ?? catalog.byUpstreamId.get(body.model);
+  const mappedTarget = requestedExact
+    ? undefined
+    : resolveModelRequestMap(body.model);
   const primaryModel = resolveRequestedModel(
     catalog,
     body.model,
@@ -1809,27 +2130,20 @@ async function dispatchMessages(
     slug: string,
     upstreamId: string,
     publicId: string,
-  ): boolean => {
-    if (
-      allowedModels.length &&
-      !matchesAnyModel(slug, allowedModels) &&
-      !matchesAnyModel(upstreamId, allowedModels) &&
-      !matchesAnyModel(publicId, allowedModels)
-    ) {
-      return true;
-    }
-    if (
-      deniedModels.length &&
-      (matchesAnyModel(slug, deniedModels) ||
-        matchesAnyModel(upstreamId, deniedModels) ||
-        matchesAnyModel(publicId, deniedModels))
-    ) {
-      return true;
-    }
-    return false;
-  };
+  ): boolean =>
+    modelBlockedByPatterns(
+      slug,
+      upstreamId,
+      publicId,
+      allowedModels,
+      deniedModels,
+    );
 
-  if (hidden.has(body.model) || (primaryModel && hidden.has(primaryModel.slug))) {
+  if (
+    hidden.has(body.model) ||
+    (mappedTarget !== undefined && hidden.has(mappedTarget)) ||
+    (primaryModel && hidden.has(primaryModel.slug))
+  ) {
     return errorResponse(
       404,
       `model '${body.model}' is not available`,
@@ -1837,13 +2151,27 @@ async function dispatchMessages(
       meta.requestId,
     );
   }
-  const blockedByKey = primaryModel
-    ? keyBlocksModel(
-        primaryModel.slug,
-        primaryModel.upstreamId,
-        publicIdForModel(primaryModel),
-      )
-    : keyBlocksModel(body.model, body.model, body.model);
+  const targetCheck = primaryModel
+    ? {
+        slug: primaryModel.slug,
+        upstreamId: primaryModel.upstreamId,
+        publicId: publicIdForModel(primaryModel),
+      }
+    : {
+        slug: mappedTarget ?? body.model,
+        upstreamId: mappedTarget ?? body.model,
+        publicId: mappedTarget ?? body.model,
+      };
+  const aliasDenied =
+    mappedTarget !== undefined &&
+    deniedModels.length > 0 &&
+    matchesAnyModel(body.model, deniedModels);
+  const blockedByKey =
+    keyBlocksModel(
+      targetCheck.slug,
+      targetCheck.upstreamId,
+      targetCheck.publicId,
+    ) || aliasDenied;
   if (blockedByKey) {
     return errorResponse(
       403,
@@ -1856,22 +2184,37 @@ async function dispatchMessages(
   // Route auxiliary/compaction traffic to a cheaper configured model.
   let routeSlug = routedModelForClass(body.model, meta.requestClass);
   if (routeSlug !== body.model) {
+    const routeExact =
+      catalog.bySlug.get(routeSlug) ?? catalog.byUpstreamId.get(routeSlug);
+    const routeMapped = routeExact
+      ? undefined
+      : resolveModelRequestMap(routeSlug);
     const routeModel = resolveRequestedModel(
       catalog,
       routeSlug,
       exposureMode,
       publicIds,
     );
+    const routeTarget = routeModel
+      ? {
+          slug: routeModel.slug,
+          upstreamId: routeModel.upstreamId,
+          publicId: publicIdForModel(routeModel),
+        }
+      : {
+          slug: routeMapped ?? routeSlug,
+          upstreamId: routeMapped ?? routeSlug,
+          publicId: routeMapped ?? routeSlug,
+        };
     const routeAllowed =
       !hidden.has(routeSlug) &&
+      !(routeMapped !== undefined && hidden.has(routeMapped)) &&
       !(routeModel && hidden.has(routeModel.slug)) &&
-      (routeModel
-        ? !keyBlocksModel(
-            routeModel.slug,
-            routeModel.upstreamId,
-            publicIdForModel(routeModel),
-          )
-        : !keyBlocksModel(routeSlug, routeSlug, routeSlug));
+      !keyBlocksModel(
+        routeTarget.slug,
+        routeTarget.upstreamId,
+        routeTarget.publicId,
+      );
     if (!routeAllowed) routeSlug = body.model;
   }
   const callBody = routeSlug === body.model ? body : { ...body, model: routeSlug };
@@ -2010,6 +2353,10 @@ async function dispatchMessages(
 
     // Retry the same attempt while no stream has started yet.
     for (let tryIndex = 0; tryIndex < maxTries; tryIndex++) {
+      const attemptSpan = startUpstreamSpan({
+        provider: attempt.provider.name,
+        model: attempt.upstreamId,
+      });
       try {
         result =
           mode === "anthropic"
@@ -2030,6 +2377,12 @@ async function dispatchMessages(
                 sharedServerToolState,
                 requestWebTools,
               );
+        attemptSpan.end(result.status, true);
+        recordUpstreamAttempt({
+          provider: attempt.provider.name,
+          model: attempt.upstreamId,
+          status: result.status,
+        });
         attemptError = null;
         break;
       } catch (err) {
@@ -2041,6 +2394,12 @@ async function dispatchMessages(
                 502,
                 true,
               );
+        attemptSpan.end(upstreamErr.status, false);
+        recordUpstreamAttempt({
+          provider: attempt.provider.name,
+          model: attempt.upstreamId,
+          status: upstreamErr.status,
+        });
         attemptError = upstreamErr;
         lastError = upstreamErr;
 
@@ -2104,7 +2463,7 @@ async function dispatchMessages(
         });
       }
 
-      const stream = wrapWithLogging(established.stream, outcome, (ok) => {
+      const stream = wrapWithLogging(established.stream, outcome, (ok, kind) => {
         established.abort?.clear();
         releaseSlot();
         logEntry(
@@ -2121,6 +2480,7 @@ async function dispatchMessages(
           false,
           attempt.slug,
         );
+        slot.onStreamFinalize?.(ok, kind);
       });
 
       slot.streaming = true;
@@ -2238,7 +2598,9 @@ export async function countTokens(
           headers,
           body: JSON.stringify({ ...body, model: attempt.upstreamId }),
           signal: abort.signal,
+          redirect: "manual",
         });
+        if (res.status >= 300 && res.status < 400) continue;
         if (!res.ok) continue;
         const json = (await res.json()) as Dict;
         if (typeof json?.input_tokens === "number") return json.input_tokens;

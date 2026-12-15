@@ -6,6 +6,8 @@ Requires **Bun >= 1.2** (`bun.lock` uses the text lockfile format introduced in 
 
 It ships with a **dark monochrome dashboard** at `/` (Space Grotesk + Geist, inline Lucide-style icons, vanilla JS — no frameworks, no build step).
 
+> **Start here:** new to Relay? Follow [docs/getting-started.md](docs/getting-started.md) for the first-run walkthrough (install → provider → catalog → exposure → clients → delivery → first request). The [docs index](docs/README.md) links the managed-deployment guide ([docs/claude-desktop-mdm.md](docs/claude-desktop-mdm.md)), the troubleshooting matrix ([docs/troubleshooting.md](docs/troubleshooting.md)), and the [roadmap](docs/planned-features.md).
+
 ```
 Claude Desktop ──▶ /v1/messages ──▶ resolve slug ──┬─▶ anthropic-mode → Anthropic /messages (SSE passthrough)
                                                    ├─▶ open-weight/OpenAI → /chat/completions (translated to Anthropic SSE)
@@ -16,18 +18,24 @@ Claude Desktop ──▶ /v1/messages ──▶ resolve slug ──┬─▶ ant
 
 - **Anthropic-compatible API** — `/v1/models`, `/v1/messages`, `/v1/messages/count_tokens`.
 - **Wire fidelity** — forwards `anthropic-*` request headers (`anthropic-beta`, `anthropic-version`) verbatim to native upstreams, returns non-retryable upstream error bodies unchanged (except a provider-key 401, which is rewritten to `502 authentication_error` — see **Notes**), preserves thinking blocks, and reports cache/usage fields.
-- **Client keys & scopes** — create hashed per-client keys with model allow-lists, expiry, and revoke; inference/admin scopes; logs are attributed per key.
-- **Encryption at rest** — provider API keys are encrypted with AES-256-GCM when `ROUTER_ENCRYPTION_KEY` is set; only masked hints leave the server.
-- **Safety rails** — per-key rate limiting, upstream timeouts with client-abort propagation, payload caps, log retention, `/readyz`, and graceful SIGTERM shutdown.
-- **Cost & budgets** — per-request cost estimates from an editable price table, per-key budgets (daily/monthly/total) that return `402 billing_error` at the cap.
-- **Response cache** — optional exact-match cache for non-streaming requests, tenant-scoped by key, with TTL and manual clear.
-- **Request-class routing** — route `x-claude-code-request-class: auxiliary` / `compaction` traffic to a cheaper configured model, respecting key allow-lists.
-- **Prometheus metrics** — `/metrics` exposes request/error/cache/fallback/token/cost counters plus per-model, per-provider, and per-status series.
-- **OTLP trace export** — optional, no-dependency OTLP/HTTP JSON spans for HTTP requests (method, path, status, request id, principal, policy), linked to inbound W3C `traceparent`; off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+- **Client keys & scopes** — create hashed per-client keys with model allow **and deny** globs, expiry, per-key RPM, budgets, and an explicit managed-config delivery capability; `PATCH` to edit, `POST …/rotate` to roll the secret once (old secret dies immediately); inference/admin scopes; logs are attributed per key.
+- **Managed config delivery capability** — `/managed/settings` and `/managed/desktop-profile` require `config_delivery` on the key (admin UI *Allow managed config delivery*) or an admin/OIDC-admin/master credential; plain inference keys get `403 permission_error`. `/desktop/bootstrap` accepts the bootstrap token or an admin credential only when `require_token` is true — an inference key never works there.
+- **Encryption at rest** — provider API keys, the bootstrap static key, the bootstrap token, and the OIDC client secret are encrypted with AES-256-GCM when `ROUTER_ENCRYPTION_KEY` is set; only masked hints leave the server. Startup reports plaintext/undecryptable stored secrets (counts and setting names only, never values).
+- **Safety rails** — per-key (or global `RATE_LIMIT_RPM`) rate limiting, upstream timeouts with client-abort propagation, stream idle timeout (`STREAM_IDLE_TIMEOUT_MS`) and SSE buffer cap (`MAX_SSE_BUFFER_BYTES`), payload caps, log retention, `/readyz` (database readable **and** writable), and graceful SIGTERM shutdown.
+- **Stream correctness** — a clean upstream EOF without `message_stop` / `finish_reason` / `[DONE]` is an **error** (no silent truncated success); every SSE path enforces the buffer cap and backpressure and marks failed streams `ok = 0` in logs and metrics.
+- **Cost & budgets** — per-request cost estimates from an editable price table including cache read/write token pricing (default 0.1× / 1.25× input, per-model overridable); per-key budgets (daily/monthly/total) that return `402 billing_error` at the cap, backed by a durable spend ledger that survives log pruning/clearing.
+- **Prometheus metrics** — `/metrics` exposes client requests vs. upstream attempts, inflight/concurrency-rejected, stream errors/bytes, a request-duration histogram, cache gauges, and per-model, per-provider, and per-status series.
+- **OTLP trace export** — optional, no-dependency OTLP/HTTP JSON spans for HTTP requests (method, path, status, request id, principal, policy), linked to inbound W3C `traceparent`; the request span stays open until a streaming response finishes and each upstream attempt is a child span; off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+- **First-run onboarding** — `GET /admin/onboarding` computes readiness steps (provider, models, client key, Claude exposure, Desktop delivery, first successful request) and the dashboard Overview renders them as **Get started**.
+- **Model request map** — admin-defined `alias → catalog/upstream target` mappings (`GET/POST /admin/model-map`) so clients can ask for a stable name; exact catalog IDs still win and mapped targets still respect hidden flags and key/policy allow-deny.
+- **Access explainer** — `POST /admin/access/explain` answers "why is this model allowed/denied" for a client key or OIDC email/groups, with per-model verdicts, reasons, and matched policy/default-deny.
+- **Backups & readiness** — online `VACUUM INTO` snapshots via `GET/POST/DELETE /admin/backups` and `scripts/backup.ts` (integrity-checked, retention via `BACKUP_RETENTION_COUNT`), manual restore guidance, and a `/readyz` probe that verifies DB writability.
 - **Resilience** — per-attempt retries with exponential backoff + jitter, per-provider circuit breakers with cooldowns, and an optional global in-flight cap.
 - **Provider key pools** — multiple keys per provider, round-robin selection, automatic quarantine of a key that returns 401/403/429.
 - **OpenAI-compatible ingress** — `POST /v1/chat/completions` (stream + non-stream) for Cursor and other OpenAI clients.
 - **Claude Desktop model exposure** — toggle `claude-*` aliases for all discovered models or a selected (visible) subset, so open-weight models appear in Claude Desktop/Code.
+- **Response cache** — optional exact-match cache for non-streaming requests, tenant-scoped by key, with TTL and manual clear.
+- **Request-class routing** — route `x-claude-code-request-class: auxiliary` / `compaction` traffic to a cheaper configured model, respecting key allow-lists.
 - **Shared state** — optional Valkey/Redis for the model catalog and rate-limit counters (Bun's native Redis client, no extra dependency).
 - **Hardening & CI** — security headers, configurable CORS, login throttling, secure cookies, GitHub Actions CI, docker-compose, and a load-test script.
 - **Dual-mode routing** — `claude-*` models proxied to the Anthropic `/messages` endpoint when the provider is `type: "anthropic"`, or when a `commandcode` provider's resolved upstream model ID contains `claude`; all other models (including `claude-*` on `openai`/`ollama` providers) are translated to OpenAI Chat Completions and streamed back as valid Anthropic SSE.
@@ -39,7 +47,7 @@ Claude Desktop ──▶ /v1/messages ──▶ resolve slug ──┬─▶ ant
 
 ## Roadmap
 
-See [docs/planned-features.md](docs/planned-features.md) for the research-backed plan: enterprise OIDC/SSO gateway sign-in, helper-script credentials, Claude Desktop model discovery metadata (`anthropic_family_tier`, `is_family_default`), group→model policies, and the tools/MCP boundary.
+See [docs/planned-features.md](docs/planned-features.md) for the research-backed plan and implementation status: enterprise OIDC/SSO gateway sign-in, helper-script credentials, Claude Desktop model discovery metadata (`anthropic_family_tier`, `is_family_default`), group→model policies, the tools/MCP boundary, and §7 for the implemented hardening/operations work (config-delivery capability, key lifecycle, onboarding, model map, access explainer, backups/readiness, observability, durable spend ledger, cache-token pricing).
 
 ## Quick start
 
@@ -55,6 +63,8 @@ Open the dashboard at **http://localhost:4000/** and sign in with your `ROUTER_M
 
 If `ROUTER_MASTER_KEY` is not set, a temporary key is generated and printed at startup (the dashboard shows a warning so you remember to set a stable one).
 
+For the full first-run walkthrough (provider → catalog → model exposure → client key → delivery choice → first request) see [docs/getting-started.md](docs/getting-started.md).
+
 ### Environment
 
 | Variable | Default | Description |
@@ -69,14 +79,17 @@ If `ROUTER_MASTER_KEY` is not set, a temporary key is generated and printed at s
 | `MAX_BODY_BYTES` | `10485760` | Max request body size (10 MB). |
 | `MAX_MESSAGES` | `1000` | Max messages per request. |
 | `UPSTREAM_TIMEOUT_MS` | `120000` | Upstream connect/first-byte timeout. |
-| `RATE_LIMIT_RPM` | `0` | Per-key requests/minute (0 = unlimited). |
+| `STREAM_IDLE_TIMEOUT_MS` | `120000` | Abort a streaming response when no upstream bytes arrive within this window (`0` disables). Emits an SSE `error` event (`idle timeout`) and marks the log `ok = 0`. |
+| `MAX_SSE_BUFFER_BYTES` | `16777216` | Residual SSE buffer ceiling (16 MiB) before a stream is aborted (`SSE buffer exceeded maximum size of N bytes`). |
+| `RATE_LIMIT_RPM` | `0` | Global requests/minute per key (`0` = unlimited). A key with its own `rpm` uses that instead. |
 | `LOG_RETENTION_DAYS` | `30` | Prune logs older than N days (0 = keep). |
 | `LOG_MAX_ROWS` | `0` | Keep at most N log rows (0 = unlimited). |
 | `AUDIT_MAX_ROWS` | `50000` | Keep at most N audit rows (0 = unlimited). |
+| `BACKUP_RETENTION_COUNT` | `7` | Online snapshots kept under `DATA_DIR/backups` (`0` = keep all; pruning disabled). |
 | `RESPONSE_CACHE_TTL_MS` | `0` | Exact response cache TTL (0 = disabled). |
 | `RESPONSE_CACHE_MAX_ENTRIES` | `1000` | Max cached responses (LRU-evicted). |
 | `RESPONSE_CACHE_MAX_BYTES` | `33554432` | Max bytes held by the response cache (32 MB). |
-| `ROUTER_ENCRYPTION_KEY` | — | Enables AES-256-GCM encryption of provider keys at rest. |
+| `ROUTER_ENCRYPTION_KEY` | — | Enables AES-256-GCM encryption at rest for provider keys **and** settings-backed secrets (bootstrap static key, bootstrap token, `OIDC_CLIENT_SECRET`). Startup warns about plaintext/undecryptable stored secrets by count and setting name only. |
 | `METRICS_TOKEN` | — | If set, `/metrics` requires `x-metrics-token` or `Authorization: Bearer`. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | OTLP/HTTP collector base URL; enables trace export. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | — | Optional full traces URL override (instead of `<endpoint>/v1/traces`). |
@@ -101,7 +114,7 @@ If `ROUTER_MASTER_KEY` is not set, a temporary key is generated and printed at s
 | `TAVILY_API_KEY` | — | Tavily API key. |
 | `WEB_SEARCH_MAX_USES` | `5` | Default `web_search` calls per request when the tool omits `max_uses` (capped at 20). |
 | `WEB_SEARCH_BUILTIN_ENDPOINT` / `WEB_SEARCH_BUILTIN_FALLBACK_ENDPOINT` | DuckDuckGo HTML / Lite | Optional overrides for the keyless builtin search endpoint (self-hosting/testing). |
-| `OIDC_ISSUER` | — | OIDC issuer URL (without `/.well-known/...`). Enables SSO when set with an audience. |
+| `OIDC_ISSUER` | — | OIDC issuer URL (without `/.well-known/...`). Enables SSO when set with an audience. Discovery and JWKS fetches reject redirects, and OIDC endpoints (authorization/token/userinfo) must be HTTPS — loopback `http://127.0.0.1` is allowed for local dev. |
 | `OIDC_AUDIENCE` | — | Allowed token audience(s), comma/space-separated. If unset, defaults to `OIDC_CLIENT_ID`. |
 | `OIDC_CLIENT_ID` | — | Client ID used for dashboard SSO authorization-code + PKCE login. |
 | `OIDC_CLIENT_SECRET` | — | Optional client secret for the dashboard login token exchange (never required for Desktop's public-client tokens). |
@@ -133,10 +146,57 @@ Instead of sharing the master key, create scoped client keys in the dashboard (*
 ```bash
 curl -X POST http://localhost:4000/admin/keys \
   -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
-  -d '{"name":"laptop","scope":"inference","allowed_models":["claude-*","glm-*"],"expires_in_days":30}'
+  -d '{
+    "name": "laptop",
+    "scope": "inference",
+    "allowed_models": ["claude-*", "glm-*"],
+    "denied_models": ["claude-opus-*"],
+    "rpm": 60,
+    "budget_usd": 25,
+    "budget_period": "monthly",
+    "config_delivery": false,
+    "expires_in_days": 30
+  }'
 ```
 
-The response contains the full `secret` **once**; only its SHA-256 hash and a prefix are stored. Keys can be scoped `inference` (only `/v1/*`) or `admin` (also admin API). `allowed_models` accepts globs (`*`); empty means all models. Optional `budget_usd` + `budget_period` (`daily`/`monthly`/`total`) block requests with `402 billing_error` once spend reaches the cap. Revoke with `DELETE /admin/keys/:id`. Hidden models are a **catalog/discovery visibility filter**, not authorization: hiding a model removes it from `/v1/models` and rejects it in normal exposure modes, but it is bypassed when `claude_exposure` is `"all"` (which intentionally exposes every discovered model). Hiding is not a security boundary — enforce access with key `allowed_models` and OIDC policy `allowed_models`/`deny_models`. Logs show the calling key name.
+The response contains the full `secret` **once**; only its SHA-256 hash and a prefix are stored. Both snake_case and camelCase field names are accepted. Keys can be scoped `inference` (only `/v1/*`) or `admin` (also admin API). Fields:
+
+- `allowed_models` / `denied_models`: globs (`*`); empty `allowed_models` means all models, and `denied_models` always wins over the allow-list.
+- `expires_at` / `expiresAt` (ISO timestamp or `null`) or `expires_in_days`.
+- `rpm`: per-key requests/minute (`0` falls back to the global `RATE_LIMIT_RPM`). Over the limit returns `429 rate_limit_error` with `Retry-After`.
+- `budget_usd` + `budget_period` (`daily`/`monthly`/`total`): block requests with `402 billing_error` once spend reaches the cap.
+- `config_delivery`: lets the key read gateway-managed configuration — see below.
+
+**Managed config delivery is a separate capability.** `/managed/settings` and `/managed/desktop-profile` accept the master key, an admin-scope key, an OIDC principal with `"admin": true`, or an inference key with `config_delivery: true` (admin UI: **Allow managed config delivery**). A plain inference key gets `403 permission_error` (`credential is not authorized to read managed configuration`). The policy document can carry secrets (MCP `headers`/`env`, `claudeCodeSettings.env`), so a chat key should not be able to fetch it. `/desktop/bootstrap` is stricter still: token or admin credential only.
+
+**Lifecycle:** edit any subset of fields with `PATCH /admin/keys/:id` (budget, model globs, expiry, `rpm`, `config_delivery`, name) — changes apply immediately. `POST /admin/keys/:id/rotate` replaces the secret and returns the new one once; the old secret stops working immediately. Revoke with `DELETE /admin/keys/:id`. Secret resolution is cached for 30 s with local invalidation on every key mutation, so a rotation/revocation is effective at once on this instance and within 30 s for a key row changed directly in SQL.
+
+Hidden models are a **catalog/discovery visibility filter**, not authorization: hiding a model removes it from `/v1/models` and rejects it in normal exposure modes, but it is bypassed when `claude_exposure` is `"all"` (which intentionally exposes every discovered model). Hiding is not a security boundary — enforce access with key `allowed_models`/`denied_models` and OIDC policy `allowed_models`/`deny_models`. Logs show the calling key name.
+
+### Model request map
+
+Admins can map a client-facing name to a catalog slug or upstream model ID without touching keys (`GET/POST /admin/model-map`, up to 2000 entries; **Settings → Model request map**):
+
+```bash
+curl -X POST http://localhost:4000/admin/model-map \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{"map":{"fast-model":"claude-haiku-4-5"}}'
+```
+
+Aliases are lowercased and matched case-insensitively. An exact catalog ID (or upstream ID) always wins over a map entry; a mapped target still respects hidden flags and the key/policy allow-deny lists (a mapped hidden target is `404`, a target blocked by the key is `403`), and unknown names pass through unchanged. Responses echo the requested model; logs record `model` (requested) and `upstream_model` (target); cost is priced against the target.
+
+### Access explainer
+
+`POST /admin/access/explain` (**Enterprise → Access explainer**) explains effective model access using the same enforcement helpers as `/v1/models` and `/v1/messages`:
+
+```bash
+curl -X POST http://localhost:4000/admin/access/explain \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{"key_id":"<id>","models":["claude-sonnet-4-6","glm-4.6"]}'
+# or: {"email":"dev@acme.test","groups":["eng"],"model":"claude-sonnet-4-6"}
+```
+
+Response: `{ ok, identity, key, policy, verdicts }`. `identity.kind` is `key` or `oidc`; `key` reports `found`/`status`/`allowedModels`/`deniedModels`/`configDelivery`/`budget…`; `policy` reports `matched`, `index`, `name`, `admin`, `allowedModels`, `deniedModels`, `budgetUsd`, `budgetPeriod`, `defaultDeny`, and `reason` (`no_matching_policy` on default-deny). Each verdict has `model`, `allowed`, `status` (200/401/403/404), `visible`, `hidden`, `reasons` (e.g. `not_in_allowed_models`, `denied_by_deny_list`, `key_revoked`, `key_expired`, `key_not_found`), and `mappedTo`/`resolvedModel` when a request-map alias applies.
 
 ## API
 
@@ -191,9 +251,9 @@ Returns token counts so Claude Desktop’s context bar works instead of 404ing. 
 
 - `GET /health` — liveness + version/uptime.
 - `GET /livez` — process is up.
-- `GET /readyz` — database reachable (`200`, else `503`).
+- `GET /readyz` — database readable **and** writable: answers `200` with `checks: {database: "ok", writable: "ok"}` after `SELECT 1` plus a non-destructive write probe (`BEGIN IMMEDIATE` + `ROLLBACK`) and a write check on `DATA_DIR`; returns `503` with `checks` and `error` when the database is unreachable, locked, read-only, or `DATA_DIR` is not writable. Docker's `HEALTHCHECK` polls `/readyz`.
 - `GET /metrics` — Prometheus text exposition (open unless `METRICS_TOKEN` is set).
-- **OTLP traces** — when `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set, Relay buffers up to 1024 HTTP spans, flushes every 5 s or 64 spans, and POSTs OTLP/HTTP JSON to the collector. Inbound `traceparent` headers are honored; spans carry `http.*`, `relay.request_id`, `enduser.id`, `relay.principal_email`, `relay.auth_scope`, and `relay.policy`. Export failures warn once and never fail requests.
+- **OTLP traces** — when `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set, Relay buffers up to 1024 HTTP spans, flushes every 5 s or 64 spans, and POSTs OTLP/HTTP JSON to the collector. Inbound `traceparent` headers are honored; spans carry `http.*`, `relay.request_id`, `enduser.id`, `relay.principal_email`, `relay.auth_scope`, and `relay.policy`. A streaming request's span stays open until the SSE body finishes (a truncated stream exports it failed with `relay.stream.error=true`), and each upstream attempt is a child span (`upstream attempt`, with `relay.upstream.provider`, `relay.upstream.model`, `relay.upstream.duration_ms`). Export failures warn once and never fail requests.
 
 ```json
 { "status": "ok", "version": "1.0.0", "uptime": 42 }
@@ -243,7 +303,7 @@ For Claude Desktop's **Helper script** credential kind, point `inferenceCredenti
 
 Claude Desktop's **`external-idp`** credential kind sends the IdP token to the gateway as `Authorization: Bearer`. In the managed profile use `"inferenceCredentialKind": "external-idp"` with `"inferenceIdpOidc": {"clientId": "...", "issuer": "https://idp.example.com", "scopes": "openid profile email"}` (the older `inferenceGatewayOidc` key is a deprecated alias); Desktop requires HTTPS IdP endpoints. Relay validates the token locally — no client secret, no token exchange:
 
-- OIDC discovery (`<issuer>/.well-known/openid-configuration`) and JWKS fetch, cached for 1 h (refetched once on an unknown key).
+- OIDC discovery (`<issuer>/.well-known/openid-configuration`) and JWKS fetch, cached for 1 h (refetched once on an unknown key). Fetches reject redirects (`redirect: "manual"`), and the discovered authorization/token/userinfo endpoints must be HTTPS — loopback `http://127.0.0.1` is accepted for local dev/test IdPs.
 - Signature verified with WebCrypto (`RS256`/`RS384`/`RS512`, `ES256`/`ES384`/`ES512`); `iss`, `aud` checked, `exp` checked with 5 s skew and `nbf` with 60 s skew.
 - Claims mapped to **group → model policies**; access is **default-deny** (unlike a manually created client key, an SSO principal with no matching policy gets no models).
 - `/v1/models` is filtered to the policy's `allowed_models`; disallowed models return `403 permission_error` on `/v1/messages` and `404` on `/v1/models/:id`.
@@ -273,24 +333,29 @@ When Claude Desktop is configured with `inferenceCredentialKind: "interactive"` 
 - `GET /.well-known/oauth-authorization-server` — advertises `device_authorization_endpoint`, `token_endpoint`, and `revocation_endpoint`.
 - `POST /oauth/device_authorization` — returns `device_code`, `user_code`, `verification_uri` (`<PUBLIC_URL>/device`), `verification_uri_complete`, `expires_in` (600 s), and `interval` (5 s).
 - Open `/device`, sign in (master key or SSO admin), and approve the code. Approval issues a scoped Relay client key (`sk-relay-…`, 1 h expiry) with the approver's model allow-list; `POST /oauth/token` returns `access_token` + `refresh_token` (30 d).
-- `POST /oauth/token` with `grant_type=refresh_token` rotates both tokens and revokes the previous key; `POST /oauth/revoke` revokes an access key or refresh token.
+- `POST /oauth/token` with `grant_type=refresh_token` rotates both tokens and revokes the previous key; `POST /oauth/revoke` revokes an access key or refresh token (and the refresh family it belongs to). Refresh tokens belong to a **family** per login: replaying a rotated token is treated as compromise and revokes every access key and refresh token in that family (`invalid_grant`, "refresh token reuse detected"), and a family expires 30 days after the original login regardless of rotations.
+- Rate limits: `POST /oauth/device_authorization` 30/min per IP, `POST /oauth/token` 120/min per IP → `429` with `{"error":"slow_down","error_description":"too many token requests","retry_after":N}` and a `Retry-After` header. Failed token attempts are audit-sampled to at most one `oauth.token` failure row per IP per minute (issuance/revocation are always audited).
 - Pending device requests live in process memory (single-instance), so a restart cancels in-flight logins.
 
 ## Claude Desktop deployment guide
 
 See [docs/claude-desktop-mdm.md](docs/claude-desktop-mdm.md) for managed profile
 examples for static keys, helper scripts, OIDC, and device-flow sign-in, plus
-session/model settings and the MCP boundary.
+session/model settings and the MCP boundary. The central bootstrap server,
+config-delivery capability, Test as device, and rollout checklist are covered
+there; see [docs/getting-started.md](docs/getting-started.md) for a first run
+and [docs/troubleshooting.md](docs/troubleshooting.md) for 401/403/404/402,
+bootstrap, stream, readiness, and backup symptoms.
 
 ## Enterprise policy (MCP, skills, plugins, managed settings)
 
 **Dashboard → Enterprise** centrally stores an org-wide policy for managed MCP servers, local-MCP restrictions, skills/plugin toggles, and advanced Claude Code managed settings. It is delivered through three supported surfaces:
 
-- **Claude Code / Code sessions:** `GET <gateway>/managed/settings` (authenticated like `/v1/*` with master key, client key, or OIDC token; supports `If-None-Match`/ETag and `no-store`) returns `{ settings: {...} }` in the Claude Code managed-settings shape (`managedMcpServers` keyed by name with `type`, `disableLocalMcpServers`, `allowManagedMcpServersOnly`, `disableBundledSkills`, `disableSkillShellExecution`, `skillOverrides`, plus any raw `claudeCodeSettings` such as `permissions`, `env`, `hooks`, `enabledPlugins`, `extraKnownMarketplaces`, `allowedMcpServers`/`deniedMcpServers`). Claude Code sessions using the gateway pull this automatically — no per-device editing.
-- **Claude Desktop 3P bootstrap server:** configure **Enterprise → Desktop bootstrap server (3P)** (`GET/POST /admin/bootstrap-config`). Relay serves `GET <gateway>/desktop/bootstrap` — the flat Claude Desktop 3P managed config document (inference/gateway settings, credentials, models, enterprise MCP servers/skills/plugins/Claude Code settings, ETag/304). Each device only needs a minimal local bootstrap snippet (`deploymentMode: "3p"`, `disableDeploymentModeChooser: true`, `bootstrapEnabled: true`, `bootstrapUrl`, `trustBootstrapDelivery: true`, `bootstrapHeaders: {"X-Relay-Bootstrap-Token": "…"}`), which can be deployed once via MDM/script. Desktop fetches and re-applies everything else centrally. The bootstrap token is generated/rotated in the admin API/UI and shown once; the endpoint also accepts normal gateway auth when token auth is disabled. Use HTTPS in production.
-- **Desktop setup config bundle (base64):** the same policy's Desktop managed-profile keys (`managedMcpServers` array with `transport`, `disableBundledSkills`, `userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`, `claudeCodeSettings`, and whitelisted Desktop extras like `orgPluginSettings`/`allowedPluginMarketplaces`) are also embedded in every generated **Desktop setup config** bundle (`POST /admin/desktop-config`) and exposed at `GET <gateway>/managed/desktop-profile` for offline/MDM/CLI applier workflows.
+- **Claude Code / Code sessions:** `GET <gateway>/managed/settings` returns `{ settings: {...} }` in the Claude Code managed-settings shape (`managedMcpServers` keyed by name with `type`, `disableLocalMcpServers`, `allowManagedMcpServersOnly`, `disableBundledSkills`, `disableSkillShellExecution`, `skillOverrides`, plus any raw `claudeCodeSettings` such as `permissions`, `env`, `hooks`, `enabledPlugins`, `extraKnownMarketplaces`, `allowedMcpServers`/`deniedMcpServers`). Supports `If-None-Match`/ETag and `no-store`. **Auth:** master key, admin-scope key, OIDC admin policy, or an inference key with `config_delivery: true`; a plain inference key gets `403 permission_error`. Claude Code sessions using such a key pull this automatically — no per-device editing.
+- **Claude Desktop 3P bootstrap server:** configure **Enterprise → Desktop bootstrap server (3P)** (`GET/POST /admin/bootstrap-config`). Relay serves `GET <gateway>/desktop/bootstrap` — the flat Claude Desktop 3P managed config document (inference/gateway settings, credentials, models, enterprise MCP servers/skills/plugins/Claude Code settings, ETag/304). Each device only needs a minimal local bootstrap snippet (`deploymentMode: "3p"`, `disableDeploymentModeChooser: true`, `bootstrapEnabled: true`, `bootstrapUrl`, `trustBootstrapDelivery: true`, `bootstrapHeaders: {"X-Relay-Bootstrap-Token": "…"}`), which can be deployed once via MDM/script. Desktop fetches and re-applies everything else centrally. **Auth:** with `require_token: true` (default) the bootstrap token or an admin credential (master key / admin-scope key / OIDC admin) is accepted — never an inference key; `require_token: false` leaves the endpoint open. The token is generated/rotated in the admin API/UI and shown once. `POST /admin/bootstrap-config/test` (**Test as device**) simulates a device fetch and returns `{ok, status, tokenAccepted, profileKeys, modelCount, credentialKind, baseUrl, warnings}`. Use HTTPS in production.
+- **Desktop setup config bundle (base64):** the same policy's Desktop managed-profile keys (`managedMcpServers` array with `transport`, `disableBundledSkills`, `userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`, `claudeCodeSettings`, and whitelisted Desktop extras like `orgPluginSettings`/`allowedPluginMarketplaces`) are also embedded in every generated **Desktop setup config** bundle (`POST /admin/desktop-config`) and exposed at `GET <gateway>/managed/desktop-profile` for offline/MDM/CLI applier workflows (same config-delivery capability check as `/managed/settings`).
 
-Admin API: `GET /admin/bootstrap-config` (safe view, endpoint, minimal local snippet), `POST /admin/bootstrap-config` (save; supports `rotate_token: true`, returns a new token once), `GET /admin/enterprise-policy` (returns `policy`, `derived.claudeCodeSettings`, `derived.desktopProfile`, and the `/managed/settings` endpoint), `POST /admin/enterprise-policy` (validate & save; accepts `{policy}` or the policy object), `DELETE /admin/enterprise-policy` (reset). Policy and bootstrap configs may include MCP `headers`/`env` secrets or a static client key — treat them as sensitive; `/desktop/bootstrap` and `/managed/*` require valid auth (bootstrap token or gateway credential).
+Admin API: `GET /admin/bootstrap-config` (safe view, endpoint, minimal local snippet), `POST /admin/bootstrap-config` (save; supports `rotate_token: true`, returns a new token once), `POST /admin/bootstrap-config/test` (test as device), `GET /admin/enterprise-policy` (returns `policy`, `derived.claudeCodeSettings`, `derived.desktopProfile`, and the `/managed/settings` endpoint), `POST /admin/enterprise-policy` (validate & save; accepts `{policy}` or the policy object), `DELETE /admin/enterprise-policy` (reset). Policy and bootstrap configs may include MCP `headers`/`env` secrets or a static client key — treat them as sensitive; `/desktop/bootstrap` and `/managed/*` require valid auth as described above.
 
 ## Desktop setup config (base64)
 
@@ -331,14 +396,14 @@ Models are discovered from `GET <base_url>/models` (Ollama falls back to `/api/t
 
 ## Dashboard
 
-- **Overview** — request totals, success rate, average latency, token usage, top models, status mix, discovery errors.
+- **Overview** — request totals, success rate, average latency, token usage, top models, status mix, discovery errors, and the **Get started** onboarding checklist (`GET /admin/onboarding`: provider, models, client key, Claude exposure, optional Desktop delivery, first successful request).
 - **Providers & Keys** — add/edit/delete upstreams, toggle enabled, reorder routing priority, **Test connection**, and manage per-provider **key pools** (add/delete, masked hints, cooldown status). Keys are write-only in the UI.
-- **Clients** — create/revoke client keys with scope, expiry, model globs, and spend/budget; the secret is shown once.
+- **Clients** — create/edit/rotate/revoke client keys with scope, expiry, model allow/deny globs, per-key RPM, spend/budget, and **Allow managed config delivery** (`config_delivery`); the secret is shown once (again after a rotate).
 - **Catalog** — every discovered model, grouped by provider; search, per-group **Show all / Hide all**, per-model visibility toggle, and inline **Test** ping.
-- **Logs** — live SSE stream plus server-side search (model/error/key), provider and status filters, "include test traffic", cursor pagination ("Load older"), CSV export, and a detail view with the upstream error body.
-- **Analytics** — request/error volume and average latency charts over 24h / 7d / 30d.
-- **Settings** — reorderable fallback chain, editable model pricing (USD per 1M tokens), response-cache controls, request-class routing (auxiliary/compaction → cheap model), and **Desktop setup config** (base64 bundle generator).
-- **Enterprise** — org-wide managed MCP servers (HTTP/SSE/stdio + tool policies), local-MCP restrictions, skill/plugin controls, advanced Claude Code managed settings, Desktop profile extras, derived preview, the `/managed/settings` endpoint URL, and the **Desktop bootstrap server (3P)** card (credential kind, models, base URL, token rotation, minimal local bootstrap snippet).
+- **Logs** — live SSE stream (resumable: `after` / `Last-Event-ID` backfill, `ready` frame with a retry hint so reconnects are lossless) plus server-side search (model/error/key), provider and status filters, "include test traffic", cursor pagination ("Load older"), CSV export, keyboard-navigable detail view with the upstream error body.
+- **Analytics** — request/error volume and average latency charts over 24h / 7d / 30d (with accessible chart summaries), plus **Spend & blocked breakdown** (`GET /admin/stats/breakdown?hours=24&group_by=key|policy|model`).
+- **Settings** — reorderable fallback chain, editable model pricing (USD per 1M tokens, cache read/write tokens priced at 0.1× / 1.25× input by default), response-cache controls, request-class routing (auxiliary/compaction → cheap model), **Model request map** (`/admin/model-map`), and **Desktop setup config** (base64 bundle generator).
+- **Enterprise** — org-wide managed MCP servers (HTTP/SSE/stdio + tool policies), local-MCP restrictions, skill/plugin controls, advanced Claude Code managed settings, Desktop profile extras, derived preview, the `/managed/settings` endpoint URL, the **Access explainer** (`POST /admin/access/explain`), and the **Desktop bootstrap server (3P)** card (credential kind, models, base URL, token rotation, minimal local bootstrap snippet, **Test as device**).
 - Mobile-friendly: the sidebar collapses behind a menu toggle below 820px.
 
 ### Admin API
@@ -347,15 +412,23 @@ All under `/admin`, protected by the session cookie, master key, or an admin-sco
 
 | Endpoint | Purpose |
 | --- | --- |
+| `GET /admin/onboarding` | First-run readiness: `ready`, step list with `done`/`detail`/`target`, provider/catalog/key/exposure/delivery counts. |
 | `GET /admin/logs?q=&status=&provider=&model=&before=&limit=&include_test=1` | Filtered, paginated logs (test pings excluded by default). |
 | `GET /admin/logs/:id` | Full log row, including `error_body`. |
 | `GET /admin/logs/export.csv` | CSV export honoring the same filters (up to 10k rows). |
+| `GET /admin/logs/stream?after=<id>` | Live log SSE; `after` or `Last-Event-ID` resumes without gaps (backfills up to 500 missed rows, then streams), each `log` frame carries an `id`, and a `ready` frame advertises `retry: 3000`. |
 | `POST /admin/providers/test` | Probe a saved (`{id}`) or unsaved (`{type,base_url,api_key}`) provider. |
 | `GET /admin/providers/health?minutes=60` | Per-provider request count, success rate, avg latency. |
 | `POST /admin/providers/reorder` | Persist provider priority (`{ids:[…]}`). |
 | `POST /admin/models/visibility/bulk` | Show/hide all models for a provider or a slug list. |
 | `GET /admin/stats/timeseries?hours=24` | Hourly request/error/latency/token/cost buckets. |
-| `PATCH /admin/keys/:id` | Update a key's budget (`{budget_usd, budget_period}`). |
+| `GET /admin/stats/breakdown?hours=24&group_by=key\|policy\|model` | Cost/token/request/error rows per key, policy, or model (hours 1–720) plus `blocked: {budget, policy}` totals for 402/403. |
+| `GET /admin/model-map` / `POST /admin/model-map` | Read or replace the alias → catalog/upstream target map (`{map:{…}}` or a raw object). |
+| `POST /admin/access/explain` | Explain model access for `key_id` or OIDC `email`/`groups` and `model`/`models`: identity, key status, matched policy/default-deny, per-model verdicts and reasons. |
+| `GET /admin/keys` / `POST /admin/keys` | List keys with usage, or create one (`allowed_models`, `denied_models`, `expires_at`/`expires_in_days`, `budget_usd`/`budget_period`, `rpm`, `config_delivery`); secret returned once. |
+| `PATCH /admin/keys/:id` | Partial update of any key field (validated; cache invalidated). |
+| `POST /admin/keys/:id/rotate` | Replace the key's secret and return the new secret once; the old secret stops working immediately. |
+| `DELETE /admin/keys/:id` | Revoke a key. |
 | `POST /admin/cache/clear` | Clear the exact response cache. |
 | `GET/POST /admin/providers/:id/keys` | List or add pooled upstream keys. |
 | `DELETE /admin/providers/keys/:keyId` | Delete a pooled upstream key. |
@@ -363,6 +436,10 @@ All under `/admin`, protected by the session cookie, master key, or an admin-sco
 | `POST /admin/desktop-config/decode` | Validate/decode a base64 desktop setup bundle (`{base64}`). |
 | `GET /admin/bootstrap-config` | Read Desktop 3P bootstrap config, `/desktop/bootstrap` endpoint, and minimal local bootstrap snippet. |
 | `POST /admin/bootstrap-config` | Save bootstrap config (credential kind, models, base URL, token rotation; token returned once). |
+| `POST /admin/bootstrap-config/test` | Test as device: optional `{token}`; runs the same token check + profile build as `GET /desktop/bootstrap` and returns `{ok, status, tokenAccepted, profileKeys, modelCount, credentialKind, baseUrl, warnings}`. |
+| `GET /admin/backups` | List snapshots (`{backups, dir, retentionCount, restoreHint}`), newest first; no absolute paths. |
+| `POST /admin/backups` | Create an online `VACUUM INTO` snapshot (optional `{label}`); integrity-checked and retention-pruned. |
+| `DELETE /admin/backups/:name` | Delete one snapshot by file name (validated; `400` on traversal/invalid names, `404` if missing). |
 | `GET /admin/enterprise-policy` | Read enterprise policy + derived Claude Code/Desktop managed settings + endpoint. |
 | `POST /admin/enterprise-policy` | Validate & save enterprise policy (`{policy}` or raw object). |
 | `DELETE /admin/enterprise-policy` | Reset enterprise policy to empty. |
@@ -385,9 +462,61 @@ docker run -p 4000:4000 \
   relay
 ```
 
-The image exposes port `4000`, persists SQLite under `/data`, and includes a `/health` healthcheck that honors `PORT`. A `docker-compose.yml` is included (`ROUTER_MASTER_KEY=… docker compose up --build`); compose requires `ROUTER_MASTER_KEY` and fails fast if it is unset instead of starting with a temporary key. Compose passes through the documented environment variables (reading values from your shell or a `.env` file next to `docker-compose.yml`) and gives the container a 20 s stop grace period for graceful shutdown.
+The image exposes port `4000`, persists SQLite under `/data`, and includes a `/readyz` healthcheck that honors `PORT` (the probe verifies the database is readable and writable, not just that the process is up). A `docker-compose.yml` is included (`ROUTER_MASTER_KEY=… docker compose up --build`); compose requires `ROUTER_MASTER_KEY` and fails fast if it is unset instead of starting with a temporary key. Compose passes through the documented environment variables (reading values from your shell or a `.env` file next to `docker-compose.yml`), gives the container a 20 s stop grace period for graceful shutdown, and hardens the runtime: read-only root filesystem, `tmpfs: /tmp`, `no-new-privileges`, `cap_drop: ALL`, and JSON-file log rotation (`max-size 10m`, `max-file 3`). Mount the named volume at `/data` (the only writable path besides `/tmp`) or `/readyz` will return `503`.
+
+CI builds the image and smoke-tests a container under those same restrictions — it polls `/readyz` until ready, then `docker stop`s it and asserts exit code `0` (graceful shutdown).
 
 > **On image size:** the runtime is the official `oven/bun` slim image (~90 MB). Bun’s binary is large, so a ~40 MB image is not realistic with a Bun runtime; if you need the smallest possible footprint, swap the runtime stage to `oven/bun:1-distroless`. The app itself adds only `hono` and a few KB of source.
+
+## Backups and readiness
+
+Relay can take consistent **online** SQLite snapshots while it keeps serving
+traffic, and its readiness probe verifies the database is writable.
+
+### Snapshots
+
+```bash
+# via the admin API
+curl -X POST http://localhost:4000/admin/backups \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{"label":"before-upgrade"}'
+curl http://localhost:4000/admin/backups -H "x-api-key: $ROUTER_MASTER_KEY"
+curl -X DELETE http://localhost:4000/admin/backups/<file> -H "x-api-key: $ROUTER_MASTER_KEY"
+
+# via the CLI (same snapshot logic; safe while the server runs)
+bun run scripts/backup.ts --label before-upgrade
+bun run scripts/backup.ts --list
+```
+
+`scripts/backup.ts` prints JSON (`{ ok, backup }` or `{ ok, backups }`), exits
+non-zero on failure, and supports `--label <text>`, `--list`, and `--help`.
+Both paths call `src/backup.ts`:
+
+- `VACUUM INTO` writes a compacted, transactionally consistent copy to a temp
+  file under `DATA_DIR/backups`, which is verified with
+  `PRAGMA integrity_check` before being renamed into place (a partial file is
+  never listed). Snapshot files are named `relay-<timestamp>-<rand>.sqlite`
+  with restricted permissions; metadata returned by the API never exposes
+  absolute paths.
+- **Retention:** the newest `BACKUP_RETENTION_COUNT` snapshots are kept after
+  each create (default `7`; `0` disables automatic pruning). Delete old
+  snapshots explicitly with `DELETE /admin/backups/:name` or your own tooling.
+- Note: like the rest of the bun:sqlite calls in this codebase, backups are
+  synchronous — for a very large database prefer a quiet window or run
+  `scripts/backup.ts` with the server stopped.
+- **Restore is manual** (the API never swaps the live database): stop Relay,
+  keep a copy of the current `router.db` (+ `-wal`/`-shm`), copy
+  `DATA_DIR/backups/<file>` over `DATA_DIR/router.db`, remove
+  `router.db-wal` and `router.db-shm`, then start Relay and confirm
+  `GET /readyz` is `200`. The API returns this hint as `restoreHint`.
+
+### Readiness
+
+`GET /readyz` returns `200` only when the database answers `SELECT 1` **and**
+a non-destructive write probe succeeds (`BEGIN IMMEDIATE` + `ROLLBACK` with a
+fast-fail busy timeout, plus a write-access check on `DATA_DIR`); otherwise it
+returns `503` with `checks: {database, writable}` and an `error`. Docker's
+`HEALTHCHECK` (image and compose) and the CI smoke test poll `/readyz`.
 
 ## Project layout
 
@@ -407,10 +536,13 @@ src/
   middleware.ts     security headers, CORS, login throttle
   catalog.ts        live discovery, slug normalization, 60s cache
   tokens.ts         token estimates
-  pricing.ts        model price table + cost computation
+  pricing.ts        model price table + cost computation (incl. cache read/write token rates)
   cache.ts          exact-match response cache
   routing.ts        request-class routing
-  metrics.ts        Prometheus counters
+  metrics.ts        Prometheus counters + histograms
+  backup.ts         online SQLite snapshots (VACUUM INTO), retention, DB writability probe
+  model-map.ts      admin-defined alias → model request map
+  onboarding.ts     first-run readiness computation
   translate.ts      Anthropic ⇄ OpenAI request/response translation
   server-tools.ts   gateway-side web_search execution + search providers
   desktop-config.ts base64 Claude Desktop setup bundles (encode/decode/merge)
@@ -422,7 +554,11 @@ src/
   routes/v1.ts      /v1/models, /v1/messages, count_tokens
   routes/openai.ts  /v1/chat/completions (OpenAI ingress)
   openai-translate.ts  OpenAI ⇄ Anthropic helpers
-  routes/admin.ts   dashboard JSON API + live log SSE
+  routes/oauth.ts   device flow, token/refresh/revoke, /device page
+  routes/admin.ts   dashboard JSON API + live log SSE + keys + bootstrap config
+  routes/admin-access.ts    /admin/model-map + /admin/access/explain
+  routes/admin-insights.ts  /admin/onboarding + /admin/stats/breakdown
+  routes/admin-ops.ts       /admin/backups
   routes/dashboard.ts  serves the UI at /
   dashboard.html    dark monochrome dashboard
 ```
@@ -433,20 +569,22 @@ src/
 - **Documents/PDFs:** on the OpenAI path, text-source documents become text parts and base64 PDFs become OpenAI `file` parts. Providers that don’t support file inputs will return a visible 400 rather than silently dropping the document. Anthropic-native upstreams receive documents untouched.
 - **Extended thinking:** reasoning content from open-weight reasoning models (`reasoning_content`) is surfaced as Anthropic `thinking` blocks/`thinking_delta`. On the request side, `thinking` is mapped to `reasoning_effort` only for known reasoning model families; other OpenAI providers get no reasoning hint.
 - **Server-side tools** — native Anthropic upstreams forward `web_search`, `safeguards` (unknown keys included), `safeguard_results`, tool IDs, and `anthropic-*` headers unchanged. For OpenAI-compatible upstreams, Relay executes `web_search` itself using the configured backend — by default the keyless **builtin** DuckDuckGo HTML provider (with Lite fallback), or `searxng`, `brave`, `tavily`, or a custom endpoint — with domain allow/block filters, `max_uses`, and `usage.server_tool_use`, returning `server_tool_use` + `web_search_tool_result` blocks in both JSON and streaming; `WEB_SEARCH_PROVIDER=none` or a failed backend returns `web_search_tool_result_error`. If a client tool already uses the same name as the synthetic server function (for example a client tool named `web_search`), the server function is exposed to the upstream as `__relay_web_search` (with `_2`, `_3`, … suffixes if still taken) while client tool names stay unchanged; `tool_choice` targeting a duplicated name refers to the client tool. Server-tool responses bypass the response cache, stop retrying/falling back once a search has run (to avoid duplicate side-effectful searches), keep the seeded input-token estimate when upstreams omit `usage`, and cancel in-flight searches when the client disconnects. Replayed assistant history containing `server_tool_use` / `web_search_tool_result` blocks is folded into readable assistant text (server blocks are not replayed as OpenAI `tool_calls`). Other server tools (e.g. `web_fetch`) remain native/remote-MCP only.
-- **Safety rails:** per-key rate limiting returns `429` with `Retry-After`; upstream fetches time out (`UPSTREAM_TIMEOUT_MS`) and abort when the client disconnects; request bodies are capped at `MAX_BODY_BYTES` and message counts at `MAX_MESSAGES`. Logs are pruned shortly after boot and every 6h by `LOG_RETENTION_DAYS` / `LOG_MAX_ROWS`.
-- **Cost is estimated**, not billed: `input_tokens`/`output_tokens` are priced with explicit overrides (Settings) or approximate built-in family defaults. Treat the dollar figures as guidance and set your real prices in Settings.
-- **Budgets are computed from the `logs` table** (`SUM(cost_usd)` per key within the budget period). Because `pruneLogs` deletes old rows per `LOG_RETENTION_DAYS` / `LOG_MAX_ROWS`, pruning history also reduces recorded spend — budgets can reset once their rows are pruned. Keep retention long enough for your budget period if you rely on hard caps.
+- **Safety rails:** rate limiting uses a key's own `rpm` when set and falls back to the global `RATE_LIMIT_RPM`, returning `429 rate_limit_error` with `Retry-After`; upstream fetches time out (`UPSTREAM_TIMEOUT_MS`) and abort when the client disconnects; streams abort after `STREAM_IDLE_TIMEOUT_MS` of upstream silence and are capped at `MAX_SSE_BUFFER_BYTES` of residual buffer; request bodies are capped at `MAX_BODY_BYTES` and message counts at `MAX_MESSAGES`. Logs are pruned shortly after boot and every 6h by `LOG_RETENTION_DAYS` / `LOG_MAX_ROWS` in chunks that also subtract the deleted rows from the `log_rollups` / `key_usage_rollups` tables (rollups stay consistent without a full rebuild; `rebuildRollups()` is only for upgrades/repair). The audit table is capped by `AUDIT_MAX_ROWS` in chunks too.
+- **Stream termination is a contract:** an upstream stream must end with `message_stop` (Anthropic passthrough) or `finish_reason`/`[DONE]` (translated OpenAI). A clean EOF without a terminal marker, an idle timeout, or an over-cap buffer is reported as an SSE `error` event (`upstream stream ended unexpectedly` / `idle timeout` / `SSE buffer exceeded maximum size of N bytes`) with no synthetic `message_stop`, the request is logged `ok = 0`, and `relay_stream_errors_total` is incremented. Because headers are already sent, the HTTP status stays `200` — clients must treat the SSE `error` event as a failure. All SSE paths (Anthropic passthrough, OpenAI translation, server-tools, OpenAI ingress) enforce the buffer cap and backpressure.
+- **Outbound fetches never follow redirects:** provider discovery (`/models`, Ollama `/api/tags`), inference dispatch, `count_tokens`, OIDC discovery/JWKS/token, and the dashboard OIDC exchange use `redirect: "manual"`. A `3xx` is an error (e.g. `HTTP 302 redirect from <url> is not allowed`, `upstream returned redirect HTTP 302; redirects are not followed`), so credentials are never forwarded to a redirect target. OIDC authorization/token/userinfo endpoints must be HTTPS (loopback HTTP allowed for dev/test IdPs).
+- **Cost is estimated**, not billed: `input_tokens`/`output_tokens` are priced with explicit overrides (Settings) or approximate built-in family defaults. Cache tokens are priced additively — `cache_read_input_tokens` at **0.1×** and `cache_creation_input_tokens` at **1.25×** the input rate by default, overridable per model with `cacheReadUsdPerMtok` / `cacheWriteUsdPerMtok` (`cache_read_usd_per_mtok` / `cache_write_usd_per_mtok` also accepted). Treat the dollar figures as guidance and set your real prices in Settings.
+- **Budgets are durable:** spend is recorded in a `key_spend_ledger` table (UTC buckets `total`, `daily:YYYY-MM-DD`, `monthly:YYYY-MM`) inside the same transaction as the request log insert, and `checkBudget` reads the ledger rather than summing `logs`. Pruning or clearing logs therefore no longer resets recorded spend, and cache-token costs are included at insert time. Existing logs are backfilled into the ledger once on upgrade (marker-guarded, idempotent). Over-budget requests return `402 billing_error` with the spent/budget amounts.
 - **Response cache** is off by default (`RESPONSE_CACHE_TTL_MS=0`), applies only to non-streaming requests, is scoped per client key so tenants never share entries, and is bypassed for requests that include server-side `web_search` tools (they have side effects). Streaming responses are not cached.
 - **Request-class routing** reads `x-claude-code-request-class` (or `x-request-class`). If a class is mapped in Settings but the target model is hidden or outside the key's allow-list, the request falls back to the originally requested model rather than bypassing policy.
-- **Prometheus metrics** are in-process counters since startup (they reset on restart); scrape `/metrics` from your monitoring system and set `METRICS_TOKEN` to require auth.
+- **Prometheus metrics** are in-process counters/gauge snapshots since startup (they reset on restart): `relay_client_requests_total{model,status}` (one per client request) vs `relay_upstream_attempts_total{provider,model,status}` (every retry and fallback attempt), `relay_inflight_requests`, `relay_concurrency_rejected_total`, `relay_stream_errors_total{kind}`, `relay_stream_bytes_total{direction}`, `relay_request_duration_seconds` (histogram with `model` and `stream` labels), `relay_cache_entries`, `relay_cache_bytes`, and `relay_circuit_breaker_state` / `relay_circuit_breaker_failures`. Scrape `/metrics` from your monitoring system and set `METRICS_TOKEN` to require auth.
 - **Multi-instance:** with `REDIS_URL`/`VALKEY_URL` set, the model catalog and per-key RPM counters are shared across replicas. Everything else — SQLite logs, budgets/spend, client/provider key tables, response cache, circuit breakers and concurrency slots — is still per-instance; run a single writer or point replicas at a shared database volume, and expect spend/quota accounting to be per-replica.
 - **Resilience semantics:** retries apply only before a stream starts (429/5xx/network), with full-jitter backoff; a provider that keeps failing trips its breaker after the threshold, and a half-open probe is allowed after the cooldown. Client aborts (499) are never retried or counted against the breaker.
 - **Key pools:** pooled keys are used for both upstream requests and `/models` discovery; a 401/403/429 quarantines that key for 60s. Provider health/cooldown state is in-process, so a restart clears cooldowns.
 - **Upstream vs. router auth errors:** the router's own key failure says `invalid x-api-key`. When an *upstream provider* rejects its key (HTTP 401), the router now returns a `502` `authentication_error` naming that provider (trying other fallbacks first) instead of forwarding the provider's `Invalid 'Authorization' header or token.` body, so it isn't confused with your `ROUTER_MASTER_KEY`.
 - **Provider `Test connection`** sends a minimal authenticated request (with a bogus model), because some providers — Command Code included — serve `/models` publicly. A bad key now shows as `API key rejected (HTTP 401)` instead of a false OK.
 - **Command Code key:** create a Provider API key in Studio → API keys (`https://commandcode.ai/settings/keys`). A CLI login/session token (`user…`) will 401 on `/messages` and `/chat/completions`. `COMMANDCODE_API_KEY` only seeds the default `Command Code` provider when it has no stored key; a credential saved in the dashboard always wins on restart, so startup can never replace it with a stale env value. `user…` tokens are ignored for seeding.
-- **Encryption at rest:** set `ROUTER_ENCRYPTION_KEY` (`openssl rand -hex 32`) to encrypt provider keys with AES-256-GCM. Existing plaintext keys keep working and are encrypted on next edit; rotating the key makes old ciphertext unreadable, so update provider keys after a rotation. The key is never logged.
-- **Performance:** settings, provider list, pricing, and request-class maps are cached in-process (single-instance; set them via the dashboard/API so the cache invalidates). Response-cache entries are capped by count and bytes, metrics cardinality is capped, and SQLite uses a bounded page cache with selective indexes only.
+- **Encryption at rest:** set `ROUTER_ENCRYPTION_KEY` (`openssl rand -hex 32`) to encrypt provider keys and settings-backed secrets (bootstrap static key, bootstrap token, `OIDC_CLIENT_SECRET`) with AES-256-GCM. Existing plaintext keys keep working and are encrypted on next edit; rotating the key makes old ciphertext unreadable, so update those credentials after a rotation. Startup (`store.warnAboutSecretEncryption`) reports plaintext provider credentials and settings secrets by **count and setting name only** — it never logs secret values — and warns when stored ciphertext cannot be decrypted because the key is missing.
+- **Performance and caches:** settings, provider list, pricing, and request-class maps are cached in-process (set them via the dashboard/API so the cache invalidates). Client-key resolution is cached by secret prefix for 30 s and invalidated locally on every key create/update/revoke/rotate; budget spend is cached for 5 s and updated incrementally as requests are logged. Response-cache entries are capped by count and bytes, metrics cardinality is capped, and SQLite uses a bounded page cache with selective indexes only. Rollups (`log_rollups`, `key_usage_rollups`) are maintained incrementally by inserts and pruning, so stats/timeseries queries stay cheap.
 - **Graceful shutdown:** `SIGTERM`/`SIGINT` stop accepting connections, drain in-flight requests, checkpoint the SQLite WAL, then exit (10s force cap). Bun is PID 1 under Docker, so this works with `docker stop`.
 - Provider API keys are stored in the local SQLite database. Treat `data/` as sensitive and mount a private volume in Docker. Client API keys are stored only as SHA-256 hashes plus a prefix.
 - Streaming fallback applies only to the initial upstream response (429/5xx before the stream starts); once bytes are flowing a stream cannot be retried mid-flight.
@@ -454,13 +592,18 @@ src/
 ## Tests
 
 ```bash
-bun test          # unit + integration (mock upstream), no network required
-bun run typecheck # tsc --noEmit; tsconfig includes only src/**/*.ts
+bun test --parallel=1   # unit + integration (mock upstream), no network required
+bun run typecheck       # tsc --noEmit; tsconfig includes only src/**/*.ts
+bunx tsc --noEmit -p tsconfig.tests.json   # backup/perf tests + scripts
 ```
 
-`bun run typecheck` covers `src/**/*.ts` only (see `tsconfig.json` `include`); it does not typecheck `test/` or `scripts/`.
+Tests run with `--parallel=1` because the suites share one SQLite database
+(see `package.json` `test` script and CI). `bun run typecheck` covers
+`src/**/*.ts` only (see `tsconfig.json` `include`); it does not typecheck
+`test/` or `scripts/` — `tsconfig.tests.json` covers the backup/perf suites and
+scripts.
 
-Tests use `bunfig.toml` to preload `test/setup.ts`, which isolates each run to a temp `DATA_DIR` and forces test credentials, so they never touch your real `data/` or `.env`. CI (`.github/workflows/ci.yml`) runs typecheck, tests, and a Docker image build.
+Tests use `bunfig.toml` to preload `test/setup.ts`, which isolates each run to a temp `DATA_DIR` and forces test credentials, so they never touch your real `data/` or `.env`. CI (`.github/workflows/ci.yml`) runs typecheck, the tests/scripts typecheck, `bun test --parallel=1`, a Docker image build, and a container smoke test that waits for `/readyz` and verifies a graceful `docker stop` (exit code 0) under the hardened runtime flags.
 
 ### Load test
 

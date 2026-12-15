@@ -281,6 +281,117 @@ describe("device-flow policy propagation and refresh hardening", () => {
     expect(resolved!.budgetUsd).toBe(0);
   });
 
+  test("replaying a rotated refresh token revokes the entire refresh family", () => {
+    deviceFlow.resetDeviceFlow();
+    const device = deviceFlow.startDeviceAuthorization({
+      verificationUri: "/device",
+    });
+    deviceFlow.approveDevice(device.user_code, {
+      sub: "admin",
+      name: "Admin device session",
+      groups: [],
+      allowedModels: [],
+      scope: "inference",
+    });
+    const first = deviceFlow.pollDeviceToken(device.device_code);
+    const firstResolved = keys.resolveApiKey(first.access_token);
+    expect(firstResolved).not.toBeNull();
+
+    const second = deviceFlow.refreshAccessToken(first.refresh_token);
+    const secondResolved = keys.resolveApiKey(second.access_token);
+    expect(secondResolved).not.toBeNull();
+    // Ordinary rotation already revoked the old access key.
+    expect(keys.resolveApiKey(first.access_token)).toBeNull();
+
+    // Replay of the consumed refresh token is detected as reuse.
+    let reuseError: unknown = null;
+    try {
+      deviceFlow.refreshAccessToken(first.refresh_token);
+    } catch (caught) {
+      reuseError = caught;
+    }
+    expect(reuseError).toBeInstanceOf(deviceFlow.DeviceFlowError);
+    expect(
+      (reuseError as InstanceType<typeof deviceFlow.DeviceFlowError>).code,
+    ).toBe("invalid_grant");
+    expect((reuseError as Error).message).toContain("reuse");
+
+    // The whole family is revoked: current access key, current refresh token
+    // and the rotated key are all invalid.
+    expect(keys.resolveApiKey(second.access_token)).toBeNull();
+    expect(keys.resolveApiKey(first.access_token)).toBeNull();
+    let nextError: unknown = null;
+    try {
+      deviceFlow.refreshAccessToken(second.refresh_token);
+    } catch (caught) {
+      nextError = caught;
+    }
+    expect(nextError).toBeInstanceOf(deviceFlow.DeviceFlowError);
+    expect(
+      (nextError as InstanceType<typeof deviceFlow.DeviceFlowError>).code,
+    ).toBe("invalid_grant");
+  });
+
+  test("revokeToken(refreshToken) revokes the linked access key immediately", () => {
+    deviceFlow.resetDeviceFlow();
+    const device = deviceFlow.startDeviceAuthorization({
+      verificationUri: "/device",
+    });
+    deviceFlow.approveDevice(device.user_code, {
+      sub: "admin",
+      name: "Admin device session",
+      groups: [],
+      allowedModels: [],
+      scope: "inference",
+    });
+    const tokens = deviceFlow.pollDeviceToken(device.device_code);
+    expect(keys.resolveApiKey(tokens.access_token)).not.toBeNull();
+
+    expect(deviceFlow.revokeToken(tokens.refresh_token)).toBe(true);
+    expect(keys.resolveApiKey(tokens.access_token)).toBeNull();
+
+    let error: unknown = null;
+    try {
+      deviceFlow.refreshAccessToken(tokens.refresh_token);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(deviceFlow.DeviceFlowError);
+    expect((error as InstanceType<typeof deviceFlow.DeviceFlowError>).code).toBe(
+      "invalid_grant",
+    );
+  });
+
+  test("revoking the access token also ends its refresh family", () => {
+    deviceFlow.resetDeviceFlow();
+    const device = deviceFlow.startDeviceAuthorization({
+      verificationUri: "/device",
+    });
+    deviceFlow.approveDevice(device.user_code, {
+      sub: "admin",
+      name: "Admin device session",
+      groups: [],
+      allowedModels: [],
+      scope: "inference",
+    });
+    const tokens = deviceFlow.pollDeviceToken(device.device_code);
+    const refreshed = deviceFlow.refreshAccessToken(tokens.refresh_token);
+    expect(keys.resolveApiKey(refreshed.access_token)).not.toBeNull();
+
+    expect(deviceFlow.revokeToken(refreshed.access_token)).toBe(true);
+    expect(keys.resolveApiKey(refreshed.access_token)).toBeNull();
+    let error: unknown = null;
+    try {
+      deviceFlow.refreshAccessToken(refreshed.refresh_token);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(deviceFlow.DeviceFlowError);
+    expect((error as InstanceType<typeof deviceFlow.DeviceFlowError>).code).toBe(
+      "invalid_grant",
+    );
+  });
+
   test("device authorization endpoint is rate limited per client IP", async () => {
     limits.resetRateLimits();
     try {

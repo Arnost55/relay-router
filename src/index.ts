@@ -13,6 +13,10 @@ import { otelMiddleware, shutdownOtel } from "./otel";
 import { v1 } from "./routes/v1";
 import { openai } from "./routes/openai";
 import { admin, closeLogStreams } from "./routes/admin";
+import { adminAccess } from "./routes/admin-access";
+import { adminInsights } from "./routes/admin-insights";
+import { adminOps } from "./routes/admin-ops";
+import { checkDatabaseWritable } from "./backup";
 import { dashboard } from "./routes/dashboard";
 import { oauth } from "./routes/oauth";
 import { managed } from "./routes/managed";
@@ -47,13 +51,32 @@ app.get("/livez", (c) => c.json({ status: "ok" }));
 app.get("/readyz", (c) => {
   try {
     db.query("SELECT 1 AS ok").get();
-    return c.json({ status: "ready", version: config.version });
   } catch (err) {
     return c.json(
-      { status: "unavailable", error: err instanceof Error ? err.message : String(err) },
+      {
+        status: "unavailable",
+        error: err instanceof Error ? err.message : String(err),
+        checks: { database: "error", writable: "unknown" },
+      },
       503,
     );
   }
+  const writable = checkDatabaseWritable();
+  if (!writable.ok) {
+    return c.json(
+      {
+        status: "unavailable",
+        error: writable.error ?? "database is not writable",
+        checks: { database: "ok", writable: "error" },
+      },
+      503,
+    );
+  }
+  return c.json({
+    status: "ready",
+    version: config.version,
+    checks: { database: "ok", writable: "ok" },
+  });
 });
 
 app.get("/metrics", (c) => {
@@ -73,6 +96,9 @@ app.get("/metrics", (c) => {
 app.route("/v1", v1);
 app.route("/v1", openai);
 app.route("/admin", admin);
+app.route("/admin", adminAccess);
+app.route("/admin", adminInsights);
+app.route("/admin", adminOps);
 app.route("/", managed);
 app.route("/", oauth);
 app.route("/", dashboard);

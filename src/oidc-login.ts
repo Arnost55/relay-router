@@ -183,10 +183,20 @@ async function exchangeCode(
         accept: "application/json",
       },
       body,
+      // Never follow redirects on the token exchange: the request carries the
+      // authorization code and client secret, and a 3xx could forward them to
+      // another origin. Treat any redirect as a failed exchange.
+      redirect: "manual",
       signal: AbortSignal.timeout(8000),
     });
   } catch {
     throw new OidcLoginError("exchange_failed", "IdP token endpoint unreachable");
+  }
+  if (response.status >= 300 && response.status < 400) {
+    throw new OidcLoginError(
+      "exchange_failed",
+      `token exchange redirect (HTTP ${response.status}) is not allowed`,
+    );
   }
   const raw = (await response.json().catch(() => null)) as
     | (TokenResponse & { error?: string; error_description?: string })

@@ -23,6 +23,7 @@ services:
       LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-30}
       LOG_MAX_ROWS: ${LOG_MAX_ROWS:-0}
       AUDIT_MAX_ROWS: ${AUDIT_MAX_ROWS:-50000}
+      BACKUP_RETENTION_COUNT: ${BACKUP_RETENTION_COUNT:-7}
       # Cost & caching
       RESPONSE_CACHE_TTL_MS: ${RESPONSE_CACHE_TTL_MS:-0}
       RESPONSE_CACHE_MAX_ENTRIES: ${RESPONSE_CACHE_MAX_ENTRIES:-1000}
@@ -62,13 +63,27 @@ services:
       - relay-data:/data
     restart: unless-stopped
     stop_grace_period: 20s
+    # Hardening: immutable root filesystem, only /data (named volume) and /tmp
+    # are writable; the process runs as the non-root `bun` user from the image.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test:
         [
           "CMD",
           "bun",
           "-e",
-          "const p=process.env.PORT||4000;fetch('http://127.0.0.1:'+p+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+          "const p=process.env.PORT||4000;fetch('http://127.0.0.1:'+p+'/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
         ]
       interval: 30s
       timeout: 5s

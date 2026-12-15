@@ -26,6 +26,13 @@ export const oauth = new Hono();
 /** Unauthenticated device-authorization requests allowed per IP per minute. */
 const DEVICE_AUTHORIZATION_LIMIT = 30;
 
+/**
+ * Token endpoint requests allowed per IP per minute. Device polling is 12/min
+ * at the RFC 8628 interval of 5s, so 120/min leaves ample headroom for
+ * legitimate clients while bounding unauthenticated brute-force traffic.
+ */
+const TOKEN_LIMIT_PER_MINUTE = 120;
+
 async function readParams(c: any): Promise<Record<string, string>> {
   const contentType = c.req.header("content-type") || "";
   try {
@@ -120,10 +127,42 @@ oauth.post("/oauth/device_authorization", async (c) => {
   return c.json(result);
 });
 
+/**
+ * Failed token attempts from unauthenticated clients are attacker-controlled,
+ * so write at most one failure audit row per IP per minute. Successful
+ * issuance and revocation are always audited.
+ */
+function auditTokenFailure(ip: string, detail: string): void {
+  const slot = takeToken(`oauth:token:audit-failure:${ip}`, 1);
+  if (!slot.ok) return;
+  insertAudit({
+    event: "oauth.token",
+    outcome: "failure",
+    detail,
+    ip,
+  });
+}
+
 oauth.post("/oauth/token", async (c) => {
+  const ip = clientIp(c);
+  c.header("cache-control", "no-store");
+  // Rate limit before parsing the body or touching any flow state.
+  const rate = takeToken(`oauth:token:${ip}`, TOKEN_LIMIT_PER_MINUTE);
+  if (!rate.ok) {
+    const retryAfter = rate.retryAfter ?? 60;
+    auditTokenFailure(ip, "rate_limited");
+    c.header("retry-after", String(retryAfter));
+    return c.json(
+      {
+        error: "slow_down",
+        error_description: "too many token requests",
+        retry_after: retryAfter,
+      },
+      429,
+    );
+  }
   const params = await readParams(c);
   const grantType = params.grant_type || "";
-  c.header("cache-control", "no-store");
   try {
     if (grantType === "urn:ietf:params:oauth:grant-type:device_code") {
       if (!params.device_code) {
@@ -134,7 +173,7 @@ oauth.post("/oauth/token", async (c) => {
         event: "oauth.token",
         outcome: "success",
         detail: "device_code",
-        ip: clientIp(c),
+        ip,
       });
       return c.json(tokens);
     }
@@ -147,7 +186,7 @@ oauth.post("/oauth/token", async (c) => {
         event: "oauth.token",
         outcome: "success",
         detail: "refresh_token",
-        ip: clientIp(c),
+        ip,
       });
       return c.json(tokens);
     }
@@ -160,12 +199,7 @@ oauth.post("/oauth/token", async (c) => {
   } catch (error) {
     if (error instanceof DeviceFlowError) {
       if (error.code !== "authorization_pending" && error.code !== "slow_down") {
-        insertAudit({
-          event: "oauth.token",
-          outcome: "failure",
-          detail: error.code,
-          ip: clientIp(c),
-        });
+        auditTokenFailure(ip, error.code);
       }
       return oauthError(c, 400, error.code, error.message);
     }

@@ -23,7 +23,8 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          # Keep in step with the oven/bun:1.4-slim base image in the Dockerfile.
+          bun-version: 1.4
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -31,11 +32,16 @@ jobs:
       - name: Typecheck
         run: bun run typecheck
 
+      # tsconfig.tests.json is scoped to the backup/perf suites and scripts so
+      # it can gate new code without blocking on unrelated legacy test types.
+      - name: Typecheck backup/perf tests and scripts
+        run: bunx tsc --noEmit -p tsconfig.tests.json
+
       - name: Test
-        run: bun test
+        run: bun test --parallel=1
 
   docker:
-    name: Build image
+    name: Build and smoke-test image
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -44,3 +50,40 @@ jobs:
 
       - name: Build Docker image
         run: docker build -t relay:ci .
+
+      - name: Smoke test container (readyz + graceful stop)
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name relay-ci \
+            --read-only --tmpfs /tmp --tmpfs /data:rw,mode=1777 \
+            --security-opt no-new-privileges:true --cap-drop ALL \
+            -e ROUTER_MASTER_KEY=ci-test-key \
+            -e DATA_DIR=/data \
+            -e PORT=4000 \
+            -p 4000:4000 \
+            relay:ci
+          cleanup() {
+            docker rm -f relay-ci >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4000/readyz >/tmp/readyz.json; then
+              ok=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ok" != "1" ]; then
+            echo "container never became ready"
+            docker logs relay-ci || true
+            exit 1
+          fi
+          cat /tmp/readyz.json
+          docker stop -t 15 relay-ci >/dev/null
+          status=$(docker inspect -f '{{.State.ExitCode}}' relay-ci)
+          echo "exit code: $status"
+          test "$status" = "0"
+          cleanup
+          trap - EXIT

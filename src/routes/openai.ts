@@ -13,6 +13,10 @@ import {
   createBackpressure,
   createSseNormalizer,
   MAX_STREAM_BYTES,
+  maxSseBufferBytes,
+  readWithIdleTimeout,
+  SSE_TRUNCATED_MESSAGE,
+  streamIdleTimeoutMs,
   type BackpressureControl,
 } from "../stream";
 
@@ -41,7 +45,10 @@ function badRequest(message: string, code = "invalid_request_error"): Response {
 
 async function rateLimited(c: Context): Promise<Response | null> {
   const auth = c.get("auth");
-  const result = await checkRateLimitShared(auth?.id ?? "anonymous");
+  const result = await checkRateLimitShared(
+    auth?.id ?? "anonymous",
+    auth?.rpm ?? 0,
+  );
   if (result.ok) return null;
   const retryAfter = String(result.retryAfter ?? 60);
   return Response.json(
@@ -104,9 +111,13 @@ function openAIStream(
       bpRef = bp;
       void (async () => {
       const normalizer = createSseNormalizer();
+      const bufferCap = maxSseBufferBytes();
+      const idleTimeoutMs = streamIdleTimeoutMs();
       let buffer = "";
       let emittedBytes = 0;
       let capExceeded = false;
+      let sawMessageStop = false;
+      let sawErrorEvent = false;
       const emitRaw = (frame: string) => {
         try {
           controller.enqueue(encoder.encode(frame));
@@ -136,8 +147,11 @@ function openAIStream(
         const dataLines: string[] = [];
         for (const line of raw.split("\n")) {
           const trimmed = line.trim();
-          if (trimmed.startsWith("event:")) event = trimmed.slice(6).trim();
-          else if (trimmed.startsWith("data:")) dataLines.push(trimmed.slice(5).trim());
+          if (trimmed.startsWith("event:")) {
+            event = trimmed.slice(6).trim();
+            if (event === "message_stop") sawMessageStop = true;
+            else if (event === "error") sawErrorEvent = true;
+          } else if (trimmed.startsWith("data:")) dataLines.push(trimmed.slice(5).trim());
         }
         if (!dataLines.length) return;
         const data = dataLines.join("\n");
@@ -147,6 +161,10 @@ function openAIStream(
           parsed = JSON.parse(data);
         } catch {
           return;
+        }
+        if (parsed?.type === "message_stop") sawMessageStop = true;
+        if (parsed?.type === "error" || parsed?.error !== undefined) {
+          sawErrorEvent = true;
         }
         for (const frame of anthropicSseToOpenAIChunks(event, parsed, state)) emit(frame);
       };
@@ -163,7 +181,7 @@ function openAIStream(
 
       try {
         while (!bp.cancelled) {
-          const { done, value } = await reader.read();
+          const { done, value } = await readWithIdleTimeout(reader, idleTimeoutMs);
           if (done) break;
           if (value && value.byteLength > 0) {
             const normalized = normalizer.push(
@@ -172,6 +190,11 @@ function openAIStream(
             if (normalized) {
               buffer += normalized;
               drain();
+              if (buffer.length > bufferCap) {
+                throw new Error(
+                  `SSE buffer exceeded maximum size of ${bufferCap} bytes`,
+                );
+              }
             }
           }
           await bp.waitForCapacity();
@@ -181,7 +204,17 @@ function openAIStream(
           if (tail) buffer += normalizer.push(tail);
           const trailing = normalizer.flush();
           if (trailing) buffer += trailing;
+          if (buffer.length > bufferCap) {
+            throw new Error(
+              `SSE buffer exceeded maximum size of ${bufferCap} bytes`,
+            );
+          }
           if (buffer.trim()) process(buffer);
+          // Anthropic input must end with message_stop; otherwise the stream
+          // was truncated and we must not emit a successful finish chunk.
+          if (!sawMessageStop && !sawErrorEvent) {
+            throw new Error(SSE_TRUNCATED_MESSAGE);
+          }
         }
       } catch (err) {
         emitRaw(

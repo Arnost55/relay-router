@@ -1,6 +1,11 @@
 import { db } from "./db";
 import { config } from "./config";
-import { decryptSecret, encryptSecret, encryptionEnabled } from "./secrets";
+import {
+  decryptSecret,
+  encryptSecret,
+  encryptionEnabled,
+  isEncrypted,
+} from "./secrets";
 import { invalidateBudgetCache, recordKeySpend } from "./keys";
 import { invalidateProviderKeyCache } from "./provider-keys";
 import type { Provider, ProviderType, RequestLog } from "./types";
@@ -357,15 +362,44 @@ const UPSERT_KEY_USAGE_SQL = `INSERT INTO key_usage_rollups
     input_tokens = input_tokens + excluded.input_tokens,
     output_tokens = output_tokens + excluded.output_tokens`;
 
+const UPSERT_KEY_SPEND_SQL = `INSERT INTO key_spend_ledger
+  (key_id, bucket, spent_usd, updated_at)
+  VALUES (?, ?, ?, ?)
+  ON CONFLICT(key_id, bucket) DO UPDATE SET
+    spent_usd = spent_usd + excluded.spent_usd,
+    updated_at = excluded.updated_at`;
+
+/** UTC buckets a spend event belongs to (never pruned with logs). */
+function spendBuckets(iso: string): string[] {
+  return [
+    "total",
+    `daily:${iso.slice(0, 10)}`,
+    `monthly:${iso.slice(0, 7)}`,
+  ];
+}
+
 const insertLogTx = db.transaction(
   (entry: {
     logParams: (string | number | null)[];
     rollupParams: (string | number)[];
     keyParams: (string | number)[] | null;
+    ledgerKeyId: string | null;
+    ledgerCostUsd: number;
+    ledgerTs: string;
   }): number => {
     const result = db.run(INSERT_LOG_SQL, entry.logParams);
     db.run(UPSERT_LOG_ROLLUP_SQL, entry.rollupParams);
     if (entry.keyParams) db.run(UPSERT_KEY_USAGE_SQL, entry.keyParams);
+    if (entry.ledgerKeyId) {
+      for (const bucket of spendBuckets(entry.ledgerTs)) {
+        db.run(UPSERT_KEY_SPEND_SQL, [
+          entry.ledgerKeyId,
+          bucket,
+          entry.ledgerCostUsd,
+          entry.ledgerTs,
+        ]);
+      }
+    }
     return Number(result.lastInsertRowid);
   },
 );
@@ -378,6 +412,8 @@ export function insertLog(input: LogInput): number {
   const inputTokens = Math.max(0, Math.round(input.inputTokens || 0));
   const outputTokens = Math.max(0, Math.round(input.outputTokens || 0));
   const costUsd = input.costUsd ?? 0;
+  const ledgerCostUsd =
+    Number.isFinite(costUsd) && costUsd > 0 ? costUsd : 0;
   const keyId = input.keyId ?? null;
   const isTest = input.path === "/admin/test" ? 1 : 0;
   const hour = `${ts.slice(0, 13)}:00:00.000Z`;
@@ -423,22 +459,102 @@ export function insertLog(input: LogInput): number {
       costUsd,
     ],
     keyParams: keyId ? [keyId, costUsd, inputTokens, outputTokens] : null,
+    ledgerKeyId: keyId && ledgerCostUsd > 0 ? keyId : null,
+    ledgerCostUsd,
+    ledgerTs: ts,
   });
 
-  recordKeySpend(keyId, costUsd);
+  recordKeySpend(keyId, costUsd, ts);
   // Rollup tables make these aggregates cheap, so invalidate to keep reads
   // immediately consistent with just-inserted logs.
   invalidateAggregates();
   return rowId;
 }
 
+/** Settings paths whose string values are credentials (never logged by value). */
+const KNOWN_SETTINGS_SECRET_PATHS = new Set<string>([
+  "desktop_bootstrap_config.api_key_encrypted",
+  "desktop_bootstrap_config.token_encrypted",
+  "oidc_config.clientSecret",
+]);
+
+export interface SecretEncryptionStatus {
+  configured: boolean;
+  encryptedProviderCredentials: number;
+  plaintextProviderCredentials: number;
+  encryptedSettingsSecrets: number;
+  plaintextSettingsSecrets: number;
+  /** Setting key paths (never values) that hold encrypted secrets. */
+  encryptedSettingsKinds: string[];
+  warnings: string[];
+}
+
+interface SettingsSecretScan {
+  encryptedCount: number;
+  encryptedKinds: string[];
+  plaintextCount: number;
+}
+
+function scanSettingsForSecrets(): SettingsSecretScan {
+  const result: SettingsSecretScan = {
+    encryptedCount: 0,
+    encryptedKinds: [],
+    plaintextCount: 0,
+  };
+  const rows = db
+    .query<{ key: string; value: string }, []>("SELECT key, value FROM settings")
+    .all();
+
+  const walk = (value: unknown, path: string): void => {
+    if (typeof value === "string") {
+      if (!value) return;
+      if (isEncrypted(value)) {
+        result.encryptedCount += 1;
+        result.encryptedKinds.push(path);
+      } else if (KNOWN_SETTINGS_SECRET_PATHS.has(path)) {
+        result.plaintextCount += 1;
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => walk(item, `${path}[${index}]`));
+      return;
+    }
+    if (value && typeof value === "object") {
+      for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+        walk(nested, path ? `${path}.${key}` : key);
+      }
+    }
+  };
+
+  for (const row of rows) {
+    try {
+      walk(JSON.parse(row.value), row.key);
+    } catch {
+      // Malformed JSON: still detect the encrypted prefix without exposing data.
+      if (typeof row.value === "string" && row.value.includes("enc:v1:")) {
+        result.encryptedCount += 1;
+        result.encryptedKinds.push(row.key);
+      }
+    }
+  }
+  return result;
+}
+
 /**
- * Warn at startup when stored provider credentials cannot be decrypted because
- * ROUTER_ENCRYPTION_KEY is missing, or when keys are stored in plaintext.
- * Never logs secret material — only counts.
+ * Inspect stored credentials/settings for encrypted or plaintext secrets without
+ * ever exposing their values. Used by startup warnings and diagnostics.
  */
-export function warnAboutSecretEncryption(): void {
-  if (encryptionEnabled()) return;
+export function secretEncryptionStatus(): SecretEncryptionStatus {
+  const configured = encryptionEnabled();
+  let encryptedProviderCredentials = 0;
+  let plaintextProviderCredentials = 0;
+  let settings: SettingsSecretScan = {
+    encryptedCount: 0,
+    encryptedKinds: [],
+    plaintextCount: 0,
+  };
+
   try {
     const check = (table: string, column: string) =>
       db
@@ -453,20 +569,61 @@ export function warnAboutSecretEncryption(): void {
         )
         .get()?.c ?? 0;
 
-    const encryptedCount =
+    encryptedProviderCredentials =
       check("providers", "api_key") + check("provider_keys", "api_key");
-    const plaintextCount =
+    plaintextProviderCredentials =
       plain("providers", "api_key") + plain("provider_keys", "api_key");
+    settings = scanSettingsForSecrets();
+  } catch {
+    /* diagnostics must never block the server */
+  }
 
-    if (encryptedCount > 0) {
-      console.warn(
-        `[router] ${encryptedCount} encrypted provider credential(s) are stored, but ROUTER_ENCRYPTION_KEY is not set — they cannot be decrypted and requests using them will fail. Set ROUTER_ENCRYPTION_KEY to the key they were encrypted with, or re-enter the credential in the dashboard.`,
-      );
-    } else if (plaintextCount > 0) {
-      console.warn(
-        `[router] ${plaintextCount} provider credential(s) are stored in plaintext. Set ROUTER_ENCRYPTION_KEY to encrypt new credentials at rest.`,
+  const warnings: string[] = [];
+  if (!configured) {
+    if (encryptedProviderCredentials > 0) {
+      warnings.push(
+        `[router] ${encryptedProviderCredentials} encrypted provider credential(s) are stored, but ROUTER_ENCRYPTION_KEY is not set — they cannot be decrypted and requests using them will fail. Set ROUTER_ENCRYPTION_KEY to the key they were encrypted with, or re-enter the credential in the dashboard.`,
       );
     }
+    if (settings.encryptedCount > 0) {
+      warnings.push(
+        `[router] ${settings.encryptedCount} encrypted secret(s) are stored in settings (${settings.encryptedKinds.join(", ")}), but ROUTER_ENCRYPTION_KEY is not set — they cannot be decrypted and dependent features will fail. Set ROUTER_ENCRYPTION_KEY to the key they were encrypted with, or re-enter the secret in the dashboard.`,
+      );
+    }
+    const totalPlaintext =
+      plaintextProviderCredentials + settings.plaintextCount;
+    if (
+      encryptedProviderCredentials + settings.encryptedCount === 0 &&
+      totalPlaintext > 0
+    ) {
+      warnings.push(
+        plaintextProviderCredentials > 0 && settings.plaintextCount === 0
+          ? `[router] ${plaintextProviderCredentials} provider credential(s) are stored in plaintext. Set ROUTER_ENCRYPTION_KEY to encrypt new credentials at rest.`
+          : `[router] ${totalPlaintext} credential(s) are stored in plaintext. Set ROUTER_ENCRYPTION_KEY to encrypt new credentials at rest.`,
+      );
+    }
+  }
+
+  return {
+    configured,
+    encryptedProviderCredentials,
+    plaintextProviderCredentials,
+    encryptedSettingsSecrets: settings.encryptedCount,
+    plaintextSettingsSecrets: settings.plaintextCount,
+    encryptedSettingsKinds: settings.encryptedKinds,
+    warnings,
+  };
+}
+
+/**
+ * Warn at startup when stored provider/settings credentials cannot be decrypted
+ * because ROUTER_ENCRYPTION_KEY is missing, or when keys are stored in
+ * plaintext. Never logs secret material — only counts and key names.
+ */
+export function warnAboutSecretEncryption(): void {
+  try {
+    const status = secretEncryptionStatus();
+    for (const warning of status.warnings) console.warn(warning);
   } catch {
     /* startup warning must never block the server */
   }
@@ -476,7 +633,11 @@ function isoHourOf(iso: string): string {
   return `${iso.slice(0, 13)}:00:00.000Z`;
 }
 
-/** Recompute both rollup tables from the logs table (prune / upgrade). */
+/**
+ * Recompute both rollup tables from the logs table. Used for upgrades, repair
+ * and tests; normal pruning maintains the rollups incrementally and does not
+ * call this (no full-table scan on the maintenance path).
+ */
 export function rebuildRollups(): void {
   const rebuild = db.transaction(() => {
     db.run("DELETE FROM log_rollups");
@@ -527,6 +688,234 @@ function ensureRollupsInitialized(): void {
   }
 }
 
+const SPEND_LEDGER_MARKER_KEY = "spend_ledger_backfilled_v1";
+
+/**
+ * Build the durable per-key spend ledger from existing logs once (upgrade /
+ * repair path). Idempotent: a marker setting prevents repeat work on startup.
+ * Pass `force` to delete and recompute the ledger from the current logs.
+ * Returns true when the ledger was rebuilt.
+ */
+export function backfillKeySpendLedger(
+  options: { force?: boolean } = {},
+): boolean {
+  try {
+    if (!options.force) {
+      const marker = db
+        .query<{ value: string }, [string]>(
+          "SELECT value FROM settings WHERE key = ?",
+        )
+        .get(SPEND_LEDGER_MARKER_KEY);
+      if (marker) return false;
+    }
+    const now = new Date().toISOString();
+    const rebuild = db.transaction(() => {
+      db.run("DELETE FROM key_spend_ledger");
+      db.run(
+        `INSERT INTO key_spend_ledger (key_id, bucket, spent_usd, updated_at)
+         SELECT key_id, 'total', COALESCE(SUM(cost_usd), 0), ?
+         FROM logs
+         WHERE key_id IS NOT NULL AND key_id <> '' AND cost_usd > 0
+         GROUP BY key_id`,
+        [now],
+      );
+      db.run(
+        `INSERT INTO key_spend_ledger (key_id, bucket, spent_usd, updated_at)
+         SELECT key_id, 'daily:' || substr(ts, 1, 10), COALESCE(SUM(cost_usd), 0), ?
+         FROM logs
+         WHERE key_id IS NOT NULL AND key_id <> '' AND cost_usd > 0
+         GROUP BY key_id, substr(ts, 1, 10)`,
+        [now],
+      );
+      db.run(
+        `INSERT INTO key_spend_ledger (key_id, bucket, spent_usd, updated_at)
+         SELECT key_id, 'monthly:' || substr(ts, 1, 7), COALESCE(SUM(cost_usd), 0), ?
+         FROM logs
+         WHERE key_id IS NOT NULL AND key_id <> '' AND cost_usd > 0
+         GROUP BY key_id, substr(ts, 1, 7)`,
+        [now],
+      );
+      db.run(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [SPEND_LEDGER_MARKER_KEY, "true"],
+      );
+    });
+    rebuild();
+    return true;
+  } catch {
+    /* never block startup on ledger backfill */
+    return false;
+  }
+}
+
+interface DeletedLogRow {
+  ts: string;
+  path: string;
+  model: string;
+  provider: string;
+  status: number;
+  ok: number;
+  stream: number;
+  latency_ms: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+  key_id: string | null;
+}
+
+interface RollupSubtract {
+  hour: string;
+  is_test: number;
+  model: string;
+  provider: string;
+  status: number;
+  ok: number;
+  count: number;
+  streamed: number;
+  latency_sum: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+}
+
+interface KeyUsageSubtract {
+  key_id: string;
+  requests: number;
+  cost_usd: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
+const SUBTRACT_LOG_ROLLUP_SQL = `UPDATE log_rollups SET
+  count = count - ?,
+  streamed = streamed - ?,
+  latency_sum = latency_sum - ?,
+  input_tokens = input_tokens - ?,
+  output_tokens = output_tokens - ?,
+  cost_usd = MAX(0, cost_usd - ?)
+  WHERE hour = ? AND is_test = ? AND model = ? AND provider = ? AND status = ? AND ok = ?`;
+
+const DELETE_EMPTY_LOG_ROLLUP_SQL = `DELETE FROM log_rollups
+  WHERE hour = ? AND is_test = ? AND model = ? AND provider = ? AND status = ? AND ok = ?
+    AND count <= 0`;
+
+const SUBTRACT_KEY_USAGE_SQL = `UPDATE key_usage_rollups SET
+  requests = requests - ?,
+  cost_usd = MAX(0, cost_usd - ?),
+  input_tokens = input_tokens - ?,
+  output_tokens = output_tokens - ?
+  WHERE key_id = ?`;
+
+const DELETE_EMPTY_KEY_USAGE_SQL =
+  "DELETE FROM key_usage_rollups WHERE key_id = ? AND requests <= 0";
+
+/**
+ * Delete one bounded chunk of logs and subtract exactly those rows from the
+ * rollup tables inside the same transaction. Keeps rollups identical to a full
+ * rebuild without rescanning the whole logs table after every prune.
+ */
+const deleteLogsChunkTx = db.transaction(
+  (whereSql: string, params: (string | number)[]): number => {
+    const rows = db
+      .query<DeletedLogRow, (string | number)[]>(
+        `DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE ${whereSql} LIMIT 5000)
+         RETURNING ts, path, model, provider, status, ok, stream, latency_ms,
+                   input_tokens, output_tokens, cost_usd, key_id`,
+      )
+      .all(...params);
+    if (rows.length === 0) return 0;
+
+    const rollups = new Map<string, RollupSubtract>();
+    const keyUsage = new Map<string, KeyUsageSubtract>();
+    for (const row of rows) {
+      const hour = isoHourOf(row.ts);
+      const isTest = row.path === "/admin/test" ? 1 : 0;
+      const key = `${hour}\u0000${isTest}\u0000${row.model}\u0000${row.provider}\u0000${row.status}\u0000${row.ok}`;
+      let group = rollups.get(key);
+      if (!group) {
+        group = {
+          hour,
+          is_test: isTest,
+          model: row.model,
+          provider: row.provider,
+          status: row.status,
+          ok: row.ok,
+          count: 0,
+          streamed: 0,
+          latency_sum: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+          cost_usd: 0,
+        };
+        rollups.set(key, group);
+      }
+      group.count += 1;
+      group.streamed += row.stream ?? 0;
+      group.latency_sum += row.latency_ms ?? 0;
+      group.input_tokens += row.input_tokens ?? 0;
+      group.output_tokens += row.output_tokens ?? 0;
+      group.cost_usd += row.cost_usd ?? 0;
+
+      // Mirrors insertLog: key usage rollups only exist for truthy key ids.
+      if (row.key_id) {
+        let usage = keyUsage.get(row.key_id);
+        if (!usage) {
+          usage = {
+            key_id: row.key_id,
+            requests: 0,
+            cost_usd: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+          };
+          keyUsage.set(row.key_id, usage);
+        }
+        usage.requests += 1;
+        usage.cost_usd += row.cost_usd ?? 0;
+        usage.input_tokens += row.input_tokens ?? 0;
+        usage.output_tokens += row.output_tokens ?? 0;
+      }
+    }
+
+    for (const g of rollups.values()) {
+      db.run(SUBTRACT_LOG_ROLLUP_SQL, [
+        g.count,
+        g.streamed,
+        g.latency_sum,
+        g.input_tokens,
+        g.output_tokens,
+        g.cost_usd,
+        g.hour,
+        g.is_test,
+        g.model,
+        g.provider,
+        g.status,
+        g.ok,
+      ]);
+      db.run(DELETE_EMPTY_LOG_ROLLUP_SQL, [
+        g.hour,
+        g.is_test,
+        g.model,
+        g.provider,
+        g.status,
+        g.ok,
+      ]);
+    }
+
+    for (const u of keyUsage.values()) {
+      db.run(SUBTRACT_KEY_USAGE_SQL, [
+        u.requests,
+        u.cost_usd,
+        u.input_tokens,
+        u.output_tokens,
+        u.key_id,
+      ]);
+      db.run(DELETE_EMPTY_KEY_USAGE_SQL, [u.key_id]);
+    }
+
+    return rows.length;
+  },
+);
+
 function* pruneLogsSteps(): Generator<number, number, void> {
   let deleted = 0;
 
@@ -534,12 +923,10 @@ function* pruneLogsSteps(): Generator<number, number, void> {
     const cutoff = new Date(
       Date.now() - config.logRetentionDays * 86_400_000,
     ).toISOString();
-    // Delete in bounded chunks to avoid one long write lock.
+    // Delete in bounded chunks to avoid one long write lock. Each chunk also
+    // updates the rollup tables incrementally in the same transaction.
     for (let guard = 0; guard < 200; guard++) {
-      const n = db.run(
-        "DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE ts < ? LIMIT 5000)",
-        [cutoff],
-      ).changes;
+      const n = deleteLogsChunkTx("ts < ?", [cutoff]);
       deleted += n;
       if (n > 0) yield deleted;
       if (n < 5000) break;
@@ -569,10 +956,7 @@ function* pruneLogsSteps(): Generator<number, number, void> {
       .get(maxRows - 1);
     if (cutoff) {
       for (let guard = 0; guard < 200; guard++) {
-        const n = db.run(
-          "DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE id < ? LIMIT 5000)",
-          [cutoff.id],
-        ).changes;
+        const n = deleteLogsChunkTx("id < ?", [cutoff.id]);
         deleted += n;
         if (n > 0) yield deleted;
         if (n < 5000) break;
@@ -588,14 +972,26 @@ function* pruneLogsSteps(): Generator<number, number, void> {
       )
       .get(maxRows - 1);
     if (cutoff) {
-      db.run("DELETE FROM audit_events WHERE id < ?", [cutoff.id]);
+      // Chunked so a large audit backlog doesn't hold one long write lock.
+      try {
+        for (let guard = 0; guard < 200; guard++) {
+          const n = db.run(
+            "DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events WHERE id < ? LIMIT 5000)",
+            [cutoff.id],
+          ).changes;
+          if (n > 0) yield deleted;
+          if (n < 5000) break;
+        }
+      } catch {
+        /* ignore */
+      }
     }
   }
 
   pruneExpiredDashboardSessions();
   if (deleted > 0) {
+    // Rollups were maintained per deleted chunk above; no full rebuild needed.
     invalidateAggregates();
-    rebuildRollups();
     invalidateBudgetCache();
   }
   return deleted;
@@ -1296,3 +1692,5 @@ export function pruneExpiredDashboardSessions(): void {
 
 /* Backfill rollups once when upgrading a database that already has logs. */
 ensureRollupsInitialized();
+/* Backfill durable spend ledger once from existing logs. */
+backfillKeySpendLedger();

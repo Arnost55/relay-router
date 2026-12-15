@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { MiddlewareHandler } from "hono";
 import { config } from "./config";
 import type { ResolvedAuth } from "./keys";
@@ -135,6 +136,159 @@ function ensureTimer(): void {
   (timer as { unref?: () => void }).unref?.();
 }
 
+interface TraceContext {
+  traceId: string;
+  spanId: string;
+}
+
+const traceContext = new AsyncLocalStorage<TraceContext>();
+
+export interface UpstreamSpanHandle {
+  /** Close the child span. Idempotent; no-op when tracing is inactive. */
+  end(status: number, ok?: boolean): void;
+}
+
+const NOOP_SPAN: UpstreamSpanHandle = { end() {} };
+
+function pushSpan(span: SpanRecord): void {
+  if (buffer.length >= MAX_BUFFER) return;
+  buffer.push(span);
+  ensureTimer();
+  if (buffer.length >= FLUSH_THRESHOLD && !flushInFlight) void flushOtel();
+}
+
+/**
+ * Start a child span for one upstream attempt. Returns a no-op handle when
+ * OTel is disabled, the request is unsampled, or no request span is active.
+ */
+export function startUpstreamSpan(info: {
+  provider: string;
+  model: string;
+}): UpstreamSpanHandle {
+  const ctx = traceContext.getStore();
+  if (!ctx) return NOOP_SPAN;
+  if (!getConfig()) return NOOP_SPAN;
+  if (buffer.length >= MAX_BUFFER && !flushInFlight) return NOOP_SPAN;
+  const startMs = Date.now();
+  const startHr = process.hrtime.bigint();
+  const spanId = randomHex(8);
+  let ended = false;
+  return {
+    end(status: number, ok = true) {
+      if (ended) return;
+      ended = true;
+      try {
+        const durationNs = process.hrtime.bigint() - startHr;
+        const startNs = BigInt(startMs) * 1_000_000n;
+        const numericStatus = Number.isFinite(status) ? Math.trunc(status) : 502;
+        const attributes = compress([
+          attr("relay.upstream.provider", info.provider),
+          attr("relay.upstream.model", info.model),
+          attr("http.response.status_code", numericStatus),
+          attr(
+            "relay.upstream.duration_ms",
+            Math.max(0, Math.round(Number(durationNs) / 1_000_000)),
+          ),
+        ]);
+        pushSpan({
+          traceId: ctx.traceId,
+          spanId,
+          parentSpanId: ctx.spanId,
+          name: "upstream attempt",
+          startNs,
+          endNs: startNs + durationNs,
+          attributes,
+          statusCode: ok && numericStatus < 500 ? 1 : 2,
+        });
+      } catch {
+        /* tracing must never break requests */
+      }
+    },
+  };
+}
+
+/**
+ * Wrap an SSE response so the request span stays open until the stream ends.
+ * Handles normal completion, read errors and downstream cancellation exactly
+ * once; non-SSE responses are left untouched.
+ */
+function wrapSseResponse(
+  res: Response,
+  finish: (streamError: boolean, aborted: boolean, message?: string) => void,
+): Response {
+  const body = res.body;
+  if (
+    !body ||
+    res.status === 204 ||
+    res.status === 205 ||
+    res.status === 304
+  ) {
+    finish(false, false);
+    return res;
+  }
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let recentText = "";
+  let sawErrorFrame = false;
+  let finalized = false;
+  const done = (streamError: boolean, aborted: boolean, message?: string) => {
+    if (finalized) return;
+    finalized = true;
+    finish(streamError || sawErrorFrame, aborted, message);
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done: isDone, value } = await reader.read();
+        if (isDone) {
+          try {
+            controller.close();
+          } catch {
+            /* ignore */
+          }
+          done(false, false);
+          return;
+        }
+        if (value) {
+          controller.enqueue(value);
+          // SSE is UTF-8; retain a small tail so error frames split across
+          // chunks still mark the request span as failed.
+          try {
+            recentText = (recentText + decoder.decode(value, { stream: true })).slice(
+              -8192,
+            );
+            if (/(^|\n)event: error(\r?\n)/.test(recentText)) {
+              sawErrorFrame = true;
+            }
+          } catch {
+            /* ignore decode errors */
+          }
+        }
+      } catch (err) {
+        try {
+          controller.error(err);
+        } catch {
+          /* ignore */
+        }
+        done(true, false, err instanceof Error ? err.message : String(err));
+      }
+    },
+    cancel(reason) {
+      try {
+        void reader.cancel(reason);
+      } catch {
+        /* ignore */
+      }
+      done(false, true);
+    },
+  });
+  return new Response(stream, {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers,
+  });
+}
+
 export const otelMiddleware: MiddlewareHandler = async (c, next) => {
   const cfg = getConfig();
   if (!cfg) return next();
@@ -148,43 +302,78 @@ export const otelMiddleware: MiddlewareHandler = async (c, next) => {
   const spanId = randomHex(8);
   const startedAtMs = Date.now();
   const startedHr = process.hrtime.bigint();
-  await next();
 
-  try {
-    const durationNs = process.hrtime.bigint() - startedHr;
-    const startNs = BigInt(startedAtMs) * 1_000_000n;
-    const status = c.res.status;
-    const auth = c.get("auth") as ResolvedAuth | undefined;
-    const routePath =
-      (c.req as unknown as { routePath?: string }).routePath || c.req.path;
-    const name = `${c.req.method} ${routePath}`;
-    const attributes = compress([
-      attr("http.request.method", c.req.method),
-      attr("url.path", c.req.path),
-      attr("http.response.status_code", status),
-      attr("relay.request_id", c.res.headers.get("x-request-id")),
-      attr("enduser.id", auth?.oidc?.sub),
-      attr("relay.principal_email", auth?.oidc?.email),
-      attr("relay.auth_scope", auth?.scope),
-      attr("relay.policy", auth?.oidcPolicy),
-    ]);
+  await traceContext.run({ traceId, spanId }, async () => {
+    await next();
 
-    if (buffer.length >= MAX_BUFFER) return;
-    buffer.push({
-      traceId,
-      spanId,
-      parentSpanId: incoming?.parentSpanId,
-      name,
-      startNs,
-      endNs: startNs + durationNs,
-      attributes,
-      statusCode: status >= 500 ? 2 : 1,
-    });
-    ensureTimer();
-    if (buffer.length >= FLUSH_THRESHOLD && !flushInFlight) void flushOtel();
-  } catch {
-    /* tracing must never break requests */
-  }
+    try {
+      const status = c.res.status;
+      const auth = c.get("auth") as ResolvedAuth | undefined;
+      const routePath =
+        (c.req as unknown as { routePath?: string }).routePath || c.req.path;
+      const name = `${c.req.method} ${routePath}`;
+      const attributes = compress([
+        attr("http.request.method", c.req.method),
+        attr("url.path", c.req.path),
+        attr("http.response.status_code", status),
+        attr("relay.request_id", c.res.headers.get("x-request-id")),
+        attr("enduser.id", auth?.oidc?.sub),
+        attr("relay.principal_email", auth?.oidc?.email),
+        attr("relay.auth_scope", auth?.scope),
+        attr("relay.policy", auth?.oidcPolicy),
+      ]);
+
+      const startNs = BigInt(startedAtMs) * 1_000_000n;
+      let ended = false;
+      const finish = (
+        streamError: boolean,
+        aborted: boolean,
+        message?: string,
+      ) => {
+        if (ended) return;
+        ended = true;
+        try {
+          const durationNs = process.hrtime.bigint() - startedHr;
+          let statusCode = status >= 500 ? 2 : 1;
+          if (streamError || aborted) statusCode = 2;
+          const finalAttributes = [...attributes];
+          if (streamError) {
+            const a = attr("relay.stream.error", true);
+            if (a) finalAttributes.push(a);
+          }
+          if (aborted) {
+            const a = attr("relay.stream.aborted", true);
+            if (a) finalAttributes.push(a);
+          }
+          if (message) {
+            const a = attr("error.message", message);
+            if (a) finalAttributes.push(a);
+          }
+          pushSpan({
+            traceId,
+            spanId,
+            parentSpanId: incoming?.parentSpanId,
+            name,
+            startNs,
+            endNs: startNs + durationNs,
+            attributes: finalAttributes,
+            statusCode,
+          });
+        } catch {
+          /* tracing must never break requests */
+        }
+      };
+
+      const contentType = (c.res.headers.get("content-type") || "").toLowerCase();
+      if (contentType.includes("text/event-stream") && c.res.body) {
+        c.res = wrapSseResponse(c.res, finish);
+      } else {
+        finish(false, false);
+      }
+    } catch {
+      /* tracing must never break requests */
+    }
+  });
 };
 
 function serializeSpan(span: SpanRecord) {

@@ -1,0 +1,272 @@
+# Getting started
+
+A first-run walkthrough for Relay: install, connect a provider, expose models
+to Claude clients, create a client key, pick a delivery method, and send the
+first request. For the full reference (dashboard, admin API, env vars) see
+[README](../README.md); for managed deployment see
+[claude-desktop-mdm.md](./claude-desktop-mdm.md); for symptoms and fixes see
+[troubleshooting.md](./troubleshooting.md).
+
+The dashboard's **Overview → Get started** card tracks the same steps
+(`GET /admin/onboarding`), so you can follow along there instead of by curl.
+
+## Prerequisites
+
+- **Bun >= 1.2** (`bun.lock` uses the text lockfile format introduced in 1.2;
+  the Docker image uses `oven/bun:1.4-slim`). Docker is optional.
+- One upstream provider API key (Command Code, OpenRouter, Groq, Anthropic,
+  OpenAI-compatible, or a local Ollama endpoint).
+- A stable `ROUTER_MASTER_KEY`. If you leave it unset, Relay generates a
+  temporary key and prints it at startup — fine for a smoke test, but clients
+  configured with it stop working on restart.
+
+## 1. Install and start
+
+```bash
+bun install
+cp .env.example .env          # or export the vars directly
+export ROUTER_MASTER_KEY=$(openssl rand -hex 24)
+export ROUTER_ENCRYPTION_KEY=$(openssl rand -hex 32)   # recommended: encrypts stored secrets
+export COMMANDCODE_API_KEY=sk-…   # optional: seeds the default Command Code provider once
+bun run src/index.ts
+```
+
+Or with Docker:
+
+```bash
+export ROUTER_MASTER_KEY=$(openssl rand -hex 24)
+export ROUTER_ENCRYPTION_KEY=$(openssl rand -hex 32)
+docker compose up --build
+```
+
+Open **http://localhost:4000/** and sign in with `ROUTER_MASTER_KEY`.
+Verify the process is healthy with `GET /livez` and ready to serve traffic
+with `GET /readyz` (checks the database is readable **and** writable; `503`
+when not).
+
+Environment that matters for a first run:
+
+| Variable | Purpose |
+| --- | --- |
+| `ROUTER_MASTER_KEY` | Master key for `/v1/*` and dashboard login. |
+| `ROUTER_ENCRYPTION_KEY` | AES-256-GCM at-rest encryption for provider keys, the bootstrap static key, the bootstrap token, and the OIDC client secret. |
+| `COMMANDCODE_API_KEY` | Seeds the default `Command Code` provider only when it has no stored key. |
+| `DATA_DIR` | SQLite location (`router.db`, plus `backups/`). Default `./data`. |
+| `PORT` / `HOST` | Listen address. Defaults `4000` / `0.0.0.0`. |
+| `PUBLIC_URL` | Public origin (e.g. `https://relay.example.com`). Required behind a proxy for OIDC redirect URIs, device verification links, discovery metadata, and device bootstrap profiles. |
+
+Full list: [README → Environment](../README.md#environment).
+
+## 2. Connect a provider
+
+**Dashboard → Providers & Keys → Add provider**: pick a preset
+(`commandcode`, `openai`, `anthropic`, `ollama`), paste the base URL and API
+key, save, enable it, then press **Test connection**.
+
+The test is a real probe, not just `/models`:
+
+1. `GET {base_url}/models` (Ollama falls back to `/api/tags`) counts models.
+2. A minimal authenticated inference request with a bogus model
+   (`__router_auth_probe__`) is sent to `/messages` (Anthropic/Command Code) or
+   `/chat/completions` (OpenAI-compatible).
+3. HTTP 401 → `API key rejected (HTTP 401)`, HTTP 403 → `provider rejected the
+   request (HTTP 403)`; any other status (400/404 included) means the key was
+   accepted and the probe reports `ok: true`.
+
+Outbound discovery and inference never follow redirects: a `3xx` from the
+provider is an error, not a hop, so credentials are not leaked to a redirect
+target. Use the provider's canonical base URL.
+
+## 3. Discover the catalog
+
+**Dashboard → Catalog** lists every model discovered from enabled providers.
+Slugs are normalized (any leading `org/` segment is stripped, so
+`z-ai/glm-4.6` becomes `glm-4.6`). Use **Refresh** (`POST /admin/models/refresh`)
+after changing providers or credentials.
+
+Per-model visibility toggles hide a model from `/v1/models` and reject it in
+exposure modes that respect visibility. Hiding is **not** an authorization
+boundary — enforce access with key `allowed_models`/`denied_models` and OIDC
+policies (see [Access explainer](#8-verify-with-the-access-explainer)).
+
+## 4. Choose what Claude clients see
+
+Claude Desktop and Claude Code only list model IDs containing `claude` or
+`anthropic`, so open-weight slugs need an alias. In
+**Settings → Claude Desktop models** pick an exposure mode:
+
+| Mode | Behavior |
+| --- | --- |
+| **Off** | Native flat slugs (`glm-4.6`, `gpt-4o`, …). Claude clients won't list non-Claude models. |
+| **On → All discovered models** | Every discovered model is listed as a brand-free `claude-<tier>--<short-hash>` alias. |
+| **On → Only visible models** | Same aliasing, but only for models currently visible in the Catalog. |
+
+Optional: **Family tier for aliases** (`claude_alias_tier` =
+`none|haiku|sonnet|opus`) marks one model per tier as `is_family_default` so
+Claude sessions and sub-agents that ask for a tier resolve to your custom
+model. Real Claude models keep their own detected tier and win the family
+default.
+
+Copy the IDs you plan to use from `GET /v1/models` rather than typing them:
+see [troubleshooting → Claude Desktop](./troubleshooting.md) for why
+hand-written `claude-<slug>` names get dropped by Desktop.
+
+## 5. Create a client key
+
+Share scoped keys instead of the master key. **Dashboard → Clients → Create
+key** (`POST /admin/keys`):
+
+```bash
+curl -X POST http://localhost:4000/admin/keys \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{
+    "name": "laptop",
+    "scope": "inference",
+    "allowed_models": ["claude-*"],
+    "denied_models": ["claude-opus-*"],
+    "budget_usd": 25,
+    "budget_period": "monthly",
+    "rpm": 60,
+    "config_delivery": true,
+    "expires_at": "2027-01-31T00:00:00Z"
+  }'
+```
+
+The response contains `secret` (`sk-relay-…`) **once**; only its SHA-256 hash
+and a prefix are stored. Field notes:
+
+- `scope`: `inference` (only `/v1/*`) or `admin` (also `/admin/*`).
+- `allowed_models` / `denied_models`: globs (`*`). An empty allow-list means
+  **all** models for a manually created key; deny globs always win.
+- `budget_usd` + `budget_period` (`daily`/`monthly`/`total`): over-budget
+  requests return `402 billing_error`.
+- `rpm`: per-key requests/minute; `0` falls back to the global `RATE_LIMIT_RPM`.
+- `expires_at` / `expiresAt` (or `expires_in_days`): expiry timestamp.
+- `config_delivery`: allows this key to read gateway-managed configuration
+  (`/managed/settings`, `/managed/desktop-profile`). See step 6.
+
+Snake_case and camelCase names are both accepted. Edit later with
+`PATCH /admin/keys/:id` (**Clients → Edit**), or rotate the secret with
+`POST /admin/keys/:id/rotate` (**Clients → Rotate**) — the new secret is
+returned once and the old one stops working immediately.
+
+## 6. Choose a delivery method
+
+Relay can hand managed configuration to devices in several ways. They are not
+exclusive.
+
+| Delivery | Endpoint / UI | Use it when |
+| --- | --- | --- |
+| **Static managed profile** | MDM JSON (see [claude-desktop-mdm.md](./claude-desktop-mdm.md)) | You want a one-shot per-device config and a shared key. |
+| **Portable setup bundle** | `POST /admin/desktop-config` — **Settings → Desktop setup config** | You want a base64 bundle to paste into a profile or a future `npx` applier. |
+| **Desktop 3P bootstrap server** | `GET /desktop/bootstrap` — **Enterprise → Desktop bootstrap server (3P)** | You want devices to hold only a tiny local snippet and re-fetch config, models, and enterprise policy centrally. |
+| **Claude Code / Code managed settings** | `GET /managed/settings` (+ `GET /managed/desktop-profile`) | You want Claude Code sessions to pull org policy automatically with their gateway credential. |
+
+### Managed config delivery is a separate capability
+
+`/managed/settings` and `/managed/desktop-profile` require a credential
+allowed to read managed configuration. That is one of:
+
+- the master key,
+- an admin-scope client key or an OIDC principal whose policy has
+  `"admin": true`,
+- an inference client key created or edited with `config_delivery: true`
+  (admin UI: **Allow managed config delivery**).
+
+A plain inference key gets `403 permission_error`
+(`credential is not authorized to read managed configuration`). Turn the
+capability on per key with:
+
+```bash
+curl -X POST http://localhost:4000/admin/keys \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{"name":"claude-code","scope":"inference","config_delivery":true}'
+
+# or flip it on an existing key
+curl -X PATCH http://localhost:4000/admin/keys/<key-id> \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{"config_delivery":true}'
+```
+
+**Why:** managed config can contain secrets (MCP `headers`/`env`,
+`claudeCodeSettings.env`) and the org's security policy. Splitting it from
+inference means a stolen or shared chat key cannot exfiltrate the policy
+document. `/desktop/bootstrap` is stricter still: with `require_token: true`
+it accepts the `X-Relay-Bootstrap-Token` header or an **admin** credential —
+an inference key is never accepted, even with `config_delivery`.
+
+### Desktop bootstrap server in one line
+
+**Enterprise → Desktop bootstrap server (3P)** → save credential kind, models,
+base URL → the token is returned once → paste the minimal local snippet
+(`bootstrapUrl`, `X-Relay-Bootstrap-Token`, `trustBootstrapDelivery: true`)
+into devices once via MDM/script. Press **Test as device**
+(`POST /admin/bootstrap-config/test`) to simulate exactly what a device will
+receive (token check, profile key list, model count, credential kind, base
+URL, warnings).
+
+## 7. Send the first request
+
+List the models the key can see, then call `/v1/messages`:
+
+```bash
+export RELAY_KEY=sk-relay-…
+
+curl http://localhost:4000/v1/models -H "x-api-key: $RELAY_KEY"
+
+curl http://localhost:4000/v1/messages \
+  -H "x-api-key: $RELAY_KEY" \
+  -H "content-type: application/json" \
+  -d '{
+    "model": "glm-4.6",
+    "max_tokens": 256,
+    "stream": true,
+    "messages": [{ "role": "user", "content": "Hello" }]
+  }'
+```
+
+Both `x-api-key` and `Authorization: Bearer` are accepted. A successful
+request appears in **Logs** (`GET /admin/logs`) and marks the last onboarding
+step done. If the request fails, see
+[troubleshooting.md](./troubleshooting.md) — the status code tells you which
+layer rejected it.
+
+## 8. Verify with the Access explainer
+
+When a model is unexpectedly allowed or denied, **Enterprise → Access
+explainer** (`POST /admin/access/explain`) answers why without guesswork. Pass
+either a `key_id` or an OIDC identity (`email` / `groups`), plus `model` or
+`models`:
+
+```bash
+curl -X POST http://localhost:4000/admin/access/explain \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{"key_id":"<key-id>","models":["glm-4.6","claude-opus-4-6"]}'
+```
+
+The response returns `identity`, `key` (found/status/active/allowed/denied),
+`policy` (matched/index/name/admin/allowed/denied/budget/defaultDeny/reason)
+and per-model `verdicts` with `allowed`, `status`, `visible`, `hidden`,
+`reasons` (e.g. `not_in_allowed_models`, `denied_by_deny_list`, `key_revoked`,
+`key_expired`, `key_not_found`), and `mappedTo` when a request-map alias
+applies. It uses the same policy and visibility helpers as request
+enforcement, so the explanation matches `/v1/models` and `/v1/messages`
+behavior.
+
+## Optional hardening before real traffic
+
+- Set `ROUTER_ENCRYPTION_KEY`; startup warns when stored secrets are plaintext
+  or encrypted with a key that is no longer present.
+- Set `COOKIE_SECURE=1` and `TRUST_PROXY=1` behind HTTPS.
+- Set `PUBLIC_URL` to your public origin.
+- Keep retention long enough for your budget period (`LOG_RETENTION_DAYS`,
+  `LOG_MAX_ROWS`).
+- Schedule backups (`POST /admin/backups` or `bun run scripts/backup.ts`) —
+  see [README → Backups and readiness](../README.md#backups-and-readiness).
+
+## Where to next
+
+- [README](../README.md) — full API, env vars, dashboard and admin API.
+- [docs/claude-desktop-mdm.md](./claude-desktop-mdm.md) — Claude Desktop / MDM rollout.
+- [docs/troubleshooting.md](./troubleshooting.md) — status code and symptom matrix.
+- [docs/planned-features.md](./planned-features.md) — implementation status.

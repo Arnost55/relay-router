@@ -31,9 +31,24 @@ interface DeviceRecord {
 interface RefreshRecord {
   grant: DeviceGrant;
   keyId: string;
+  /** Refresh family id; shared by every rotation descended from one login. */
+  familyId: string;
   expiresAt: number;
   /** Original grant time; preserved across rotations for the absolute family cap. */
   grantedAt: number;
+}
+
+interface ConsumedRefresh {
+  familyId: string;
+  keyId: string;
+  expiresAt: number;
+}
+
+interface FamilyRecord {
+  /** Every access key issued for this family (initial + rotations). */
+  keyIds: Set<string>;
+  /** Absolute family expiry, derived from the original grant time. */
+  expiresAt: number;
 }
 
 const DEVICE_TTL_MS = 10 * 60 * 1000;
@@ -44,6 +59,8 @@ const TOKEN_TTL_SECONDS = 3600;
 const DEFAULT_INTERVAL = 5;
 const MAX_DEVICES = 10_000;
 const MAX_REFRESHES = 10_000;
+const MAX_FAMILIES = 10_000;
+const MAX_CONSUMED_REFRESHES = 20_000;
 const CLEANUP_INTERVAL_MS = 30_000;
 const USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ23456789";
 
@@ -51,6 +68,8 @@ const devices = new Map<string, DeviceRecord>();
 const userCodes = new Map<string, string>();
 const refreshes = new Map<string, RefreshRecord>();
 const issuedKeyIds = new Map<string, number>();
+const families = new Map<string, FamilyRecord>();
+const consumedRefreshes = new Map<string, ConsumedRefresh>();
 let lastCleanup = 0;
 
 export class DeviceFlowError extends Error {
@@ -106,7 +125,9 @@ function cleanup(): void {
   if (
     now - lastCleanup < CLEANUP_INTERVAL_MS &&
     devices.size <= MAX_DEVICES &&
-    refreshes.size <= MAX_REFRESHES
+    refreshes.size <= MAX_REFRESHES &&
+    families.size <= MAX_FAMILIES &&
+    consumedRefreshes.size <= MAX_CONSUMED_REFRESHES
   ) {
     return;
   }
@@ -120,6 +141,14 @@ function cleanup(): void {
   for (const [hash, record] of refreshes) {
     if (record.expiresAt > now) break;
     refreshes.delete(hash);
+  }
+  for (const [hash, record] of consumedRefreshes) {
+    if (record.expiresAt > now) break;
+    consumedRefreshes.delete(hash);
+  }
+  for (const [familyId, family] of families) {
+    if (family.expiresAt > now) break;
+    families.delete(familyId);
   }
   for (const [id, expiresAt] of issuedKeyIds) {
     if (expiresAt > now) break;
@@ -146,6 +175,16 @@ function cleanup(): void {
     const first = refreshes.keys().next().value;
     if (first === undefined) break;
     refreshes.delete(first);
+  }
+  while (consumedRefreshes.size > MAX_CONSUMED_REFRESHES) {
+    const first = consumedRefreshes.keys().next().value;
+    if (first === undefined) break;
+    consumedRefreshes.delete(first);
+  }
+  while (families.size > MAX_FAMILIES) {
+    const first = families.keys().next().value;
+    if (first === undefined) break;
+    families.delete(first);
   }
 }
 
@@ -256,7 +295,12 @@ interface TokenPayload {
   scope: string;
 }
 
-function issueTokens(grant: DeviceGrant, grantedAt = Date.now()): TokenPayload {
+function issueTokens(
+  grant: DeviceGrant,
+  grantedAt = Date.now(),
+  existingFamilyId?: string,
+): TokenPayload {
+  const now = Date.now();
   const name = grant.email || grant.name || grant.sub || "Device session";
   const { secret, key } = createApiKey({
     name,
@@ -265,15 +309,27 @@ function issueTokens(grant: DeviceGrant, grantedAt = Date.now()): TokenPayload {
     deniedModels: grant.deniedModels,
     budgetUsd: grant.budgetUsd,
     budgetPeriod: grant.budgetPeriod,
-    expiresAt: new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString(),
+    expiresAt: new Date(now + TOKEN_TTL_SECONDS * 1000).toISOString(),
   });
 
-  issuedKeyIds.set(key.id, Date.now() + TOKEN_TTL_SECONDS * 1000);
+  const familyId = existingFamilyId ?? randomToken(16);
+  let family = families.get(familyId);
+  if (!family) {
+    family = {
+      keyIds: new Set<string>(),
+      expiresAt: grantedAt + REFRESH_FAMILY_LIFETIME_MS,
+    };
+    families.set(familyId, family);
+  }
+  family.keyIds.add(key.id);
+
+  issuedKeyIds.set(key.id, now + TOKEN_TTL_SECONDS * 1000);
   const refreshToken = randomToken(32);
   refreshes.set(hashToken(refreshToken), {
     grant,
     keyId: key.id,
-    expiresAt: Date.now() + REFRESH_TTL_MS,
+    familyId,
+    expiresAt: now + REFRESH_TTL_MS,
     grantedAt,
   });
 
@@ -284,6 +340,40 @@ function issueTokens(grant: DeviceGrant, grantedAt = Date.now()): TokenPayload {
     refresh_token: refreshToken,
     scope: grant.scope === "admin" ? "admin inference" : "inference",
   };
+}
+
+/**
+ * Revoke every access key and refresh token belonging to one family. Used for
+ * refresh-token reuse detection, policy revocation and explicit revocation.
+ */
+function revokeFamily(familyId: string): number {
+  let revoked = 0;
+  const family = families.get(familyId);
+  families.delete(familyId);
+  if (family) {
+    for (const keyId of family.keyIds) {
+      issuedKeyIds.delete(keyId);
+      try {
+        if (revokeApiKey(keyId)) revoked++;
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  for (const [hash, record] of refreshes) {
+    if (record.familyId !== familyId) continue;
+    issuedKeyIds.delete(record.keyId);
+    try {
+      if (revokeApiKey(record.keyId)) revoked++;
+    } catch {
+      /* ignore */
+    }
+    refreshes.delete(hash);
+  }
+  for (const [hash, record] of consumedRefreshes) {
+    if (record.familyId === familyId) consumedRefreshes.delete(hash);
+  }
+  return revoked;
 }
 
 export function pollDeviceToken(deviceCode: string): TokenPayload {
@@ -342,12 +432,21 @@ export function refreshAccessToken(refreshToken: string): TokenPayload {
   const hash = hashToken(refreshToken);
   const record = refreshes.get(hash);
   const now = Date.now();
+  if (!record) {
+    const consumed = consumedRefreshes.get(hash);
+    if (consumed) {
+      // A rotated refresh token was replayed: treat the whole family as
+      // compromised and revoke every access key / refresh token it issued.
+      revokeFamily(consumed.familyId);
+      throw new DeviceFlowError("invalid_grant", "refresh token reuse detected");
+    }
+    throw new DeviceFlowError("invalid_grant", "invalid or expired refresh_token");
+  }
   if (
-    !record ||
     record.expiresAt <= now ||
     record.grantedAt + REFRESH_FAMILY_LIFETIME_MS <= now
   ) {
-    if (record) refreshes.delete(hash);
+    refreshes.delete(hash);
     throw new DeviceFlowError("invalid_grant", "invalid or expired refresh_token");
   }
   let grant = record.grant;
@@ -355,13 +454,7 @@ export function refreshAccessToken(refreshToken: string): TokenPayload {
     const access = resolveOidcAccess(grant.groups, grant.email);
     if (!access.matched) {
       // The policy was deleted or no longer matches the captured claims.
-      refreshes.delete(hash);
-      issuedKeyIds.delete(record.keyId);
-      try {
-        revokeApiKey(record.keyId);
-      } catch {
-        /* ignore */
-      }
+      revokeFamily(record.familyId);
       throw new DeviceFlowError("invalid_grant", "OIDC policy no longer grants access");
     }
     grant = {
@@ -373,24 +466,44 @@ export function refreshAccessToken(refreshToken: string): TokenPayload {
     };
   }
   refreshes.delete(hash);
+  // Remember the rotated token so a replay can be detected as reuse.
+  consumedRefreshes.set(hash, {
+    familyId: record.familyId,
+    keyId: record.keyId,
+    expiresAt: record.expiresAt,
+  });
   issuedKeyIds.delete(record.keyId);
   try {
     revokeApiKey(record.keyId);
   } catch {
     /* ignore */
   }
-  return issueTokens(grant, record.grantedAt);
+  return issueTokens(grant, record.grantedAt, record.familyId);
 }
 
 export function revokeToken(token: string): boolean {
   let revoked = false;
   const refreshHash = hashToken(token);
-  if (refreshes.delete(refreshHash)) revoked = true;
+  const refreshRecord = refreshes.get(refreshHash);
+  if (refreshRecord) {
+    if (revokeFamily(refreshRecord.familyId) > 0) revoked = true;
+    revoked = true;
+  }
+  const consumed = consumedRefreshes.get(refreshHash);
+  if (consumed) {
+    if (revokeFamily(consumed.familyId) > 0) revoked = true;
+    revoked = true;
+  }
 
   const auth = resolveApiKey(token);
   if (auth && auth.id !== "master") {
     if (revokeApiKey(auth.id)) revoked = true;
     issuedKeyIds.delete(auth.id);
+    for (const [familyId, family] of families) {
+      if (!family.keyIds.has(auth.id)) continue;
+      if (revokeFamily(familyId) > 0) revoked = true;
+      break;
+    }
     for (const [hash, record] of refreshes) {
       if (record.keyId === auth.id) {
         refreshes.delete(hash);
@@ -403,6 +516,9 @@ export function revokeToken(token: string): boolean {
 /** Revoke every key and refresh token issued by the device flow. */
 export function revokeAllDeviceTokens(): number {
   let revoked = 0;
+  for (const familyId of [...families.keys()]) {
+    revoked += revokeFamily(familyId);
+  }
   for (const record of refreshes.values()) {
     try {
       if (revokeApiKey(record.keyId)) revoked++;
@@ -419,6 +535,7 @@ export function revokeAllDeviceTokens(): number {
     }
   }
   issuedKeyIds.clear();
+  consumedRefreshes.clear();
   return revoked;
 }
 
@@ -427,4 +544,6 @@ export function resetDeviceFlow(): void {
   userCodes.clear();
   refreshes.clear();
   issuedKeyIds.clear();
+  families.clear();
+  consumedRefreshes.clear();
 }

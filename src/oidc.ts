@@ -99,6 +99,46 @@ function stripTrailingSlash(value: string): string {
   return value.replace(/\/+$/, "");
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "::1" ||
+    hostname === "[::1]"
+  );
+}
+
+/**
+ * OIDC endpoints must be absolute http(s) URLs. HTTPS is required everywhere
+ * except loopback (used by local IdP test/dev setups); credentials in URLs are
+ * never allowed because they could leak in logs/errors.
+ */
+function assertAllowedOidcUrl(raw: string, label: string): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new OidcError(`${label} is not a valid URL`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new OidcError(`${label} must use http or https`);
+  }
+  if (!parsed.hostname) {
+    throw new OidcError(`${label} must include a hostname`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new OidcError(`${label} must not include credentials`);
+  }
+  if (parsed.protocol !== "https:" && !isLoopbackHostname(parsed.hostname)) {
+    throw new OidcError(`${label} must use https`);
+  }
+  return parsed;
+}
+
+function isRedirectStatus(status: number): boolean {
+  return status >= 300 && status < 400;
+}
+
 function getStoredConfig(): OidcStoredConfig {
   const raw = getSetting<unknown>("oidc_config", {});
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
@@ -258,14 +298,23 @@ export function resetOidcCache(): void {
 }
 
 async function fetchJson(url: string): Promise<unknown> {
+  const parsedUrl = assertAllowedOidcUrl(url, "OIDC endpoint");
   let response: Response;
   try {
-    response = await fetch(url, {
+    response = await fetch(parsedUrl.toString(), {
       headers: { accept: "application/json" },
       signal: AbortSignal.timeout(5000),
+      // Discovery/JWKS fetches must not follow redirects: a 3xx could point to
+      // another origin and break issuer-origin assumptions.
+      redirect: "manual",
     });
   } catch {
     throw new OidcError("OIDC provider unreachable");
+  }
+  if (isRedirectStatus(response.status)) {
+    throw new OidcError(
+      `OIDC provider returned redirect (HTTP ${response.status}) which is not allowed`,
+    );
   }
   if (!response.ok) {
     throw new OidcError(`OIDC provider returned HTTP ${response.status}`);
@@ -278,6 +327,8 @@ async function fetchJson(url: string): Promise<unknown> {
 }
 
 export async function getDiscovery(issuer: string): Promise<OidcDiscovery> {
+  const issuerUrl = assertAllowedOidcUrl(issuer, "OIDC issuer");
+
   const cached = discoveryCache.get(issuer);
   if (cached && cached.expires > Date.now()) return cached.value;
 
@@ -290,13 +341,9 @@ export async function getDiscovery(issuer: string): Promise<OidcDiscovery> {
     if (typeof raw.jwks_uri !== "string" || !raw.jwks_uri) {
       throw new OidcError("OIDC discovery document is missing jwks_uri");
     }
-    try {
-      if (new URL(raw.jwks_uri).origin !== new URL(issuer).origin) {
-        throw new OidcError("OIDC jwks_uri must share the issuer origin");
-      }
-    } catch (error) {
-      if (error instanceof OidcError) throw error;
-      throw new OidcError("OIDC discovery has an invalid jwks_uri");
+    const jwksUrl = assertAllowedOidcUrl(raw.jwks_uri, "OIDC jwks_uri");
+    if (jwksUrl.origin !== issuerUrl.origin) {
+      throw new OidcError("OIDC jwks_uri must share the issuer origin");
     }
     if (
       typeof raw.issuer === "string" &&
@@ -304,23 +351,26 @@ export async function getDiscovery(issuer: string): Promise<OidcDiscovery> {
     ) {
       throw new OidcError("OIDC discovery issuer mismatch");
     }
+
+    const endpoint = (
+      field: "authorization_endpoint" | "token_endpoint" | "userinfo_endpoint" | "end_session_endpoint",
+    ): string | undefined => {
+      const value = raw[field];
+      if (value === undefined || value === null || value === "") return undefined;
+      if (typeof value !== "string") {
+        throw new OidcError(`OIDC discovery has an invalid ${field}`);
+      }
+      assertAllowedOidcUrl(value, `OIDC ${field}`);
+      return value;
+    };
+
     const value: OidcDiscovery = {
       issuer: typeof raw.issuer === "string" ? raw.issuer : issuer,
       jwks_uri: raw.jwks_uri,
-      authorization_endpoint:
-        typeof raw.authorization_endpoint === "string"
-          ? raw.authorization_endpoint
-          : undefined,
-      token_endpoint:
-        typeof raw.token_endpoint === "string" ? raw.token_endpoint : undefined,
-      userinfo_endpoint:
-        typeof raw.userinfo_endpoint === "string"
-          ? raw.userinfo_endpoint
-          : undefined,
-      end_session_endpoint:
-        typeof raw.end_session_endpoint === "string"
-          ? raw.end_session_endpoint
-          : undefined,
+      authorization_endpoint: endpoint("authorization_endpoint"),
+      token_endpoint: endpoint("token_endpoint"),
+      userinfo_endpoint: endpoint("userinfo_endpoint"),
+      end_session_endpoint: endpoint("end_session_endpoint"),
     };
     discoveryCache.set(issuer, {
       value,
@@ -338,6 +388,7 @@ export async function getDiscovery(issuer: string): Promise<OidcDiscovery> {
 }
 
 export async function getJwks(jwksUri: string, force = false): Promise<JwkSet> {
+  assertAllowedOidcUrl(jwksUri, "OIDC jwks_uri");
   if (force) {
     jwksCache.delete(jwksUri);
     cryptoKeyCache.clear();

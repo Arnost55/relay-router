@@ -486,24 +486,36 @@ describe("GET /managed/settings", () => {
     expect(bad.status).toBe(401);
   });
 
-  test("accepts master key and client key", async () => {
+  test("accepts master key and config-delivery client key", async () => {
     const master = await app.request("/managed/settings", { headers: auth });
     expect(master.status).toBe(200);
     expect(await master.json()).toEqual({ settings: {} });
 
-    const created = createApiKey({
-      name: "managed-test-client",
+    const plain = createApiKey({
+      name: "managed-test-plain",
       scope: "inference",
       allowedModels: [],
     });
+    const allowed = createApiKey({
+      name: "managed-test-client",
+      scope: "inference",
+      allowedModels: [],
+      configDelivery: true,
+    });
     try {
+      const denied = await app.request("/managed/settings", {
+        headers: { "x-api-key": plain.secret },
+      });
+      expect(denied.status).toBe(403);
+
       const res = await app.request("/managed/settings", {
-        headers: { "x-api-key": created.secret },
+        headers: { "x-api-key": allowed.secret },
       });
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ settings: {} });
     } finally {
-      revokeApiKey(created.key.id);
+      revokeApiKey(plain.key.id);
+      revokeApiKey(allowed.key.id);
     }
   });
 

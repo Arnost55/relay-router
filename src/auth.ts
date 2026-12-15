@@ -45,6 +45,7 @@ export const MASTER_AUTH: ResolvedAuth = {
   isMaster: true,
   budgetUsd: 0,
   budgetPeriod: "total",
+  configDelivery: true,
 };
 
 /** Resolve an OIDC JWT into a Relay auth principal using group policies. */
@@ -67,6 +68,7 @@ async function authenticateOidc(token: string): Promise<ResolvedAuth | null> {
       isMaster: false,
       budgetUsd: access.budgetUsd,
       budgetPeriod: access.budgetPeriod,
+      configDelivery: !!access.admin,
       oidc: {
         sub: subject,
         email: verified.email || undefined,

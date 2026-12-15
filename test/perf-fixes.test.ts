@@ -196,6 +196,7 @@ describe("SSE chunk normalization", () => {
       start(controller) {
         controller.enqueue(encoder.encode(`data: ${payload}\r`));
         controller.enqueue(encoder.encode(`\n\r\n`));
+        controller.enqueue(encoder.encode(`data: [DONE]\r\n\r\n`));
         controller.close();
       },
     });
@@ -316,6 +317,78 @@ function baselineStats(includeTest: boolean) {
   };
 }
 
+function dumpRollups() {
+  const logRollups = db
+    .query<Record<string, any>, []>(
+      `SELECT hour, is_test, model, provider, status, ok, count, streamed,
+              latency_sum, input_tokens, output_tokens, cost_usd
+       FROM log_rollups
+       ORDER BY hour, is_test, model, provider, status, ok`,
+    )
+    .all();
+  const keyRollups = db
+    .query<Record<string, any>, []>(
+      `SELECT key_id, requests, cost_usd, input_tokens, output_tokens
+       FROM key_usage_rollups ORDER BY key_id`,
+    )
+    .all();
+  return { logRollups, keyRollups };
+}
+
+function expectRollupsEqual(
+  actual: ReturnType<typeof dumpRollups>,
+  expected: ReturnType<typeof dumpRollups>,
+) {
+  expect(actual.logRollups.length).toBe(expected.logRollups.length);
+  for (let i = 0; i < expected.logRollups.length; i++) {
+    const a = actual.logRollups[i]!;
+    const e = expected.logRollups[i]!;
+    expect({
+      hour: a.hour,
+      is_test: a.is_test,
+      model: a.model,
+      provider: a.provider,
+      status: a.status,
+      ok: a.ok,
+      count: a.count,
+      streamed: a.streamed,
+      latency_sum: a.latency_sum,
+      input_tokens: a.input_tokens,
+      output_tokens: a.output_tokens,
+    }).toEqual({
+      hour: e.hour,
+      is_test: e.is_test,
+      model: e.model,
+      provider: e.provider,
+      status: e.status,
+      ok: e.ok,
+      count: e.count,
+      streamed: e.streamed,
+      latency_sum: e.latency_sum,
+      input_tokens: e.input_tokens,
+      output_tokens: e.output_tokens,
+    });
+    expect(a.cost_usd).toBeCloseTo(e.cost_usd, 9);
+  }
+  expect(actual.keyRollups.length).toBe(expected.keyRollups.length);
+  for (let i = 0; i < expected.keyRollups.length; i++) {
+    const a = actual.keyRollups[i]!;
+    const e = expected.keyRollups[i]!;
+    expect({
+      key_id: a.key_id,
+      requests: a.requests,
+      input_tokens: a.input_tokens,
+      output_tokens: a.output_tokens,
+    }).toEqual({
+      key_id: e.key_id,
+      requests: e.requests,
+      input_tokens: e.input_tokens,
+      output_tokens: e.output_tokens,
+    });
+    expect(a.cost_usd).toBeCloseTo(e.cost_usd, 9);
+  }
+}
+
 describe("log rollups", () => {
   beforeEach(() => {
     store.clearLogs();
@@ -421,6 +494,110 @@ describe("log rollups", () => {
     }
   });
 
+  test("incremental prune over multiple chunks matches a fresh rebuild exactly", () => {
+    // 5000 old logs (one full delete chunk) + 200 recent logs.
+    const oldIds: number[] = [];
+    for (let i = 0; i < 5200; i++) {
+      const old = i < 5000;
+      const id = insertSampleLog({
+        model: `m${i % 7}`,
+        provider: `p${i % 3}`,
+        status: i % 5 === 0 ? 500 : 200,
+        ok: i % 5 !== 0,
+        latencyMs: i % 100,
+        inputTokens: i % 13,
+        outputTokens: i % 7,
+        costUsd: (i % 11) * 0.01,
+        keyId: i % 4 === 0 ? null : `k${i % 5}`,
+        stream: i % 2 === 0,
+        path: i % 17 === 0 ? "/admin/test" : "/v1/messages",
+      });
+      if (old) oldIds.push(id);
+    }
+    const lastOldId = oldIds[oldIds.length - 1]!;
+    db.run("UPDATE logs SET ts = ? WHERE id <= ?", [
+      new Date(Date.now() - 10 * 86_400_000).toISOString(),
+      lastOldId,
+    ]);
+    // Backdating rows bypasses insertLog, so bring the rollups in line first
+    // (this also simulates an upgraded database whose rollups are consistent).
+    store.rebuildRollups();
+    expect(store.getKeyUsageMap().size).toBeGreaterThan(0);
+
+    const original = {
+      logRetentionDays: config.logRetentionDays,
+      logMaxRows: config.logMaxRows,
+      auditMaxRows: config.auditMaxRows,
+    };
+    try {
+      Object.assign(config, {
+        logRetentionDays: 1,
+        logMaxRows: 0,
+        auditMaxRows: 0,
+      });
+      expect(store.pruneLogs()).toBe(5000);
+
+      const incremental = dumpRollups();
+      // Baseline: recompute from remaining logs.
+      store.rebuildRollups();
+      const rebuilt = dumpRollups();
+      expectRollupsEqual(incremental, rebuilt);
+
+      // Stats agree with direct log aggregation too (test-path logs excluded).
+      const stats = store.getStats();
+      expect(stats.total).toBe(baselineStats(false).total);
+      expect(
+        db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM logs").get()?.c,
+      ).toBe(200);
+    } finally {
+      Object.assign(config, original);
+    }
+  });
+
+  test("audit row cap prunes in bounded chunks and keeps the newest events", async () => {
+    db.run("DELETE FROM audit_events");
+    const seed = db.transaction(() => {
+      for (let i = 0; i < 12_000; i++) {
+        db.run(
+          "INSERT INTO audit_events (ts, event, outcome) VALUES (?, ?, ?)",
+          [new Date().toISOString(), `evt-${i}`, "success"],
+        );
+      }
+    });
+    seed();
+    const minKept = db
+      .query<{ id: number }, []>("SELECT MAX(id) AS id FROM audit_events")
+      .get()!.id;
+
+    const original = {
+      logRetentionDays: config.logRetentionDays,
+      logMaxRows: config.logMaxRows,
+      auditMaxRows: config.auditMaxRows,
+    };
+    try {
+      Object.assign(config, {
+        logRetentionDays: 0,
+        logMaxRows: 0,
+        auditMaxRows: 1000,
+      });
+      await store.pruneLogsChunked();
+      const count = db
+        .query<{ c: number }, []>("SELECT COUNT(*) AS c FROM audit_events")
+        .get()!.c;
+      expect(count).toBe(1000);
+      const bounds = db
+        .query<{ minId: number; maxId: number }, []>(
+          "SELECT MIN(id) AS minId, MAX(id) AS maxId FROM audit_events",
+        )
+        .get()!;
+      expect(bounds.maxId).toBe(minKept);
+      expect(bounds.minId).toBe(minKept - 999);
+    } finally {
+      Object.assign(config, original);
+      db.run("DELETE FROM audit_events");
+    }
+  });
+
   test("pruneLogs row cap keeps rollups consistent with remaining rows", () => {
     insertSampleLog({ model: "cap-a", costUsd: 1, keyId: "cap-key" });
     insertSampleLog({ model: "cap-b", costUsd: 2, keyId: "cap-key" });
@@ -458,7 +635,7 @@ describe("budget spend cache", () => {
     invalidateBudgetCache();
   });
 
-  test("updates incrementally on insertLog and resets on clearLogs", () => {
+  test("updates incrementally on insertLog and survives clearLogs (durable ledger)", () => {
     const created = createApiKey({
       name: "perf budget",
       budgetUsd: 1,
@@ -473,6 +650,7 @@ describe("budget spend cache", () => {
         isMaster: false,
         budgetUsd: 1,
         budgetPeriod: "total",
+        configDelivery: false,
       };
       expect(checkBudget(auth)?.spent).toBe(0);
       insertSampleLog({ keyId: created.key.id, costUsd: 0.6 });
@@ -487,9 +665,9 @@ describe("budget spend cache", () => {
       expect(over.over).toBe(true);
 
       store.clearLogs();
-      const reset = checkBudget(auth)!;
-      expect(reset.spent).toBe(0);
-      expect(reset.over).toBe(false);
+      const durable = checkBudget(auth)!;
+      expect(durable.spent).toBeCloseTo(1.2, 10);
+      expect(durable.over).toBe(true);
     } finally {
       revokeApiKey(created.key.id);
     }
@@ -665,8 +843,8 @@ describe("shared log stream poller", () => {
     expect(resA.headers.get("cache-control") || "").toContain("no-store");
     expect(activeLogStreamCount()).toBe(2);
 
-    const readerA = resA.body!.getReader();
-    const readerB = resB.body!.getReader();
+    const readerA = resA.body!.getReader() as ReadableStreamDefaultReader<Uint8Array>;
+    const readerB = resB.body!.getReader() as ReadableStreamDefaultReader<Uint8Array>;
     // Consume the initial ready frames.
     await withDeadline(readerA.read(), 1000, "ready A");
     await withDeadline(readerB.read(), 1000, "ready B");

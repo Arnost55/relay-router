@@ -701,12 +701,12 @@ describe("GET /desktop/bootstrap", () => {
     });
     expect(withMaster.status).toBe(200);
 
-    // Created client key also authenticates.
+    // Inference client keys are not a fallback for delivering managed config.
     const { secret } = makeKey("bootstrap endpoint client");
     const withClient = await app.request("/desktop/bootstrap", {
       headers: { "x-api-key": secret },
     });
-    expect(withClient.status).toBe(200);
+    expect(withClient.status).toBe(401);
   });
 
   test("returns a flat managed profile (not wrapped) with base URL and models", async () => {

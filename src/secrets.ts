@@ -30,6 +30,11 @@ export function encryptionEnabled(): boolean {
   return rawKey() !== null;
 }
 
+/** Alias for callers that describe key availability rather than encryption state. */
+export function encryptionAvailable(): boolean {
+  return encryptionEnabled();
+}
+
 /** Derive a 32-byte AES key from ROUTER_ENCRYPTION_KEY (cached). */
 function deriveKey(): Buffer | null {
   const raw = rawKey();
@@ -43,6 +48,11 @@ function deriveKey(): Buffer | null {
 
 export function isEncrypted(value: string): boolean {
   return typeof value === "string" && value.startsWith(PREFIX);
+}
+
+/** Descriptive alias used by startup/status diagnostics. */
+export function isEncryptedSecretString(value: string): boolean {
+  return isEncrypted(value);
 }
 
 /**

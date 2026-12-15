@@ -42,6 +42,10 @@ export const config = {
   maxBodyBytes: numEnv("MAX_BODY_BYTES", 10 * 1024 * 1024),
   maxMessages: numEnv("MAX_MESSAGES", 1000),
   upstreamTimeoutMs: numEnv("UPSTREAM_TIMEOUT_MS", 120_000),
+  // Maximum residual bytes buffered while waiting for an SSE delimiter.
+  maxSseBufferBytes: numEnv("MAX_SSE_BUFFER_BYTES", 16 * 1024 * 1024),
+  // Abort a stream when no upstream bytes arrive within this window (0 disables).
+  streamIdleTimeoutMs: numEnv("STREAM_IDLE_TIMEOUT_MS", 120_000),
   rateLimitRpm: numEnv("RATE_LIMIT_RPM", 0),
   logRetentionDays: numEnv("LOG_RETENTION_DAYS", 30),
   logMaxRows: numEnv("LOG_MAX_ROWS", 0),

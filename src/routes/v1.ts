@@ -62,7 +62,10 @@ function forwardedHeaders(c: Context): Record<string, string> {
 
 async function rateLimited(c: Context): Promise<Response | null> {
   const auth = c.get("auth");
-  const result = await checkRateLimitShared(auth?.id ?? "anonymous");
+  const result = await checkRateLimitShared(
+    auth?.id ?? "anonymous",
+    auth?.rpm ?? 0,
+  );
   if (result.ok) return null;
   c.header("retry-after", String(result.retryAfter ?? 60));
   return c.json(

@@ -1,3 +1,4 @@
+import { config } from "./config";
 import { mapStopReason } from "./translate";
 
 export interface Usage {
@@ -20,6 +21,88 @@ const encoder = new TextEncoder();
 
 /** Per-stream byte ceiling; stops a hostile/runaway upstream from buffering forever. */
 export const MAX_STREAM_BYTES = 32 * 1024 * 1024;
+
+/** Default residual SSE buffer ceiling (bytes) before the stream is aborted. */
+export const MAX_SSE_BUFFER_BYTES = 16 * 1024 * 1024;
+
+/** Error message used when an upstream closes without a terminal SSE marker. */
+export const SSE_TRUNCATED_MESSAGE = "upstream stream ended unexpectedly";
+
+/** Residual SSE buffer ceiling (bytes) before the stream is aborted. */
+export function maxSseBufferBytes(): number {
+  const value = config.maxSseBufferBytes;
+  return Number.isFinite(value) && value > 0 ? value : MAX_SSE_BUFFER_BYTES;
+}
+
+/** Upstream idle read timeout in ms; 0 disables the timeout. */
+export function streamIdleTimeoutMs(): number {
+  const value = config.streamIdleTimeoutMs;
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** An Anthropic-shaped SSE error event. */
+export function sseErrorFrame(
+  message: string,
+  type = "api_error",
+): Uint8Array {
+  return encoder.encode(
+    `event: error\ndata: ${JSON.stringify({
+      type: "error",
+      error: { type, message },
+    })}\n\n`,
+  );
+}
+
+export interface IdleReadResult<T> {
+  done: boolean;
+  value?: T;
+}
+
+/**
+ * Minimal structural reader surface shared by DOM and node:stream/web readers.
+ */
+export interface IdleStreamReader<T> {
+  read(): Promise<IdleReadResult<T>>;
+  cancel(reason?: any): Promise<void>;
+}
+
+/**
+ * Read from a stream reader, failing if no chunk arrives within `timeoutMs`.
+ * The timer is armed only while waiting on the upstream read (not while the
+ * consumer is applying backpressure) and resets on every received chunk,
+ * including keep-alive/comment bytes. On timeout the reader is cancelled.
+ */
+export async function readWithIdleTimeout<T>(
+  reader: IdleStreamReader<T>,
+  timeoutMs?: number,
+): Promise<IdleReadResult<T>> {
+  const ms = timeoutMs ?? streamIdleTimeoutMs();
+  if (!(ms > 0)) return reader.read();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error(`upstream stream idle timeout after ${ms}ms`));
+        }, ms);
+      }),
+    ]);
+  } catch (err) {
+    if (timedOut) {
+      try {
+        await reader.cancel();
+      } catch {
+        /* ignore */
+      }
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 export interface BackpressureControl {
   readonly cancelled: boolean;
@@ -135,6 +218,8 @@ export function transformOpenAIStream(
       bpRef = bp;
       void (async () => {
       const normalizer = createSseNormalizer();
+      const bufferCap = maxSseBufferBytes();
+      const idleTimeoutMs = streamIdleTimeoutMs();
       let buffer = "";
       let emittedBytes = 0;
       let capExceeded = false;
@@ -414,13 +499,18 @@ export function transformOpenAIStream(
 
       try {
         while (!sawDone && !bp.cancelled) {
-          const { done, value } = await reader.read();
+          const { done, value } = await readWithIdleTimeout(reader, idleTimeoutMs);
           if (done) break;
           if (value && value.byteLength > 0) {
             const normalized = normalizer.push(decoder.decode(value, { stream: true }));
             if (normalized) {
               buffer += normalized;
               drain();
+              if (buffer.length > bufferCap) {
+                throw new Error(
+                  `SSE buffer exceeded maximum size of ${bufferCap} bytes`,
+                );
+              }
             }
           }
           await bp.waitForCapacity();
@@ -432,7 +522,16 @@ export function transformOpenAIStream(
           }
           const trailing = normalizer.flush();
           if (trailing) buffer += trailing;
+          if (buffer.length > bufferCap) {
+            throw new Error(
+              `SSE buffer exceeded maximum size of ${bufferCap} bytes`,
+            );
+          }
           if (buffer.trim()) processEvent(buffer);
+          // Clean EOF without finish_reason or [DONE] is a silent truncation.
+          if (!errored && !sawDone && finishReason === null) {
+            throw new Error(SSE_TRUNCATED_MESSAGE);
+          }
         }
       } catch (err) {
         errored = true;
@@ -532,25 +631,52 @@ export function passthroughAnthropicStream(
       bpRef = bp;
       void (async () => {
       const normalizer = createSseNormalizer();
+      const bufferCap = maxSseBufferBytes();
+      const idleTimeoutMs = streamIdleTimeoutMs();
       let buffer = "";
       let streamedBytes = 0;
+      let sawMessageStop = false;
+      let sawErrorEvent = false;
 
       const process = (raw: string) => {
-        // Only message_start/message_delta carry usage; skip parsing deltas.
-        if (!raw.includes('"usage"')) return;
+        const maybeUsage = raw.includes('"usage"');
+        const maybeTerminal =
+          raw.includes("message_stop") || raw.includes("event: error");
+        if (!maybeUsage && !maybeTerminal) return;
+        let eventName = "";
         for (const line of raw.split("\n")) {
           const trimmed = line.trim();
+          if (trimmed.startsWith("event:")) {
+            eventName = trimmed.slice(6).trim();
+            if (eventName === "message_stop") sawMessageStop = true;
+            else if (eventName === "error") sawErrorEvent = true;
+            continue;
+          }
           if (!trimmed.startsWith("data:")) continue;
+          const data = trimmed.slice(5).trim();
+          if (
+            !maybeUsage &&
+            !data.includes("message_stop") &&
+            !data.includes('"error"')
+          ) {
+            continue;
+          }
           try {
-            const obj = JSON.parse(trimmed.slice(5).trim());
-            const u = obj?.message?.usage ?? obj?.usage;
-            if (typeof u?.input_tokens === "number") usage.input = u.input_tokens;
-            if (typeof u?.output_tokens === "number") usage.output = u.output_tokens;
-            if (typeof u?.cache_read_input_tokens === "number") {
-              usage.cacheRead = u.cache_read_input_tokens;
+            const obj = JSON.parse(data);
+            if (obj?.type === "message_stop") sawMessageStop = true;
+            if (obj?.type === "error" || obj?.error !== undefined) {
+              sawErrorEvent = true;
             }
-            if (typeof u?.cache_creation_input_tokens === "number") {
-              usage.cacheCreation = u.cache_creation_input_tokens;
+            if (maybeUsage) {
+              const u = obj?.message?.usage ?? obj?.usage;
+              if (typeof u?.input_tokens === "number") usage.input = u.input_tokens;
+              if (typeof u?.output_tokens === "number") usage.output = u.output_tokens;
+              if (typeof u?.cache_read_input_tokens === "number") {
+                usage.cacheRead = u.cache_read_input_tokens;
+              }
+              if (typeof u?.cache_creation_input_tokens === "number") {
+                usage.cacheCreation = u.cache_creation_input_tokens;
+              }
             }
           } catch {
             /* ignore */
@@ -570,7 +696,7 @@ export function passthroughAnthropicStream(
 
       try {
         while (!bp.cancelled) {
-          const { done, value } = await reader.read();
+          const { done, value } = await readWithIdleTimeout(reader, idleTimeoutMs);
           if (done) break;
           if (value && value.byteLength > 0) {
             streamedBytes += value.byteLength;
@@ -590,6 +716,11 @@ export function passthroughAnthropicStream(
             if (normalized) {
               buffer += normalized;
               drain();
+              if (buffer.length > bufferCap) {
+                throw new Error(
+                  `SSE buffer exceeded maximum size of ${bufferCap} bytes`,
+                );
+              }
             }
           }
           await bp.waitForCapacity();
@@ -599,7 +730,17 @@ export function passthroughAnthropicStream(
           if (tail) buffer += normalizer.push(tail);
           const trailing = normalizer.flush();
           if (trailing) buffer += trailing;
+          if (buffer.length > bufferCap) {
+            throw new Error(
+              `SSE buffer exceeded maximum size of ${bufferCap} bytes`,
+            );
+          }
           if (buffer.trim()) process(buffer);
+          // Anthropic streams must terminate with message_stop; a clean EOF
+          // without it means the upstream truncated silently.
+          if (!sawMessageStop && !sawErrorEvent) {
+            throw new Error(SSE_TRUNCATED_MESSAGE);
+          }
         }
       } catch (err) {
         if (outcome) outcome.errored = true;

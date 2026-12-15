@@ -51,11 +51,14 @@ import {
   listProviderKeys,
 } from "../provider-keys";
 import {
+  ApiKeyValidationError,
   createApiKey,
   listApiKeys,
   resolveApiKey,
   revokeApiKey,
-  updateApiKeyBudget,
+  rotateApiKey,
+  updateApiKey,
+  type UpdateKeyInput,
 } from "../keys";
 import { getPriceOverrides, setPriceOverrides } from "../pricing";
 import { cacheClear, cacheStats } from "../cache";
@@ -93,9 +96,12 @@ import {
 } from "../enterprise-policy";
 import { revokeAllDeviceTokens } from "../device-flow";
 import {
+  buildBootstrapInput,
   DesktopBootstrapError,
   desktopBootstrapViewForRequest,
+  getDesktopBootstrapConfig,
   saveDesktopBootstrapConfig,
+  verifyBootstrapToken,
 } from "../desktop-bootstrap";
 import {
   clientIp,
@@ -719,54 +725,228 @@ admin.get("/keys", (c) => {
   return c.json({ keys });
 });
 
+function pickField(
+  body: Record<string, unknown>,
+  ...names: string[]
+): unknown {
+  for (const name of names) {
+    if (body[name] !== undefined) return body[name];
+  }
+  return undefined;
+}
+
+function modelListField(value: unknown, label: string): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new ApiKeyValidationError(`${label} must be an array of strings`);
+  }
+  return (value as string[]).map((item) => item.trim()).filter(Boolean);
+}
+
 admin.post("/keys", async (c) => {
-  const body = (await c.req.json().catch(() => null)) as {
-    name?: string;
-    scope?: string;
-    allowed_models?: unknown;
-    expires_in_days?: number;
-    budget_usd?: number;
-    budget_period?: string;
-  } | null;
-  if (!body || typeof body.name !== "string" || !body.name.trim()) {
+  const body = (await c.req.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return c.json({ error: { message: "invalid body" } }, 400);
+  }
+  if (typeof body.name !== "string" || !body.name.trim()) {
     return c.json({ error: { message: "name is required" } }, 400);
   }
 
-  const allowedModels = Array.isArray(body.allowed_models)
-    ? body.allowed_models.filter((s): s is string => typeof s === "string")
-    : [];
+  try {
+    const allowedModels = modelListField(
+      pickField(body, "allowed_models", "allowedModels"),
+      "allowedModels",
+    );
+    const deniedModels = modelListField(
+      pickField(body, "denied_models", "deniedModels"),
+      "deniedModels",
+    );
 
-  const days = Number(body.expires_in_days);
-  const expiresAt =
-    Number.isFinite(days) && days > 0
-      ? new Date(Date.now() + days * 86_400_000).toISOString()
-      : null;
+    const rawConfigDelivery = pickField(
+      body,
+      "config_delivery",
+      "configDelivery",
+    );
+    let configDelivery = false;
+    if (rawConfigDelivery !== undefined && rawConfigDelivery !== null) {
+      if (typeof rawConfigDelivery !== "boolean") {
+        throw new ApiKeyValidationError("configDelivery must be a boolean");
+      }
+      configDelivery = rawConfigDelivery;
+    }
 
-  const { secret, key } = createApiKey({
-    name: body.name,
-    scope: body.scope,
-    allowedModels,
-    expiresAt,
-    budgetUsd: body.budget_usd,
-    budgetPeriod: body.budget_period,
-  });
-  // The secret is returned exactly once; only its hash and prefix are stored.
-  return c.json({ secret, key }, 201);
+    const rawRpm = pickField(body, "rpm");
+    let rpm: number | undefined;
+    if (rawRpm !== undefined && rawRpm !== null) {
+      if (
+        typeof rawRpm !== "number" ||
+        !Number.isInteger(rawRpm) ||
+        rawRpm < 0 ||
+        rawRpm > 1_000_000
+      ) {
+        throw new ApiKeyValidationError(
+          "rpm must be an integer between 0 and 1000000",
+        );
+      }
+      rpm = rawRpm;
+    }
+
+    const rawExpires = pickField(body, "expires_at", "expiresAt");
+    let expiresAt: string | null = null;
+    if (rawExpires !== undefined) {
+      if (rawExpires === null) {
+        expiresAt = null;
+      } else if (
+        typeof rawExpires === "string" &&
+        !Number.isNaN(Date.parse(rawExpires))
+      ) {
+        expiresAt = new Date(Date.parse(rawExpires)).toISOString();
+      } else {
+        throw new ApiKeyValidationError(
+          "expiresAt must be null or a valid ISO date string",
+        );
+      }
+    } else {
+      const days = Number(body.expires_in_days);
+      expiresAt =
+        Number.isFinite(days) && days > 0
+          ? new Date(Date.now() + days * 86_400_000).toISOString()
+          : null;
+    }
+
+    const rawBudgetUsd = pickField(body, "budget_usd", "budgetUsd");
+    let budgetUsd: number | undefined;
+    if (rawBudgetUsd !== undefined && rawBudgetUsd !== null) {
+      if (
+        typeof rawBudgetUsd !== "number" ||
+        !Number.isFinite(rawBudgetUsd) ||
+        rawBudgetUsd < 0
+      ) {
+        throw new ApiKeyValidationError(
+          "budgetUsd must be a non-negative number",
+        );
+      }
+      budgetUsd = rawBudgetUsd;
+    }
+
+    const rawBudgetPeriod = pickField(body, "budget_period", "budgetPeriod");
+    let budgetPeriod: string | undefined;
+    if (rawBudgetPeriod !== undefined && rawBudgetPeriod !== null) {
+      if (
+        typeof rawBudgetPeriod !== "string" ||
+        !["monthly", "daily", "total"].includes(rawBudgetPeriod)
+      ) {
+        throw new ApiKeyValidationError(
+          "budgetPeriod must be monthly, daily, or total",
+        );
+      }
+      budgetPeriod = rawBudgetPeriod;
+    }
+
+    const { secret, key } = createApiKey({
+      name: body.name,
+      scope: typeof body.scope === "string" ? body.scope : undefined,
+      allowedModels,
+      deniedModels,
+      expiresAt,
+      budgetUsd,
+      budgetPeriod,
+      configDelivery,
+      rpm,
+    });
+    // The secret is returned exactly once; only its hash and prefix are stored.
+    return c.json({ secret, key }, 201);
+  } catch (error) {
+    if (error instanceof ApiKeyValidationError) {
+      return c.json({ error: { message: error.message } }, 400);
+    }
+    throw error;
+  }
 });
 
 admin.patch("/keys/:id", async (c) => {
-  const body = (await c.req.json().catch(() => null)) as {
-    budget_usd?: number;
-    budget_period?: string;
-  } | null;
-  if (!body) return c.json({ error: { message: "invalid body" } }, 400);
-  const ok = updateApiKeyBudget(
-    c.req.param("id"),
-    Number(body.budget_usd ?? 0),
-    String(body.budget_period ?? "monthly"),
+  const body = (await c.req.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return c.json({ error: { message: "invalid body" } }, 400);
+  }
+
+  const update: UpdateKeyInput = {};
+  if (body.name !== undefined) update.name = body.name as string;
+  const rawAllowed = pickField(body, "allowed_models", "allowedModels");
+  if (rawAllowed !== undefined) {
+    if (rawAllowed === null) update.allowedModels = [];
+    else if (
+      !Array.isArray(rawAllowed) ||
+      rawAllowed.some((item) => typeof item !== "string")
+    ) {
+      return c.json(
+        { error: { message: "allowedModels must be an array of strings" } },
+        400,
+      );
+    } else update.allowedModels = rawAllowed as string[];
+  }
+  const rawDenied = pickField(body, "denied_models", "deniedModels");
+  if (rawDenied !== undefined) {
+    if (rawDenied === null) update.deniedModels = [];
+    else if (
+      !Array.isArray(rawDenied) ||
+      rawDenied.some((item) => typeof item !== "string")
+    ) {
+      return c.json(
+        { error: { message: "deniedModels must be an array of strings" } },
+        400,
+      );
+    } else update.deniedModels = rawDenied as string[];
+  }
+  const rawExpires = pickField(body, "expires_at", "expiresAt");
+  if (rawExpires !== undefined) {
+    update.expiresAt = rawExpires as string | null;
+  }
+  const rawConfigDelivery = pickField(
+    body,
+    "config_delivery",
+    "configDelivery",
   );
-  if (!ok) return c.json({ error: { message: "key not found" } }, 404);
-  return c.json({ ok: true });
+  if (rawConfigDelivery !== undefined) {
+    update.configDelivery = rawConfigDelivery as boolean;
+  }
+  const rawBudgetUsd = pickField(body, "budget_usd", "budgetUsd");
+  if (rawBudgetUsd !== undefined) {
+    update.budgetUsd = rawBudgetUsd as number;
+  }
+  const rawBudgetPeriod = pickField(body, "budget_period", "budgetPeriod");
+  if (rawBudgetPeriod !== undefined) {
+    update.budgetPeriod = rawBudgetPeriod as string;
+  }
+  const rawRpm = pickField(body, "rpm");
+  if (rawRpm !== undefined) {
+    update.rpm = rawRpm as number;
+  }
+
+  try {
+    const key = updateApiKey(c.req.param("id"), update);
+    if (!key) return c.json({ error: { message: "key not found" } }, 404);
+    return c.json({ ok: true, key });
+  } catch (error) {
+    if (error instanceof ApiKeyValidationError) {
+      return c.json({ error: { message: error.message } }, 400);
+    }
+    throw error;
+  }
+});
+
+admin.post("/keys/:id/rotate", (c) => {
+  const rotated = rotateApiKey(c.req.param("id"));
+  if (!rotated) {
+    return c.json({ error: { message: "key not found or revoked" } }, 404);
+  }
+  return c.json({ ok: true, key: rotated.key, secret: rotated.secret });
 });
 
 admin.delete("/keys/:id", (c) => {
@@ -1132,6 +1312,158 @@ admin.post("/bootstrap-config", async (c) => {
   });
 });
 
+/**
+ * Admin diagnostic: simulate exactly what a Claude Desktop device would get
+ * from GET /desktop/bootstrap (same token verification, config build and
+ * profile generation) without making an HTTP loop back into the server.
+ */
+admin.post("/bootstrap-config/test", async (c) => {
+  const rawText = await c.req.text().catch(() => "");
+  let body: Record<string, unknown> = {};
+  if (rawText.trim()) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      return c.json({ error: { message: "invalid body" } }, 400);
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return c.json({ error: { message: "invalid body" } }, 400);
+    }
+    body = parsed as Record<string, unknown>;
+  }
+  if (
+    body.token !== undefined &&
+    body.token !== null &&
+    typeof body.token !== "string"
+  ) {
+    return c.json({ error: { message: "token must be a string" } }, 400);
+  }
+  const token =
+    typeof body.token === "string" ? body.token : undefined;
+
+  const config = getDesktopBootstrapConfig();
+  const origin = publicOrigin(c);
+  const warnings: string[] = [];
+
+  const effectiveBase = (config.base_url ?? origin).replace(/\/+$/, "");
+  try {
+    const parsedUrl = new URL(effectiveBase);
+    if (parsedUrl.protocol !== "https:") {
+      warnings.push(
+        `gateway base URL uses ${parsedUrl.protocol}// — use HTTPS for production devices`,
+      );
+    }
+    const host = parsedUrl.hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "[::1]" ||
+      host.endsWith(".localhost")
+    ) {
+      warnings.push(
+        `gateway base URL points at loopback host "${parsedUrl.hostname}" — only reachable on this machine`,
+      );
+    }
+  } catch {
+    warnings.push("gateway base URL is not a valid URL");
+  }
+  if (!(process.env.PUBLIC_URL || "").trim()) {
+    warnings.push(
+      "PUBLIC_URL is not set — the device profile base URL is derived from the request origin",
+    );
+  }
+  if (!config.require_token) {
+    warnings.push(
+      "bootstrap token requirement is disabled (require_token=false) — anyone who can reach the endpoint can fetch the profile",
+    );
+  }
+  if (config.require_token && !config.token_encrypted) {
+    warnings.push(
+      "require_token is enabled but no bootstrap token is stored — devices cannot authenticate",
+    );
+  }
+
+  const tokenAccepted = config.require_token
+    ? verifyBootstrapToken(token)
+    : true;
+  if (!tokenAccepted) {
+    return c.json({
+      ok: false,
+      status: 401,
+      tokenAccepted: false,
+      error: "bootstrap token rejected",
+      warnings,
+    });
+  }
+
+  try {
+    const input = buildBootstrapInput(config);
+    if (config.credential_kind === "static" && input.api_key) {
+      const resolved = resolveApiKey(input.api_key);
+      if (!resolved) {
+        warnings.push(
+          "stored static api_key is not an active Relay client key (expired or revoked)",
+        );
+      } else {
+        const prefix = input.api_key.slice(0, 20);
+        const publicKey = listApiKeys().find((key) => key.prefix === prefix);
+        if (publicKey?.expires_at) {
+          const remainingMs =
+            new Date(publicKey.expires_at).getTime() - Date.now();
+          if (remainingMs <= 0) {
+            warnings.push(
+              `static api_key expired at ${publicKey.expires_at}`,
+            );
+          } else if (remainingMs < 7 * 86_400_000) {
+            warnings.push(
+              `static api_key expires soon (${publicKey.expires_at})`,
+            );
+          }
+        }
+      }
+    }
+
+    const built = await buildDesktopConfig(input, origin);
+    const profile = built.profile;
+    const models = Array.isArray(profile.inferenceModels)
+      ? profile.inferenceModels
+      : [];
+    if (models.length === 0) {
+      warnings.push(
+        "generated profile contains no inference models — check model visibility or the bootstrap models selection",
+      );
+    }
+    return c.json({
+      ok: true,
+      status: 200,
+      tokenAccepted: true,
+      profileKeys: Object.keys(profile),
+      modelCount: models.length,
+      credentialKind:
+        (profile.inferenceCredentialKind as string | undefined) ??
+        config.credential_kind,
+      baseUrl: profile.inferenceGatewayBaseUrl,
+      warnings,
+    });
+  } catch (error) {
+    if (
+      error instanceof DesktopBootstrapError ||
+      error instanceof DesktopConfigError
+    ) {
+      return c.json({
+        ok: false,
+        status: 500,
+        tokenAccepted: true,
+        error: error.message,
+        warnings,
+      });
+    }
+    throw error;
+  }
+});
+
 /* -------------------------------------------------------------------------- */
 /* Logs & stats                                                               */
 /* -------------------------------------------------------------------------- */
@@ -1302,13 +1634,27 @@ export function activeLogStreamCount(): number {
   return logStreamHandles.size;
 }
 
+/** Parse a positive integer log cursor from `?after=` or Last-Event-ID. */
+function parseLogCursor(raw: string | undefined | null): number | null {
+  if (raw === undefined || raw === null) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) return null;
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value <= 0) return null;
+  return value;
+}
+
 admin.get("/logs/stream", (c) => {
   if (logStreamHandles.size >= MAX_LOG_STREAMS) {
     return c.json({ error: { message: "too many open log streams" } }, 503);
   }
-  const afterParam = Number(c.req.query("after"));
-  const initialLastId =
-    Number.isFinite(afterParam) && afterParam > 0 ? afterParam : maxLogId();
+  // The query cursor wins when supplied and valid; Last-Event-ID is the
+  // reconnect fallback (browsers send it automatically). Invalid values are
+  // ignored and fall back to the next source so a bad cursor cannot wedge a
+  // stream. With neither cursor present, start from the newest row.
+  const queryCursor = parseLogCursor(c.req.query("after"));
+  const headerCursor = parseLogCursor(c.req.header("last-event-id"));
+  const initialLastId = queryCursor ?? headerCursor ?? maxLogId();
 
   // Register synchronously so a shutdown that races the stream callback still
   // closes this connection and the shared poller accounts for its cursor.
@@ -1354,13 +1700,23 @@ admin.get("/logs/stream", (c) => {
           id: String(row.id),
           data: JSON.stringify(row),
         });
+        // Advance only after a successful write so a poller retry cannot
+        // duplicate a partially-delivered batch.
+        if (row.id > handle.lastId) handle.lastId = row.id;
       }
     };
 
     try {
-      // Keep-alive comment so proxies don't cut the connection.
+      // Replay rows the reconnect missed before switching to live polling.
+      // `ready` stays false so the shared poller cannot race this backfill.
+      if (handle.lastId > 0) {
+        const missed = logsAfter(handle.lastId, LOG_STREAM_BATCH);
+        if (missed.length) await handle.send(missed);
+      }
+      // `retry` tells EventSource how quickly to reconnect after a drop.
       await stream.writeSSE({
         event: "ready",
+        retry: 3000,
         data: JSON.stringify({ lastId: handle.lastId }),
       });
       handle.ready = true;

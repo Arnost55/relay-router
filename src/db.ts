@@ -40,6 +40,8 @@ db.exec(`
     denied_models  TEXT NOT NULL DEFAULT '[]',
     budget_usd     REAL NOT NULL DEFAULT 0,
     budget_period  TEXT NOT NULL DEFAULT 'monthly',
+    config_delivery INTEGER NOT NULL DEFAULT 0,
+    rpm            INTEGER NOT NULL DEFAULT 0,
     expires_at     TEXT,
     created_at     TEXT NOT NULL,
     last_used_at   TEXT,
@@ -109,6 +111,14 @@ db.exec(`
     output_tokens INTEGER NOT NULL DEFAULT 0
   );
 
+  CREATE TABLE IF NOT EXISTS key_spend_ledger (
+    key_id     TEXT NOT NULL,
+    bucket     TEXT NOT NULL,
+    spent_usd  REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (key_id, bucket)
+  );
+
   CREATE TABLE IF NOT EXISTS audit_events (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     ts        TEXT NOT NULL,
@@ -172,6 +182,12 @@ ensureColumn(
   "budget_period",
   "budget_period TEXT NOT NULL DEFAULT 'monthly'",
 );
+ensureColumn(
+  "api_keys",
+  "config_delivery",
+  "config_delivery INTEGER NOT NULL DEFAULT 0",
+);
+ensureColumn("api_keys", "rpm", "rpm INTEGER NOT NULL DEFAULT 0");
 
 // Indexes must come after column migrations so older databases don't fail on
 // missing columns. Keep only selective indexes (each costs a write per row).
