@@ -8,8 +8,8 @@ Scope decisions:
 
 ## Implementation status
 
-- **Done:** E1 helper script · E2 OIDC SSO (API tokens + dashboard PKCE login + immutable `oid` preference) · E3 interactive device flow · E4 model discovery metadata · E5 group → model policies (allow/deny/budgets) · E6 per-user keys/sessions/attribution · E7 MDM guide + Test connection behavior · E9 portable base64 desktop setup config · T1 tool pass-through · T2 server-side tools (native pass-through + gateway-side `web_search` with builtin DuckDuckGo/SearXNG/Brave/Tavily/custom providers + Auto-mode safeguards contract) · O1, O2, O3 (logs + audit + metrics + OTLP traces), O4, O5 · D1–D6 · T3 boundary doc.
-- **Not planned:** E8 managed-settings / MCP delivery (would require emulating Anthropic's managed bootstrap surface).
+- **Done:** E1 helper script · E2 OIDC SSO (API tokens + dashboard PKCE login + immutable `oid` preference) · E3 interactive device flow · E4 model discovery metadata · E5 group → model policies (allow/deny/budgets) · E6 per-user keys/sessions/attribution · E7 MDM guide + Test connection behavior · E8 central enterprise policy (managed MCP servers, skills, plugins, Claude Code settings via `/managed/settings` + Desktop profile bundles) · E9 portable base64 desktop setup config · T1 tool pass-through · T2 server-side tools (native pass-through + gateway-side `web_search` with builtin DuckDuckGo/SearXNG/Brave/Tavily/custom providers + Auto-mode safeguards contract) · O1, O2, O3 (logs + audit + metrics + OTLP traces), O4, O5 · D1–D6 · T3 boundary doc.
+- **Not planned:** emulating Anthropic's bootstrap/managed-settings server for arbitrary self-hosted bootstrap URLs (`bootstrapUrl` is restricted to Anthropic hosts); Desktop Chat/Cowork policy is delivered via the managed-profile bundle instead.
 - **Usage:** [README](../README.md) · **Deployment profiles:** [claude-desktop-mdm.md](./claude-desktop-mdm.md).
 
 ---
@@ -114,11 +114,13 @@ Claude filters to IDs containing `claude`/`anthropic` and reads:
 - Supports credential kinds `static` (existing inference client key or `create_key` minting), `helper-script`, `interactive`, and `external-idp`; `models` selection (`all`/`visible`/list); optional base URL override; model entries built from `/v1/models` with Claude-safe IDs, `behavesAs` tier mapping, and `supports1m`.
 - Bundle format `relay-desktop-config` v1 contains `baseUrl`, `credentialKind`, `modelCount`, and a strictly whitelisted `profile` for Claude Desktop's 3p managed profile. `src/desktop-config.ts` exports `encodeDesktopConfig`, `decodeDesktopConfig`, and `mergeDesktopProfile` (preserves unrelated keys, clears stale credential fields) for the future `npx` CLI applier. Base64 is not encryption; bundles with keys are secrets.
 
-### E8 — Managed settings / MCP delivery (optional)
-**Status:** Not planned (unless we choose to emulate a Claude apps gateway) · **Complexity:** large
+### E8 — Managed settings / MCP / skills delivery
+**Status:** Done via supported gateway surfaces (Anthropic-host bootstrap not emulated) · **Complexity:** large
 
-- A plain custom gateway cannot push Claude Desktop managed settings. Only Anthropic's Claude apps gateway (or a bootstrap server) can deliver `managed/settings` including `managedMcpServers`.
-- If we ever want gateway-controlled MCP, we must emulate that bootstrap/managed-settings surface. Otherwise MCP stays in Claude Desktop's MDM/Admin Console config.
+- Central org-wide policy in Relay (`src/enterprise-policy.ts`, Dashboard → Enterprise, `GET/POST/DELETE /admin/enterprise-policy`) controls managed MCP servers (http/sse/stdio, headers/env, toolPolicy, defaultState, timeout), local-MCP restrictions (`disableLocalMcpServers`, `allowManagedMcpServersOnly`), skills (`disableBundledSkills`, `disableSkillShellExecution`, `skillOverrides`), plugin toggles (`userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`), raw Claude Code managed settings (`permissions`, `env`, `hooks`, `enabledPlugins`, `extraKnownMarketplaces`, allowed/denied MCP servers, …), and whitelisted Desktop profile extras (`orgPluginSettings`, `allowedPluginMarketplaces`, `overrideClaudeCodeSettings`, etc.).
+- **Claude Code / Code sessions:** `GET <gateway>/managed/settings` (gateway auth, ETag/304, `no-store`) returns `{settings}` in the Claude Code managed-settings shape (`.mcp.json`-shaped `managedMcpServers` keyed by name with `type`), so sessions pull central policy automatically.
+- **Claude Desktop Chat/Cowork:** derived Desktop managed-profile keys (`managedMcpServers` array with `transport`, skill/plugin toggles, `claudeCodeSettings`, raw overrides) are embedded into generated Desktop setup bundles (`/admin/desktop-config`) and served at `GET <gateway>/managed/desktop-profile` for the future npx applier/CLI or MDM.
+- **Boundary:** Relay does not emulate Anthropic's bootstrap/config server; Claude Desktop's `bootstrapUrl` is accepted only for Anthropic hosts, so self-hosted Chat/Cowork delivery uses the profile bundle/CLI path rather than a remote bootstrap URL.
 
 ---
 

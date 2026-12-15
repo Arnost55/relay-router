@@ -23,6 +23,10 @@ import { invalidateCatalog, getCatalog } from "../src/catalog";
 import * as keys from "../src/keys";
 import * as store from "../src/store";
 import { admin } from "../src/routes/admin";
+import {
+  clearEnterprisePolicy,
+  setEnterprisePolicy,
+} from "../src/enterprise-policy";
 
 const app = new Hono();
 app.route("/admin", admin);
@@ -1128,5 +1132,160 @@ describe("admin desktop-config API", () => {
       },
     );
     expect(invalidDecodeBody.status).toBe(400);
+  });
+});
+
+describe("enterprise policy integration", () => {
+  afterAll(() => {
+    clearEnterprisePolicy();
+  });
+
+  test("empty enterprise policy adds no enterprise profile keys", async () => {
+    clearEnterprisePolicy();
+    const config = await buildDesktopConfig(
+      { credential_kind: "interactive", models: ["claude-opus-4-6"] },
+      origin,
+    );
+    const profile = config.profile as Record<string, unknown>;
+    expect(profile.managedMcpServers).toBeUndefined();
+    expect(profile.disableBundledSkills).toBeUndefined();
+    expect(profile.claudeCodeSettings).toBeUndefined();
+    expect(profile.isLocalDevMcpEnabled).toBeUndefined();
+    expect(profile.userPluginMarketplacesEnabled).toBeUndefined();
+    expect(decodeDesktopConfig(encodeDesktopConfig(config))).toEqual(config);
+  });
+
+  test("applies managed MCP servers, toggles, and Claude Code settings", async () => {
+    setEnterprisePolicy({
+      mcp: {
+        servers: [
+          {
+            name: "docs",
+            transport: "http",
+            url: "https://mcp.example.com/mcp",
+            headers: { Authorization: "Bearer token" },
+            toolPolicy: { search: "allow" },
+            defaultState: "on",
+            toolTimeoutSec: 30,
+          },
+          {
+            name: "local",
+            transport: "stdio",
+            command: "node",
+            args: ["server.js"],
+            env: { NODE_ENV: "production" },
+          },
+        ],
+        disableLocalMcpServers: true,
+      },
+      skills: {
+        disableBundledSkills: true,
+        disableSkillShellExecution: true,
+        skillOverrides: { "my-skill": "name-only" },
+      },
+      plugins: {
+        userPluginMarketplacesEnabled: false,
+      },
+    });
+    try {
+      const config = await buildDesktopConfig(
+        { credential_kind: "interactive", models: ["claude-opus-4-6"] },
+        origin,
+      );
+      expect(config.modelCount).toBe(1);
+      const profile = config.profile as Record<string, any>;
+
+      expect(profile.managedMcpServers).toEqual([
+        {
+          name: "docs",
+          transport: "http",
+          url: "https://mcp.example.com/mcp",
+          headers: { Authorization: "Bearer token" },
+          toolTimeoutSec: 30,
+          toolPolicy: { search: "allow" },
+          defaultState: "on",
+        },
+        {
+          name: "local",
+          transport: "stdio",
+          command: "node",
+          args: ["server.js"],
+          env: { NODE_ENV: "production" },
+        },
+      ]);
+      expect(profile.disableBundledSkills).toBe(true);
+      expect(profile.isLocalDevMcpEnabled).toBe(false);
+      expect(profile.userPluginMarketplacesEnabled).toBe(false);
+      expect(profile.claudeCodeSettings).toEqual({
+        managedMcpServers: {
+          docs: {
+            type: "http",
+            url: "https://mcp.example.com/mcp",
+            headers: { Authorization: "Bearer token" },
+          },
+          local: {
+            type: "stdio",
+            command: "node",
+            args: ["server.js"],
+            env: { NODE_ENV: "production" },
+          },
+        },
+        disableLocalMcpServers: true,
+        disableBundledSkills: true,
+        disableSkillShellExecution: true,
+        skillOverrides: { "my-skill": "name-only" },
+      });
+
+      // Inference keys remain owned by Relay.
+      expect(profile.inferenceProvider).toBe("gateway");
+      expect(profile.inferenceCredentialKind).toBe("interactive");
+
+      const decoded = decodeDesktopConfig(encodeDesktopConfig(config));
+      expect(decoded).toEqual(config);
+      expect(decoded.profile.managedMcpServers).toHaveLength(2);
+      expect((decoded.profile.claudeCodeSettings as any).disableBundledSkills).toBe(true);
+    } finally {
+      clearEnterprisePolicy();
+    }
+  });
+
+  test("decode rejects malformed enterprise profile values", () => {
+    const config = interactiveConfig();
+    const encoded = rawBase64({
+      ...config,
+      profile: {
+        ...interactiveProfile(),
+        managedMcpServers: [{ name: "bad", transport: "http", url: "http://example.com" }],
+      },
+    });
+    expect(() => decodeDesktopConfig(encoded)).toThrow(DesktopConfigError);
+
+    const encodedUnknown = rawBase64({
+      ...config,
+      profile: {
+        ...interactiveProfile(),
+        organizationInstructions: 42,
+      },
+    });
+    expect(() => decodeDesktopConfig(encodedUnknown)).toThrow(DesktopConfigError);
+
+    // Valid enterprise keys decode cleanly.
+    const valid = decodeDesktopConfig(
+      rawBase64({
+        ...config,
+        profile: {
+          ...interactiveProfile(),
+          organizationInstructions: "Use approved tools",
+          disableBundledSkills: true,
+          mcpToolTimeoutSec: 45,
+          allowedPluginMarketplaces: ["internal"],
+          managedMcpServers: [
+            { name: "docs", transport: "sse", url: "https://mcp.example.com/sse" },
+          ],
+        },
+      }),
+    );
+    expect(valid.profile.disableBundledSkills).toBe(true);
+    expect(valid.profile.mcpToolTimeoutSec).toBe(45);
   });
 });

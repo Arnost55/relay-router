@@ -10,6 +10,13 @@ import {
 } from "./model-exposure";
 import { getHiddenModels } from "./store";
 import type { CatalogModel } from "./types";
+import {
+  buildDesktopManagedProfile,
+  DESKTOP_MANAGED_PROFILE_KEYS,
+  EnterprisePolicyError,
+  isDesktopManagedProfileKey,
+  validateDesktopManagedProfileEntry,
+} from "./enterprise-policy";
 
 /**
  * Portable Claude Desktop managed-profile bundle.
@@ -88,8 +95,8 @@ export class DesktopConfigError extends Error {
   }
 }
 
-/** Every key a desktop-config bundle is allowed to write into the profile. */
-const ALLOWED_PROFILE_KEYS = new Set([
+/** Relay-owned credential/inference keys (cleared on credential-kind switches). */
+const RELAY_OWNED_PROFILE_KEYS = new Set([
   "inferenceProvider",
   "inferenceGatewayBaseUrl",
   "inferenceGatewayAuthScheme",
@@ -110,6 +117,15 @@ const ALLOWED_PROFILE_KEYS = new Set([
   "inferenceSessionLifetimeSec",
   "inferenceStreamIdleTimeoutSec",
 ]);
+
+/** Every key a desktop-config bundle is allowed to write into the profile. */
+const ALLOWED_PROFILE_KEYS = new Set<string>(RELAY_OWNED_PROFILE_KEYS);
+
+// Enterprise-policy-managed Claude Desktop profile keys (managed MCP servers,
+// skills, plugins, org instructions, ...). Validated by enterprise-policy.
+for (const key of DESKTOP_MANAGED_PROFILE_KEYS) {
+  ALLOWED_PROFILE_KEYS.add(key);
+}
 
 const CREDENTIAL_KINDS = new Set<DesktopCredentialKind>([
   "static",
@@ -480,6 +496,19 @@ function validateProfile(
         out[key] = value;
         break;
       default:
+        if (isDesktopManagedProfileKey(key)) {
+          try {
+            out[key] = validateDesktopManagedProfileEntry(
+              key,
+              value,
+              `profile.${key}`,
+            );
+          } catch (error) {
+            if (error instanceof EnterprisePolicyError) fail(error.message);
+            throw error;
+          }
+          break;
+        }
         // Unreachable because of the whitelist check above.
         fail(`profile contains unknown key "${key}"`);
     }
@@ -956,6 +985,22 @@ export async function buildDesktopConfig(
     profile.inferenceStreamIdleTimeoutSec = streamIdle;
   }
 
+  // Merge the current enterprise managed profile (MCP servers, skills,
+  // plugins, raw Desktop overrides). Its whitelist excludes inference and
+  // credential keys, so it cannot override Relay's connection fields.
+  let enterpriseProfile: Record<string, unknown> = {};
+  try {
+    enterpriseProfile = buildDesktopManagedProfile();
+  } catch (error) {
+    if (error instanceof EnterprisePolicyError) fail(error.message);
+    throw error;
+  }
+  for (const [key, value] of Object.entries(enterpriseProfile)) {
+    if (ALLOWED_PROFILE_KEYS.has(key)) {
+      profile[key] = value;
+    }
+  }
+
   const validatedProfile = validateProfile(profile, credentialKind);
 
   return {
@@ -987,7 +1032,7 @@ export function mergeDesktopProfile(
     fail("existing profile must be an object");
   }
   const merged: Record<string, unknown> = { ...existing };
-  for (const key of ALLOWED_PROFILE_KEYS) {
+  for (const key of RELAY_OWNED_PROFILE_KEYS) {
     delete merged[key];
   }
   for (const [key, value] of Object.entries(validated.profile)) {

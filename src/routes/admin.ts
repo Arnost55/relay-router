@@ -85,6 +85,12 @@ import {
   resolveDesktopModels,
 } from "../desktop-config";
 import type { DesktopConfigInput } from "../desktop-config";
+import {
+  clearEnterprisePolicy,
+  EnterprisePolicyError,
+  enterprisePolicyView,
+  setEnterprisePolicy,
+} from "../enterprise-policy";
 import { revokeAllDeviceTokens } from "../device-flow";
 import {
   clientIp,
@@ -1045,6 +1051,47 @@ admin.post("/desktop-config/decode", async (c) => {
       500,
     );
   }
+});
+
+/* -------------------------------------------------------------------------- */
+/* Enterprise policy                                                          */
+/* -------------------------------------------------------------------------- */
+
+function enterprisePolicyResponse(c: any) {
+  return {
+    ok: true,
+    ...enterprisePolicyView(),
+    endpoint: `${publicOrigin(c)}/managed/settings`,
+  };
+}
+
+admin.get("/enterprise-policy", (c) => {
+  return c.json(enterprisePolicyResponse(c));
+});
+
+admin.post("/enterprise-policy", async (c) => {
+  const parsed = await c.req.json().catch(() => null);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return c.json({ error: { message: "invalid body" } }, 400);
+  }
+  const raw = parsed as Record<string, unknown>;
+  const input = Object.prototype.hasOwnProperty.call(raw, "policy")
+    ? raw.policy
+    : raw;
+  try {
+    setEnterprisePolicy(input);
+  } catch (error) {
+    if (error instanceof EnterprisePolicyError) {
+      return c.json({ error: { message: error.message } }, 400);
+    }
+    throw error;
+  }
+  return c.json(enterprisePolicyResponse(c));
+});
+
+admin.delete("/enterprise-policy", (c) => {
+  clearEnterprisePolicy();
+  return c.json(enterprisePolicyResponse(c));
 });
 
 /* -------------------------------------------------------------------------- */

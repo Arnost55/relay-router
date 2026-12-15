@@ -197,6 +197,22 @@ Relay cancels pending logins; issued keys persist in SQLite until revoked.
 - `inferenceSessionLifetimeSec` controls how long Desktop keeps a session
   before re-authenticating.
 
+## Enterprise policy (central MCP, skills, plugins, managed settings)
+
+Configure org-wide controls in **Dashboard → Enterprise** or via `GET/POST/DELETE /admin/enterprise-policy`. The policy contains:
+
+- **Managed MCP servers** (`mcp.servers`): name, `transport` (`http`/`sse`/`stdio`), URL + headers or command + args/env, optional `toolTimeoutSec`, `toolPolicy` (`toolName → allow|ask|ask-session|blocked`), `defaultState` (`on`/`off`); plus `disableLocalMcpServers` and `allowManagedMcpServersOnly`.
+- **Skills**: `disableBundledSkills`, `disableSkillShellExecution`, `skillOverrides` (`on|name-only|user-invocable-only|off`).
+- **Plugins**: Desktop `userPluginMarketplacesEnabled` / `userPluginUploadsEnabled` toggles; advanced plugin/marketplace configuration goes in raw `claudeCodeSettings` / `desktopProfile` JSON.
+- **Advanced JSON**: `claudeCodeSettings` (Claude Code managed settings: permissions, env, hooks, enabledPlugins, extraKnownMarketplaces, allowedMcpServers/deniedMcpServers, strictPluginOnlyCustomization, …) and `desktopProfile` (whitelisted Desktop managed-profile keys such as `orgPluginSettings`, `allowedPluginMarketplaces`, `overrideClaudeCodeSettings`, `skillBundles`, …).
+
+Delivery:
+
+1. **Claude Code / Code sessions** fetch `GET <gateway>/managed/settings` with their gateway credential (master key, Relay client key, or OIDC token). Relay returns `{ settings }` in the Claude Code managed-settings shape (`.mcp.json`-shaped `managedMcpServers` keyed by server name with `type`, toggles, `skillOverrides`, and raw settings). The endpoint supports ETag/`If-None-Match` (304) and `Cache-Control: no-store`; unauthenticated calls return 401. Updates apply to new/refreshed sessions automatically.
+2. **Claude Desktop Chat/Cowork** cannot be pushed remotely by a self-hosted gateway: Claude Desktop's `bootstrapUrl` is restricted to Anthropic hosts (`api.anthropic.com`, `api.claude.ai`, staging). Instead, the derived Desktop managed-profile keys (`managedMcpServers` array form with `transport`, `disableBundledSkills`, `userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`, `claudeCodeSettings`, and raw `desktopProfile` overrides) are embedded automatically into every generated **Desktop setup config** bundle (`POST /admin/desktop-config`) and served at `GET <gateway>/managed/desktop-profile` (gateway auth, ETag/304) so a future `npx` applier/MDM script can pull and merge them on each device.
+
+**Security:** policy values may contain secrets in MCP `headers`/`env` or `claudeCodeSettings.env`; `/managed/*` requires valid gateway authentication and admin endpoints require admin auth. Treat generated bundles as secrets.
+
 ## Portable base64 setup config (future npx applier)
 
 Relay can emit a single base64 string describing a Claude Desktop setup so a future `npx` CLI/applier can apply it to an endpoint without hand-editing JSON. Generate it from **Settings → Desktop setup config** or `POST /admin/desktop-config` (admin auth):

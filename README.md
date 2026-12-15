@@ -282,6 +282,15 @@ See [docs/claude-desktop-mdm.md](docs/claude-desktop-mdm.md) for managed profile
 examples for static keys, helper scripts, OIDC, and device-flow sign-in, plus
 session/model settings and the MCP boundary.
 
+## Enterprise policy (MCP, skills, plugins, managed settings)
+
+**Dashboard → Enterprise** (or `/admin/enterprise-policy`) centrally stores an org-wide policy for managed MCP servers, local-MCP restrictions, skills/plugin toggles, and advanced Claude Code managed settings. It is delivered through two supported surfaces:
+
+- **Claude Code / Code sessions:** `GET <gateway>/managed/settings` (authenticated like `/v1/*` with master key, client key, or OIDC token; supports `If-None-Match`/ETag and `no-store`) returns `{ settings: {...} }` in the Claude Code managed-settings shape (`managedMcpServers` keyed by name with `type`, `disableLocalMcpServers`, `allowManagedMcpServersOnly`, `disableBundledSkills`, `disableSkillShellExecution`, `skillOverrides`, plus any raw `claudeCodeSettings` such as `permissions`, `env`, `hooks`, `enabledPlugins`, `extraKnownMarketplaces`, `allowedMcpServers`/`deniedMcpServers`). Claude Code sessions using the gateway pull this automatically — no per-device editing.
+- **Claude Desktop Chat/Cowork:** the same policy's Desktop managed-profile keys (`managedMcpServers` array with `transport`, `disableBundledSkills`, `userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`, `claudeCodeSettings`, and whitelisted Desktop extras like `orgPluginSettings`/`allowedPluginMarketplaces`) are embedded in every generated **Desktop setup config** bundle (`POST /admin/desktop-config`) and exposed at `GET <gateway>/managed/desktop-profile` for a future CLI applier to fetch with the device's gateway key. Self-hosted Relay cannot act as Claude Desktop's bootstrap server (`bootstrapUrl` is restricted to Anthropic hosts), so Chat/Cowork devices receive this via the profile bundle (MDM or future `npx` applier).
+
+Admin API: `GET /admin/enterprise-policy` (returns `policy`, `derived.claudeCodeSettings`, `derived.desktopProfile`, and the `/managed/settings` endpoint), `POST /admin/enterprise-policy` (validate & save; accepts `{policy}` or the policy object), `DELETE /admin/enterprise-policy` (reset). Policy may include MCP `headers`/`env` secrets — treat it as sensitive; `/managed/*` requires valid gateway authentication.
+
 ## Desktop setup config (base64)
 
 Relay can generate a portable, base64-encoded Claude Desktop setup bundle (a JSON document with `format: "relay-desktop-config"`, `version: 1`, `baseUrl`, `credentialKind`, and a `profile` object containing the Claude Desktop 3p managed-profile keys to merge). A future `npx` applier will decode the bundle and merge `profile` into Claude Desktop's 3p profile; the encode/decode/merge helpers already live in `src/desktop-config.ts` (`encodeDesktopConfig`, `decodeDesktopConfig`, `mergeDesktopProfile`).
@@ -328,6 +337,7 @@ Models are discovered from `GET <base_url>/models` (Ollama falls back to `/api/t
 - **Logs** — live SSE stream plus server-side search (model/error/key), provider and status filters, "include test traffic", cursor pagination ("Load older"), CSV export, and a detail view with the upstream error body.
 - **Analytics** — request/error volume and average latency charts over 24h / 7d / 30d.
 - **Settings** — reorderable fallback chain, editable model pricing (USD per 1M tokens), response-cache controls, request-class routing (auxiliary/compaction → cheap model), and **Desktop setup config** (base64 bundle generator).
+- **Enterprise** — org-wide managed MCP servers (HTTP/SSE/stdio + tool policies), local-MCP restrictions, skill/plugin controls, advanced Claude Code managed settings, Desktop profile extras, derived preview, and the `/managed/settings` endpoint URL.
 - Mobile-friendly: the sidebar collapses behind a menu toggle below 820px.
 
 ### Admin API
@@ -350,6 +360,9 @@ All under `/admin`, protected by the session cookie, master key, or an admin-sco
 | `DELETE /admin/providers/keys/:keyId` | Delete a pooled upstream key. |
 | `POST /admin/desktop-config` | Generate a base64 Claude Desktop setup bundle (interactive/static/helper/OIDC; optional `create_key`). |
 | `POST /admin/desktop-config/decode` | Validate/decode a base64 desktop setup bundle (`{base64}`). |
+| `GET /admin/enterprise-policy` | Read enterprise policy + derived Claude Code/Desktop managed settings + endpoint. |
+| `POST /admin/enterprise-policy` | Validate & save enterprise policy (`{policy}` or raw object). |
+| `DELETE /admin/enterprise-policy` | Reset enterprise policy to empty. |
 
 All admin data lives behind `/admin/*` and requires a session cookie (7 days) or the master key header.
 
@@ -398,6 +411,8 @@ src/
   translate.ts      Anthropic ⇄ OpenAI request/response translation
   server-tools.ts   gateway-side web_search execution + search providers
   desktop-config.ts base64 Claude Desktop setup bundles (encode/decode/merge)
+  enterprise-policy.ts central MCP/skills/plugins/Claude Code policy + derivation
+  routes/managed.ts   /managed/settings + /managed/desktop-profile (gateway auth)
   stream.ts         OpenAI SSE → Anthropic SSE + usage-aware passthrough
   core.ts           routing, dispatch, fallback, budgets, cache, logging
   routes/v1.ts      /v1/models, /v1/messages, count_tokens

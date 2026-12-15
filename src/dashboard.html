@@ -357,6 +357,48 @@
   }
   .settings-nav a:hover { color: var(--text); border-color: var(--border-strong); }
   .error-text[role="alert"]:empty { min-height: 0; }
+
+  /* ---------------------------- Enterprise ---------------------------- */
+  .ent-endpoint-row { display: flex; align-items: center; gap: 8px; }
+  .ent-endpoint-row input { flex: 1; min-width: 0; }
+  .ent-toggle-list { display: flex; flex-direction: column; gap: 12px; }
+  .ent-toggle-row { align-items: flex-start; margin-top: 0; }
+  .ent-toggle-row .switch { margin-top: 1px; }
+  .ent-toggle-row label.ent-toggle-label { display: block; cursor: pointer; font-size: 13px; }
+  .ent-server {
+    border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev);
+    padding: 14px; margin-bottom: 12px;
+  }
+  .ent-server-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  .ent-server-idx { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); font-weight: 500; }
+  .ent-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .ent-server .field { margin-bottom: 12px; }
+  .ent-server .ent-grid .field { margin-bottom: 12px; }
+  .ent-server .field:last-child, .ent-server .ent-grid:last-child .field { margin-bottom: 0; }
+  .ent-server textarea { min-height: 58px; resize: vertical; }
+  .ent-section-sub { font-size: 13px; font-weight: 600; letter-spacing: -.01em; font-family: var(--font-display); }
+  .ent-preview-label {
+    display: block; font-size: 12px; text-transform: uppercase;
+    letter-spacing: .08em; color: var(--muted); margin-bottom: 8px; font-weight: 500;
+  }
+  .ent-preview {
+    margin: 0; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 8px;
+    padding: 12px; font-size: 11.5px; line-height: 1.5; color: var(--muted);
+    max-height: 260px; overflow: auto; white-space: pre; tab-size: 2;
+  }
+  .ent-preview-details summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
+  .ent-preview-details summary:hover { color: var(--text); }
+  .ent-action-bar {
+    position: sticky; bottom: 14px; z-index: 6; margin-top: 18px;
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    background: rgba(15,15,18,.94); backdrop-filter: blur(8px);
+    box-shadow: 0 18px 48px -24px rgba(0,0,0,.9);
+  }
+  @media (max-width: 700px) {
+    .ent-grid { grid-template-columns: 1fr; }
+    .ent-endpoint-row { flex-wrap: wrap; }
+    .ent-endpoint-row input { flex: 1 1 100%; }
+  }
   @media (max-width: 820px) {
     .app { grid-template-columns: 1fr; }
     .sidebar {
@@ -737,6 +779,128 @@
           </div>
         </div>
       </section>
+
+      <!-- Enterprise -->
+      <section class="view" id="view-enterprise">
+        <div class="section-head">
+          <div><h2>Enterprise managed policy</h2><p>Org-wide managed MCP servers, skills, plugins and Claude Code / Desktop settings.</p></div>
+          <button class="btn sm" id="ent-reload-btn"></button>
+        </div>
+
+        <div class="card" id="ent-intro-card">
+          <div class="card-title"><h3>Central policy</h3><span class="hint">served to managed clients</span></div>
+          <p class="muted" style="font-size:12.5px;margin:0 0 14px">This policy is served automatically to Claude Code / Code sessions via <span class="mono">GET /managed/settings</span> using gateway auth, and is embedded in Claude Desktop setup bundles for Chat / Cowork. Changes take effect on the next settings fetch or setup bundle generation.</p>
+          <div class="field" style="margin-bottom:0">
+            <label for="ent-endpoint">Managed settings endpoint</label>
+            <div class="ent-endpoint-row">
+              <input id="ent-endpoint" class="mono" type="text" readonly value="" aria-label="Managed settings endpoint URL" />
+              <button class="btn sm" id="ent-copy-endpoint">Copy</button>
+            </div>
+          </div>
+          <div class="muted" style="font-size:12px;margin-top:10px" id="ent-updated">Not loaded</div>
+        </div>
+
+        <div id="ent-loading" class="card" style="margin-top:18px" role="status" aria-live="polite">
+          <div class="muted" style="font-size:12.5px;margin-bottom:12px">Loading enterprise policy…</div>
+          <div class="skeleton" style="width:40%;margin-bottom:10px"></div>
+          <div class="skeleton" style="width:70%;margin-bottom:10px"></div>
+          <div class="skeleton" style="width:55%"></div>
+        </div>
+
+        <div class="banner hidden" id="ent-error" style="margin-top:18px" role="alert">
+          <div style="flex:1;min-width:0" id="ent-error-text"></div>
+          <button class="btn sm" id="ent-retry">Retry</button>
+        </div>
+
+        <div id="ent-form" class="hidden">
+          <div class="card" style="margin-top:18px">
+            <div class="card-title"><h3>Managed MCP servers</h3><span class="hint">Claude Code &amp; Desktop</span></div>
+            <div class="ent-toggle-list">
+              <div class="check-row ent-toggle-row">
+                <label class="switch"><input id="ent-mcp-disable-local" type="checkbox" aria-label="Disable local MCP servers"><span class="slider"></span></label>
+                <div><label class="ent-toggle-label" for="ent-mcp-disable-local">Disable local MCP servers</label><div class="muted" style="font-size:11.5px">Ignore user-configured MCP servers on managed devices.</div></div>
+              </div>
+              <div class="check-row ent-toggle-row">
+                <label class="switch"><input id="ent-mcp-managed-only" type="checkbox" aria-label="Allow managed MCP servers only"><span class="slider"></span></label>
+                <div><label class="ent-toggle-label" for="ent-mcp-managed-only">Allow managed MCP servers only</label><div class="muted" style="font-size:11.5px">Deny any MCP server that is not defined in this policy.</div></div>
+              </div>
+            </div>
+            <div class="section-head" style="margin:20px 0 10px">
+              <div><h3 class="ent-section-sub">Servers</h3><p>Managed servers injected into Claude Code sessions and Desktop profiles.</p></div>
+              <button class="btn sm" id="ent-add-server">Add server</button>
+            </div>
+            <div id="ent-servers"></div>
+            <div class="error-text" id="ent-mcp-error" role="alert" aria-live="polite"></div>
+            <p class="muted" style="font-size:11px;margin:4px 0 0">Tool policy values: <span class="mono">allow</span>, <span class="mono">ask</span>, <span class="mono">ask-session</span>, <span class="mono">blocked</span>. Headers and environment may contain secrets — they are never logged by the dashboard.</p>
+          </div>
+
+          <div class="card" style="margin-top:18px">
+            <div class="card-title"><h3>Skills &amp; plugins</h3><span class="hint">availability controls</span></div>
+            <div class="ent-toggle-list">
+              <div class="check-row ent-toggle-row">
+                <label class="switch"><input id="ent-skill-bundled" type="checkbox" aria-label="Disable bundled skills"><span class="slider"></span></label>
+                <div><label class="ent-toggle-label" for="ent-skill-bundled">Disable bundled skills</label><div class="muted" style="font-size:11.5px">Hide Claude Code’s built-in skills on managed devices.</div></div>
+              </div>
+              <div class="check-row ent-toggle-row">
+                <label class="switch"><input id="ent-skill-shell" type="checkbox" aria-label="Disable skill shell execution"><span class="slider"></span></label>
+                <div><label class="ent-toggle-label" for="ent-skill-shell">Disable skill shell execution</label><div class="muted" style="font-size:11.5px">Block skills from running shell commands.</div></div>
+              </div>
+              <div class="check-row ent-toggle-row">
+                <label class="switch"><input id="ent-plugin-marketplaces" type="checkbox" aria-label="User plugin marketplaces enabled"><span class="slider"></span></label>
+                <div><label class="ent-toggle-label" for="ent-plugin-marketplaces">User plugin marketplaces enabled</label><div class="muted" style="font-size:11.5px">Allow users to add their own plugin marketplaces.</div></div>
+              </div>
+              <div class="check-row ent-toggle-row">
+                <label class="switch"><input id="ent-plugin-uploads" type="checkbox" aria-label="User plugin uploads enabled"><span class="slider"></span></label>
+                <div><label class="ent-toggle-label" for="ent-plugin-uploads">User plugin uploads enabled</label><div class="muted" style="font-size:11.5px">Allow users to upload local plugins.</div></div>
+              </div>
+            </div>
+            <div class="field" style="margin-top:18px;margin-bottom:0">
+              <label for="ent-skill-overrides">Skill overrides (JSON object, optional)</label>
+              <textarea id="ent-skill-overrides" rows="4" spellcheck="false" placeholder="{&quot;my-skill&quot;:&quot;off&quot;,&quot;verbose-skill&quot;:&quot;name-only&quot;}"></textarea>
+              <p class="muted" style="font-size:11px;margin:6px 0 0">Map a skill name to <span class="mono">on</span>, <span class="mono">name-only</span>, <span class="mono">user-invocable-only</span> or <span class="mono">off</span>.</p>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:18px">
+            <div class="card-title"><h3>Advanced Claude Code managed settings (JSON)</h3><span class="hint">raw policy merge</span></div>
+            <div class="field" style="margin-bottom:0">
+              <label for="ent-claude-settings">Claude Code settings object</label>
+              <textarea id="ent-claude-settings" rows="6" spellcheck="false" placeholder="{&quot;permissions&quot;:{&quot;allow&quot;:[&quot;Bash(git:*)&quot;]},&quot;env&quot;:{&quot;FOO&quot;:&quot;bar&quot;},&quot;hooks&quot;:{},&quot;enabledPlugins&quot;:{},&quot;extraKnownMarketplaces&quot;:{},&quot;allowedMcpServers&quot;:[],&quot;deniedMcpServers&quot;:[],&quot;disableLocalMcpServers&quot;:false,&quot;strictPluginOnlyCustomization&quot;:false}"></textarea>
+              <p class="muted" style="font-size:11px;margin:6px 0 0">Merged into derived <span class="mono">claudeCodeSettings</span> (what <span class="mono">/managed/settings</span> returns). Example keys: <span class="mono">permissions</span>, <span class="mono">env</span>, <span class="mono">hooks</span>, <span class="mono">enabledPlugins</span>, <span class="mono">extraKnownMarketplaces</span>, <span class="mono">allowedMcpServers</span>, <span class="mono">deniedMcpServers</span>, <span class="mono">disableLocalMcpServers</span>, <span class="mono">strictPluginOnlyCustomization</span>. Values may include secrets (env, headers) and are never logged by the dashboard.</p>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:18px">
+            <div class="card-title"><h3>Desktop managed profile extras (JSON)</h3><span class="hint">Chat &amp; Cowork</span></div>
+            <div class="field" style="margin-bottom:0">
+              <label for="ent-desktop-profile">Desktop profile object</label>
+              <textarea id="ent-desktop-profile" rows="6" spellcheck="false" placeholder="{&quot;orgPluginSettings&quot;:{},&quot;allowedPluginMarketplaces&quot;:[]}"></textarea>
+              <p class="muted" style="font-size:11px;margin:6px 0 0">Merged into the Desktop managed profile embedded in setup bundles (e.g. <span class="mono">orgPluginSettings</span>, <span class="mono">allowedPluginMarketplaces</span>). System keys such as <span class="mono">managedMcpServers</span>, <span class="mono">disableBundledSkills</span> and the toggles above are generated automatically from the controls and can be overridden here if needed.</p>
+            </div>
+          </div>
+
+          <div class="card" style="margin-top:18px">
+            <div class="card-title"><h3>Derived managed settings preview</h3><span class="hint">read-only · last load/save</span></div>
+            <details class="ent-preview-details" open>
+              <summary>Show derived JSON</summary>
+              <div style="margin-top:14px">
+                <span class="ent-preview-label">derived.claudeCodeSettings</span>
+                <pre id="ent-preview-claude" class="ent-preview mono"></pre>
+              </div>
+              <div style="margin-top:12px">
+                <span class="ent-preview-label">derived.desktopProfile</span>
+                <pre id="ent-preview-desktop" class="ent-preview mono"></pre>
+              </div>
+            </details>
+          </div>
+
+          <div class="card ent-action-bar" id="ent-action-bar">
+            <button class="btn primary" id="ent-save">Save enterprise policy</button>
+            <button class="btn danger" id="ent-reset">Reset to defaults</button>
+            <span class="muted" id="ent-status" style="font-size:12px" aria-live="polite"></span>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 </div>
@@ -769,6 +933,7 @@ const ICONS = {
   arrowDown: '<path d="m19 12-7 7-7-7"/><path d="M12 5v14"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
   menu: '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>',
+  building: '<rect width="16" height="20" x="4" y="2" rx="2"/><path d="M9 22v-4h6v4"/><path d="M8 6h.01"/><path d="M12 6h.01"/><path d="M16 6h.01"/><path d="M8 10h.01"/><path d="M12 10h.01"/><path d="M16 10h.01"/><path d="M8 14h.01"/><path d="M12 14h.01"/><path d="M16 14h.01"/>',
 };
 function svg(name, size = 18) {
   return '<svg class="icon" aria-hidden="true" focusable="false" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + (ICONS[name] || '') + '</svg>';
@@ -781,6 +946,7 @@ const NAV = [
   { id: 'catalog', label: 'Catalog', icon: 'boxes', title: 'Model catalog', sub: 'Discovered models and visibility' },
   { id: 'logs', label: 'Logs', icon: 'scroll', title: 'Request logs', sub: 'Live traffic stream' },
   { id: 'analytics', label: 'Analytics', icon: 'activity', title: 'Analytics', sub: 'Requests, errors and latency over time' },
+  { id: 'enterprise', label: 'Enterprise', icon: 'building', title: 'Enterprise', sub: 'Managed MCP servers, skills and Claude settings' },
   { id: 'settings', label: 'Settings', icon: 'settings', title: 'Settings', sub: 'Fallbacks and connection' },
 ];
 
@@ -970,6 +1136,7 @@ function setView(id) {
   if (id === 'catalog') loadCatalog();
   if (id === 'logs') loadLogs();
   if (id === 'analytics') loadAnalytics();
+  if (id === 'enterprise') loadEnterprisePolicy();
   if (id === 'settings') loadSettings();
 }
 
@@ -2594,6 +2761,473 @@ $('#chain-save-btn').addEventListener('click', () => withBusy($('#chain-save-btn
     setTimeout(() => { $('#chain-status').textContent = ''; }, 2500);
   } catch (e) { toast(e.message, true); }
 }));
+
+/* =========================================================================
+   Enterprise managed policy
+   ========================================================================= */
+let enterprisePolicy = null;
+let enterpriseDerived = null;
+let enterpriseLoaded = false;
+let entLoadSeq = 0;
+let entServerSeq = 0;
+const ENT_TRANSPORTS = ['http', 'sse', 'stdio'];
+const ENT_TOOL_DECISIONS = ['allow', 'ask', 'ask-session', 'blocked'];
+const ENT_SKILL_STATES = ['on', 'name-only', 'user-invocable-only', 'off'];
+
+function parseJsonInput(raw, label, kind) {
+  const s = String(raw ?? '').trim();
+  if (!s) return undefined;
+  let value;
+  try { value = JSON.parse(s); }
+  catch { throw new Error(label + ' must be valid JSON'); }
+  if (kind === 'object') {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error(label + ' must be a JSON object');
+    }
+  } else if (kind === 'array') {
+    if (!Array.isArray(value)) throw new Error(label + ' must be a JSON array');
+  }
+  return value;
+}
+
+function entJsonValue(val) {
+  if (val == null) return '';
+  if (Array.isArray(val)) return val.length ? JSON.stringify(val, null, 2) : '';
+  if (typeof val === 'object') return Object.keys(val).length ? JSON.stringify(val, null, 2) : '';
+  return '';
+}
+
+function normalizeEnterprisePolicy(raw) {
+  const p = raw && typeof raw === 'object' ? raw : {};
+  const mcp = p.mcp && typeof p.mcp === 'object' ? p.mcp : {};
+  const skills = p.skills && typeof p.skills === 'object' ? p.skills : {};
+  const plugins = p.plugins && typeof p.plugins === 'object' ? p.plugins : {};
+  const skillOverrides = skills.skillOverrides && typeof skills.skillOverrides === 'object' && !Array.isArray(skills.skillOverrides)
+    ? { ...skills.skillOverrides } : {};
+  const claudeCodeSettings = p.claudeCodeSettings && typeof p.claudeCodeSettings === 'object' && !Array.isArray(p.claudeCodeSettings)
+    ? { ...p.claudeCodeSettings } : {};
+  const desktopProfile = p.desktopProfile && typeof p.desktopProfile === 'object' && !Array.isArray(p.desktopProfile)
+    ? { ...p.desktopProfile } : {};
+  return {
+    version: typeof p.version === 'number' ? p.version : 1,
+    updatedAt: p.updatedAt || null,
+    mcp: {
+      servers: Array.isArray(mcp.servers)
+        ? mcp.servers.filter((s) => s && typeof s === 'object').map((s) => ({ ...s }))
+        : [],
+      disableLocalMcpServers: !!mcp.disableLocalMcpServers,
+      allowManagedMcpServersOnly: !!mcp.allowManagedMcpServersOnly,
+    },
+    skills: {
+      disableBundledSkills: !!skills.disableBundledSkills,
+      disableSkillShellExecution: !!skills.disableSkillShellExecution,
+      skillOverrides,
+    },
+    plugins: {
+      userPluginMarketplacesEnabled: plugins.userPluginMarketplacesEnabled !== false,
+      userPluginUploadsEnabled: plugins.userPluginUploadsEnabled !== false,
+    },
+    claudeCodeSettings,
+    desktopProfile,
+  };
+}
+
+function setEnterpriseUi(state, message) {
+  const loading = $('#ent-loading');
+  if (!loading) return;
+  loading.classList.toggle('hidden', state !== 'loading');
+  $('#ent-error').classList.toggle('hidden', state !== 'error');
+  $('#ent-form').classList.toggle('hidden', state !== 'ready');
+  const errText = $('#ent-error-text');
+  if (errText && state === 'error') errText.textContent = message || 'Failed to load enterprise policy.';
+}
+
+function syncEntServerTransport(row) {
+  const sel = row.querySelector('[data-field="transport"]');
+  const transport = sel && sel.value ? sel.value : 'http';
+  row.querySelectorAll('[data-transport-group]').forEach((group) => {
+    const show = transport === 'stdio'
+      ? group.dataset.transportGroup === 'stdio'
+      : group.dataset.transportGroup === 'http';
+    group.classList.toggle('hidden', !show);
+  });
+}
+
+function entServerRowHtml(s) {
+  const uid = 'ent-srv-' + (++entServerSeq);
+  const src = s && typeof s === 'object' ? s : {};
+  const transport = ENT_TRANSPORTS.includes(src.transport) ? src.transport : 'http';
+  const defState = src.defaultState === 'on' || src.defaultState === 'off' ? src.defaultState : '';
+  const timeout = src.toolTimeoutSec != null && src.toolTimeoutSec !== '' ? esc(String(src.toolTimeoutSec)) : '';
+  return '<div class="ent-server" data-ent-server>' +
+    '<div class="ent-server-head">' +
+      '<span class="ent-server-idx" data-ent-server-label>MCP server</span>' +
+      '<button type="button" class="btn sm danger" data-ent-remove-server aria-label="Remove server">Remove</button>' +
+    '</div>' +
+    '<div class="ent-grid">' +
+      '<div class="field"><label for="' + uid + '-name">Name</label><input id="' + uid + '-name" type="text" data-field="name" placeholder="github" value="' + esc(src.name || '') + '" autocomplete="off" /></div>' +
+      '<div class="field"><label for="' + uid + '-transport">Transport</label><select id="' + uid + '-transport" data-field="transport">' +
+        ENT_TRANSPORTS.map((t) => '<option value="' + t + '"' + (t === transport ? ' selected' : '') + '>' + t + '</option>').join('') +
+      '</select></div>' +
+    '</div>' +
+    '<div data-transport-group="http">' +
+      '<div class="ent-grid">' +
+        '<div class="field"><label for="' + uid + '-url">URL</label><input id="' + uid + '-url" type="url" data-field="url" placeholder="https://mcp.example.com/mcp" value="' + esc(src.url || '') + '" /></div>' +
+        '<div class="field"><label for="' + uid + '-headers">Headers (JSON object, optional)</label><textarea id="' + uid + '-headers" rows="2" spellcheck="false" data-field="headers" placeholder="{&quot;X-Tenant-ID&quot;:&quot;acme&quot;}">' + esc(entJsonValue(src.headers)) + '</textarea></div>' +
+      '</div>' +
+    '</div>' +
+    '<div data-transport-group="stdio" class="hidden">' +
+      '<div class="field"><label for="' + uid + '-command">Command</label><input id="' + uid + '-command" type="text" data-field="command" placeholder="npx" value="' + esc(src.command || '') + '" autocomplete="off" /></div>' +
+      '<div class="ent-grid">' +
+        '<div class="field"><label for="' + uid + '-args">Arguments (JSON array, optional)</label><textarea id="' + uid + '-args" rows="2" spellcheck="false" data-field="args" placeholder="[&quot;-y&quot;,&quot;server&quot;]">' + esc(entJsonValue(src.args)) + '</textarea></div>' +
+        '<div class="field"><label for="' + uid + '-env">Environment (JSON object, optional)</label><textarea id="' + uid + '-env" rows="2" spellcheck="false" data-field="env" placeholder="{&quot;KEY&quot;:&quot;value&quot;}">' + esc(entJsonValue(src.env)) + '</textarea></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="ent-grid" style="margin-top:12px">' +
+      '<div class="field"><label for="' + uid + '-timeout">Tool timeout (seconds, optional)</label><input id="' + uid + '-timeout" type="number" min="5" max="3600" step="1" data-field="toolTimeoutSec" placeholder="60" value="' + timeout + '" /></div>' +
+      '<div class="field"><label for="' + uid + '-state">Default state</label><select id="' + uid + '-state" data-field="defaultState">' +
+        '<option value=""' + (defState === '' ? ' selected' : '') + '>unset</option>' +
+        '<option value="on"' + (defState === 'on' ? ' selected' : '') + '>on</option>' +
+        '<option value="off"' + (defState === 'off' ? ' selected' : '') + '>off</option>' +
+      '</select></div>' +
+    '</div>' +
+    '<div class="field" style="margin-top:12px;margin-bottom:0"><label for="' + uid + '-toolpolicy">Tool policy (JSON object, optional)</label><textarea id="' + uid + '-toolpolicy" rows="2" spellcheck="false" data-field="toolPolicy" placeholder="{&quot;tool_name&quot;:&quot;allow&quot;}">' + esc(entJsonValue(src.toolPolicy)) + '</textarea></div>' +
+  '</div>';
+}
+
+function refreshEntServerLabels() {
+  $$('#ent-servers [data-ent-server]').forEach((row, i) => {
+    const nameInput = row.querySelector('[data-field="name"]');
+    const name = nameInput ? nameInput.value.trim() : '';
+    const label = row.querySelector('[data-ent-server-label]');
+    if (label) label.textContent = 'Server ' + (i + 1);
+    const rm = row.querySelector('[data-ent-remove-server]');
+    if (rm) rm.setAttribute('aria-label', 'Remove server ' + (name || '#' + (i + 1)));
+  });
+}
+
+function appendEntServerRow(server) {
+  const wrap = $('#ent-servers');
+  if (!wrap) return null;
+  const empty = wrap.querySelector('.empty');
+  if (empty) empty.remove();
+  const holder = document.createElement('div');
+  holder.innerHTML = entServerRowHtml(server || {});
+  const row = holder.firstElementChild;
+  if (!row) return null;
+  wrap.appendChild(row);
+  syncEntServerTransport(row);
+  refreshEntServerLabels();
+  return row;
+}
+
+function renderEnterpriseServers(servers) {
+  const wrap = $('#ent-servers');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  const list = Array.isArray(servers) ? servers : [];
+  if (!list.length) {
+    wrap.innerHTML = '<div class="empty" style="padding:18px;border:1px dashed var(--border);border-radius:12px">No managed MCP servers yet. Add one to inject it into managed clients.</div>';
+  } else {
+    list.forEach((s) => appendEntServerRow(s));
+  }
+  refreshEntServerLabels();
+}
+
+function renderEnterprisePreview(derived) {
+  const d = derived && typeof derived === 'object' ? derived : {};
+  const cc = d.claudeCodeSettings && typeof d.claudeCodeSettings === 'object' ? d.claudeCodeSettings : {};
+  const dp = d.desktopProfile && typeof d.desktopProfile === 'object' ? d.desktopProfile : {};
+  const ccEl = $('#ent-preview-claude');
+  const dpEl = $('#ent-preview-desktop');
+  if (ccEl) ccEl.textContent = JSON.stringify(cc, null, 2);
+  if (dpEl) dpEl.textContent = JSON.stringify(dp, null, 2);
+}
+
+function applyEnterpriseResponse(data) {
+  const payload = data && typeof data === 'object' ? data : {};
+  const policy = normalizeEnterprisePolicy(payload.policy || {});
+  enterprisePolicy = policy;
+  enterpriseDerived = payload.derived && typeof payload.derived === 'object' ? payload.derived : {};
+  enterpriseLoaded = true;
+  const endpoint = typeof payload.endpoint === 'string' && payload.endpoint
+    ? payload.endpoint
+    : (location.origin + '/managed/settings');
+  const epEl = $('#ent-endpoint');
+  if (epEl) epEl.value = endpoint;
+  const updEl = $('#ent-updated');
+  if (updEl) {
+    updEl.textContent = policy.updatedAt
+      ? 'Last updated ' + new Date(policy.updatedAt).toLocaleString()
+      : 'Not saved yet — defaults in effect.';
+  }
+  $('#ent-mcp-disable-local').checked = policy.mcp.disableLocalMcpServers;
+  $('#ent-mcp-managed-only').checked = policy.mcp.allowManagedMcpServersOnly;
+  $('#ent-skill-bundled').checked = policy.skills.disableBundledSkills;
+  $('#ent-skill-shell').checked = policy.skills.disableSkillShellExecution;
+  $('#ent-plugin-marketplaces').checked = policy.plugins.userPluginMarketplacesEnabled;
+  $('#ent-plugin-uploads').checked = policy.plugins.userPluginUploadsEnabled;
+  $('#ent-skill-overrides').value = entJsonValue(policy.skills.skillOverrides);
+  $('#ent-claude-settings').value = entJsonValue(policy.claudeCodeSettings);
+  $('#ent-desktop-profile').value = entJsonValue(policy.desktopProfile);
+  renderEnterpriseServers(policy.mcp.servers);
+  renderEnterprisePreview(enterpriseDerived);
+  const mcpErr = $('#ent-mcp-error');
+  if (mcpErr) mcpErr.textContent = '';
+  setEnterpriseUi('ready');
+}
+
+async function loadEnterprisePolicy() {
+  if (!$('#ent-form')) return;
+  const seq = ++entLoadSeq;
+  setEnterpriseUi('loading');
+  const updEl = $('#ent-updated');
+  if (updEl) updEl.textContent = 'Loading…';
+  try {
+    const data = await api('/admin/enterprise-policy');
+    if (seq !== entLoadSeq) return;
+    applyEnterpriseResponse(data);
+  } catch (e) {
+    if (seq !== entLoadSeq) return;
+    if (e && e.silent) return;
+    const msg = (e && e.message) || 'Failed to load enterprise policy';
+    setEnterpriseUi('error', msg);
+    if (updEl) updEl.textContent = 'Load failed';
+  }
+}
+
+function collectEnterpriseServers() {
+  const rows = $$('#ent-servers [data-ent-server]');
+  const servers = [];
+  const errors = [];
+  const seen = new Map();
+  rows.forEach((row, i) => {
+    const num = i + 1;
+    const val = (field) => {
+      const el = row.querySelector('[data-field="' + field + '"]');
+      return el ? el.value : '';
+    };
+    const name = val('name').trim();
+    if (!name) { errors.push('Server ' + num + ': name is required'); return; }
+    if (!/^[A-Za-z0-9_.-]{1,128}$/.test(name)) {
+      errors.push('Server ' + num + ': name may only contain letters, digits, "_", "." and "-" (max 128 characters)');
+      return;
+    }
+    const key = name.toLowerCase();
+    if (seen.has(key)) {
+      errors.push('Server ' + num + ': duplicate name "' + name + '" (also server ' + seen.get(key) + ')');
+      return;
+    }
+    seen.set(key, num);
+    const transport = val('transport') || 'http';
+    const server = { name, transport };
+    const ctx = 'Server "' + name + '"';
+    if (transport === 'http' || transport === 'sse') {
+      const url = val('url').trim();
+      if (!url) errors.push(ctx + ': URL is required for ' + transport + ' transport');
+      else server.url = url;
+      try {
+        const headers = parseJsonInput(val('headers'), ctx + ' headers', 'object');
+        if (headers !== undefined) {
+          for (const [hk, hv] of Object.entries(headers)) {
+            if (typeof hv !== 'string') { errors.push(ctx + ': header "' + hk + '" must be a string'); break; }
+          }
+          server.headers = headers;
+        }
+      } catch (e) { errors.push(e.message); }
+    } else if (transport === 'stdio') {
+      const command = val('command').trim();
+      if (!command) errors.push(ctx + ': command is required for stdio transport');
+      else server.command = command;
+      try {
+        const args = parseJsonInput(val('args'), ctx + ' arguments', 'array');
+        if (args !== undefined) server.args = args;
+      } catch (e) { errors.push(e.message); }
+      try {
+        const env = parseJsonInput(val('env'), ctx + ' environment', 'object');
+        if (env !== undefined) {
+          for (const [ek, ev] of Object.entries(env)) {
+            if (typeof ev !== 'string') { errors.push(ctx + ': environment "' + ek + '" must be a string'); break; }
+          }
+          server.env = env;
+        }
+      } catch (e) { errors.push(e.message); }
+    } else {
+      errors.push(ctx + ': unsupported transport "' + transport + '"');
+    }
+    const timeoutRaw = val('toolTimeoutSec').trim();
+    if (timeoutRaw !== '') {
+      const n = Number(timeoutRaw);
+      if (!Number.isFinite(n) || n < 5 || n > 3600) {
+        errors.push(ctx + ': tool timeout must be between 5 and 3600 seconds');
+      } else {
+        server.toolTimeoutSec = Math.round(n);
+      }
+    }
+    const def = val('defaultState');
+    if (def === 'on' || def === 'off') server.defaultState = def;
+    try {
+      const tp = parseJsonInput(val('toolPolicy'), ctx + ' tool policy', 'object');
+      if (tp !== undefined) {
+        for (const [tool, decision] of Object.entries(tp)) {
+          if (!ENT_TOOL_DECISIONS.includes(decision)) {
+            errors.push(ctx + ': tool policy for "' + tool + '" must be one of ' + ENT_TOOL_DECISIONS.join(', '));
+            break;
+          }
+        }
+        server.toolPolicy = tp;
+      }
+    } catch (e) { errors.push(e.message); }
+    servers.push(server);
+  });
+  return { servers, errors };
+}
+
+function buildEnterprisePolicyPayload() {
+  const serverResult = collectEnterpriseServers();
+  const errors = serverResult.errors.slice();
+  const mcpErr = $('#ent-mcp-error');
+  if (mcpErr) mcpErr.textContent = serverResult.errors.join(' · ');
+
+  let skillOverrides = {};
+  try {
+    const parsed = parseJsonInput($('#ent-skill-overrides').value, 'Skill overrides', 'object');
+    skillOverrides = parsed || {};
+    for (const [skill, state] of Object.entries(skillOverrides)) {
+      if (!ENT_SKILL_STATES.includes(state)) {
+        errors.push('Skill override for "' + skill + '" must be one of ' + ENT_SKILL_STATES.join(', '));
+      }
+    }
+  } catch (e) { errors.push(e.message); }
+
+  let claudeCodeSettings = {};
+  try {
+    claudeCodeSettings = parseJsonInput($('#ent-claude-settings').value, 'Claude Code managed settings', 'object') || {};
+  } catch (e) { errors.push(e.message); }
+
+  let desktopProfile = {};
+  try {
+    desktopProfile = parseJsonInput($('#ent-desktop-profile').value, 'Desktop managed profile', 'object') || {};
+  } catch (e) { errors.push(e.message); }
+
+  if (errors.length) throw new Error(errors.join(' · '));
+
+  return {
+    version: enterprisePolicy && enterprisePolicy.version ? enterprisePolicy.version : 1,
+    mcp: {
+      servers: serverResult.servers,
+      disableLocalMcpServers: $('#ent-mcp-disable-local').checked,
+      allowManagedMcpServersOnly: $('#ent-mcp-managed-only').checked,
+    },
+    skills: {
+      disableBundledSkills: $('#ent-skill-bundled').checked,
+      disableSkillShellExecution: $('#ent-skill-shell').checked,
+      skillOverrides,
+    },
+    plugins: {
+      userPluginMarketplacesEnabled: $('#ent-plugin-marketplaces').checked,
+      userPluginUploadsEnabled: $('#ent-plugin-uploads').checked,
+    },
+    claudeCodeSettings,
+    desktopProfile,
+  };
+}
+
+$('#ent-reload-btn').innerHTML = svg('refresh', 15) + '<span>Reload</span>';
+
+$('#ent-add-server').addEventListener('click', () => {
+  const row = appendEntServerRow({});
+  if (!row) return;
+  const nameInput = row.querySelector('[data-field="name"]');
+  if (nameInput) nameInput.focus();
+  if (row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+});
+
+$('#ent-servers').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-ent-remove-server]');
+  if (!btn) return;
+  const row = btn.closest('[data-ent-server]');
+  if (!row) return;
+  row.remove();
+  const wrap = $('#ent-servers');
+  if (wrap && !wrap.querySelector('[data-ent-server]')) renderEnterpriseServers([]);
+  else refreshEntServerLabels();
+});
+
+$('#ent-servers').addEventListener('change', (e) => {
+  const sel = e.target.closest('select[data-field="transport"]');
+  if (!sel) return;
+  const row = sel.closest('[data-ent-server]');
+  if (row) syncEntServerTransport(row);
+});
+
+$('#ent-servers').addEventListener('input', (e) => {
+  const input = e.target.closest('input[data-field="name"]');
+  if (input) refreshEntServerLabels();
+});
+
+$('#ent-copy-endpoint').addEventListener('click', async () => {
+  const el = $('#ent-endpoint');
+  const ok = await copyToClipboard(el.value, el);
+  toast(ok ? 'Endpoint copied' : 'Copy failed — select the endpoint and copy manually', !ok);
+});
+
+$('#ent-retry').addEventListener('click', () => loadEnterprisePolicy());
+
+$('#ent-reload-btn').addEventListener('click', () => withBusy($('#ent-reload-btn'), async () => {
+  await loadEnterprisePolicy();
+}, 'Loading…'));
+
+$('#ent-save').addEventListener('click', () => withBusy($('#ent-save'), async () => {
+  const status = $('#ent-status');
+  if (status) status.textContent = '';
+  let policy;
+  try {
+    policy = buildEnterprisePolicyPayload();
+  } catch (e) {
+    const msg = (e && e.message) || 'Invalid policy';
+    if (status) status.textContent = msg;
+    toast(msg, true);
+    return;
+  }
+  if (status) status.textContent = 'Saving…';
+  try {
+    const res = await api('/admin/enterprise-policy', { method: 'POST', body: { policy } });
+    if (res && res.policy) applyEnterpriseResponse(res);
+    else await loadEnterprisePolicy();
+    if (status) status.textContent = 'Saved';
+    toast('Enterprise policy saved');
+  } catch (e) {
+    if (e && e.silent) return;
+    const msg = (e && e.message) || 'Save failed';
+    if (status) status.textContent = msg;
+    toast(msg, true);
+  }
+}, 'Saving…'));
+
+$('#ent-reset').addEventListener('click', () => withBusy($('#ent-reset'), async () => {
+  const ok = await confirmDialog({
+    title: 'Reset enterprise policy?',
+    body: 'This clears all managed MCP servers, skills/plugins controls and Claude Code / Desktop settings. Managed clients fall back to local defaults on their next fetch.',
+    confirmLabel: 'Reset policy',
+    danger: true,
+  });
+  if (!ok) return;
+  const status = $('#ent-status');
+  if (status) status.textContent = 'Resetting…';
+  try {
+    const res = await api('/admin/enterprise-policy', { method: 'DELETE' });
+    if (res && res.policy) applyEnterpriseResponse(res);
+    else await loadEnterprisePolicy();
+    if (status) status.textContent = 'Reset to defaults';
+    toast('Enterprise policy reset');
+  } catch (e) {
+    if (e && e.silent) return;
+    const msg = (e && e.message) || 'Reset failed';
+    if (status) status.textContent = msg;
+    toast(msg, true);
+  }
+}, 'Resetting…'));
 
 /* =========================================================================
    Docs modal

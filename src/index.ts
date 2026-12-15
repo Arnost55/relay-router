@@ -15,6 +15,7 @@ import { openai } from "./routes/openai";
 import { admin, closeLogStreams } from "./routes/admin";
 import { dashboard } from "./routes/dashboard";
 import { oauth } from "./routes/oauth";
+import { managed } from "./routes/managed";
 
 seedDefaultProvider();
 warnAboutSecretEncryption();
@@ -72,6 +73,7 @@ app.get("/metrics", (c) => {
 app.route("/v1", v1);
 app.route("/v1", openai);
 app.route("/admin", admin);
+app.route("/", managed);
 app.route("/", oauth);
 app.route("/", dashboard);
 
