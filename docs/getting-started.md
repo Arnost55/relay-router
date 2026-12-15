@@ -55,7 +55,7 @@ Environment that matters for a first run:
 | `PORT` / `HOST` | Listen address. Defaults `4000` / `0.0.0.0`. |
 | `PUBLIC_URL` | Public origin (e.g. `https://relay.example.com`). Required behind a proxy for OIDC redirect URIs, device verification links, discovery metadata, and device bootstrap profiles. |
 
-Full list: [README → Environment](../README.md#environment).
+Full list: [Reference → Environment](./reference.md#environment).
 
 ## 2. Connect a provider
 
@@ -262,7 +262,7 @@ behavior.
 - Keep retention long enough for your budget period (`LOG_RETENTION_DAYS`,
   `LOG_MAX_ROWS`).
 - Schedule backups (`POST /admin/backups` or `bun run scripts/backup.ts`) —
-  see [README → Backups and readiness](../README.md#backups-and-readiness).
+  see [Reference → Backups and readiness](./reference.md#backups-and-readiness).
 
 ## Where to next
 

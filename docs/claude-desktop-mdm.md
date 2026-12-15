@@ -459,4 +459,4 @@ used.
 `STREAM_IDLE_TIMEOUT_MS` (Relay's per-stream idle abort; keep Desktop's
 `inferenceStreamIdleTimeoutSec` below it and below any proxy idle timeout), and
 `MAX_SSE_BUFFER_BYTES`. Full reference:
-[README → Environment](../README.md#environment).
+[Reference → Environment](./reference.md#environment).
