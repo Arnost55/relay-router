@@ -15,6 +15,8 @@ import { openai } from "./routes/openai";
 import { admin, closeLogStreams } from "./routes/admin";
 import { adminAccess } from "./routes/admin-access";
 import { adminInsights } from "./routes/admin-insights";
+import { adminOidc } from "./routes/admin-oidc";
+import { oidcProvider } from "./routes/oidc-provider";
 import { adminOps } from "./routes/admin-ops";
 import { checkDatabaseWritable } from "./backup";
 import { dashboard } from "./routes/dashboard";
@@ -99,8 +101,10 @@ app.route("/admin", admin);
 app.route("/admin", adminAccess);
 app.route("/admin", adminInsights);
 app.route("/admin", adminOps);
+app.route("/admin", adminOidc);
 app.route("/", managed);
 app.route("/", oauth);
+app.route("/", oidcProvider);
 app.route("/", dashboard);
 
 app.notFound((c) => {
@@ -142,8 +146,10 @@ function runMaintenance(label: string): void {
   const task = (async () => {
     try {
       await pruneLogsChunked();
-      db.exec("PRAGMA wal_checkpoint(PASSIVE);");
-      db.exec("PRAGMA optimize;");
+      if (db.dialect === "sqlite") {
+        db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+        db.exec("PRAGMA optimize;");
+      }
       pruneRateLimits();
     } catch (err) {
       console.error(`[router] ${label} failed:`, err);
@@ -168,7 +174,7 @@ console.log(`
   ┌──────────────────────────────────────────────┐
    Relay · LLM gateway
    ▸ listening   http://${config.host}:${server.port}
-   ▸ data        ${config.dataDir}
+   ▸ datastore   ${db.dialect === "postgres" ? `PostgreSQL (${config.databaseUrlRedacted})` : `SQLite (${config.dataDir})`}
    ▸ dashboard   http://localhost:${server.port}/
    ▸ API         http://localhost:${server.port}/v1/messages
    ▸ health      http://localhost:${server.port}/health
@@ -216,10 +222,12 @@ async function shutdown(signal: string): Promise<void> {
   } catch {
     /* ignore */
   }
-  try {
-    db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-  } catch {
-    /* ignore */
+  if (db.dialect === "sqlite") {
+    try {
+      db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch {
+      /* ignore */
+    }
   }
   try {
     db.close();

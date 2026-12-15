@@ -7,6 +7,8 @@
     "src/**/*.ts",
     "scripts/backup.ts",
     "test/backup-readyz.test.ts",
-    "test/perf-fixes.test.ts"
+    "test/perf-fixes.test.ts",
+    "test/postgres-dialect.test.ts",
+    "test/pg-sync-bridge.test.ts"
   ]
 }

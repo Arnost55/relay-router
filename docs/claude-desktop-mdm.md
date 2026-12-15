@@ -146,6 +146,15 @@ Supported IdPs: Microsoft Entra ID, Okta, Keycloak. Google Workspace is not
 usable for the Desktop public-client flow because its token endpoint requires a
 client secret.
 
+> **Built-in OIDC Provider:** Relay also ships an optional OIDC Provider (local
+> accounts with users/roles/groups, registration policy, invites, waitlist,
+> discovery/JWKS, mandatory PKCE). It is separate from the external-IdP setup
+> above and does not change `OIDC_ISSUER` / `OIDC_AUDIENCE` / Settings →
+> Enterprise SSO. If you want to use it as the IdP for an `external-idp`
+> deployment, register a public client with the Desktop loopback redirect URI
+> in **Identity → OIDC clients**; see [oidc-provider.md](./oidc-provider.md).
+> The Desktop OIDC configuration described in this guide is unchanged.
+
 ### 4. Interactive sign-in (gateway as authorization server)
 
 When `inferenceCredentialKind` is `"interactive"` and no OIDC block is set,

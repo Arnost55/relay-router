@@ -36,7 +36,11 @@ export const DEFAULT_BACKUP_RETENTION_COUNT = 7;
 const BACKUP_FILE_RE = /^relay-[A-Za-z0-9._-]+\.sqlite$/;
 
 export class BackupError extends Error {
-  readonly code: "invalid_name" | "invalid_label" | "create_failed";
+  readonly code:
+    | "invalid_name"
+    | "invalid_label"
+    | "create_failed"
+    | "unsupported";
   constructor(code: BackupError["code"], message: string) {
     super(message);
     this.name = "BackupError";
@@ -142,6 +146,8 @@ export interface BackupListEntry {
 
 /** Safe metadata for every snapshot, newest first. Never exposes DATA_DIR. */
 export function listBackups(): BackupListEntry[] {
+  // PostgreSQL snapshots are managed outside the app (pg_dump / PITR).
+  if (db.dialect === "postgres") return [];
   const dir = backupsDir();
   if (!existsSync(dir)) return [];
   const entries: BackupListEntry[] = [];
@@ -173,6 +179,8 @@ export function listBackups(): BackupListEntry[] {
  */
 export function deleteBackup(name: string): boolean {
   const target = resolveBackupPath(name);
+  // Online backup files do not exist in PostgreSQL mode.
+  if (db.dialect === "postgres") return false;
   if (!existsSync(target)) return false;
   try {
     unlinkSync(target);
@@ -208,6 +216,13 @@ export function createBackup(options: BackupOptions = {}): BackupMetadata {
     }
     const trimmed = options.label.trim();
     if (trimmed) label = trimmed;
+  }
+
+  if (db.dialect === "postgres") {
+    throw new BackupError(
+      "unsupported",
+      "online SQLite backups are not available in PostgreSQL mode; use pg_dump or your database service's managed backup/PITR",
+    );
   }
 
   const dir = ensureBackupsDir();
@@ -274,10 +289,48 @@ export interface WritableCheck {
 }
 
 /**
+ * PostgreSQL write probe: `BEGIN READ WRITE` fails on a read-only standby or
+ * a read-only role, unlike plain `BEGIN` which succeeds on standbys. The
+ * transaction is always rolled back so no data is written.
+ */
+export const PG_WRITE_PROBE_SQL = "BEGIN READ WRITE";
+
+export function probePostgresWritable(
+  exec: (sql: string) => void,
+): WritableCheck {
+  let inTransaction = false;
+  try {
+    exec(PG_WRITE_PROBE_SQL);
+    inTransaction = true;
+    exec("ROLLBACK");
+    inTransaction = false;
+    return { ok: true };
+  } catch (err) {
+    if (inTransaction) {
+      try {
+        exec("ROLLBACK");
+      } catch {
+        /* ignore */
+      }
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
  * Readiness probe: can we take a write lock (not busy / not read-only) and is
  * DATA_DIR writable? Uses BEGIN IMMEDIATE + ROLLBACK so no data is changed.
  */
 export function checkDatabaseWritable(): WritableCheck {
+  if (db.dialect === "postgres") {
+    // PostgreSQL probe: a read-write transaction (BEGIN READ WRITE + ROLLBACK)
+    // verifies the connection accepts writes without modifying data. No local
+    // DATA_DIR or SQLite PRAGMAs are involved.
+    return probePostgresWritable((sql) => db.exec(sql));
+  }
   let inTransaction = false;
   // Probe must fail fast: the connection-wide busy_timeout (5s) would otherwise
   // block the event loop behind a concurrent writer.

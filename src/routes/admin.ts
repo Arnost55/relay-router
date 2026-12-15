@@ -94,6 +94,10 @@ import {
   enterprisePolicyView,
   setEnterprisePolicy,
 } from "../enterprise-policy";
+import {
+  destroyLocalUserSession,
+  USER_SESSION_COOKIE_NAME,
+} from "../oidc-provider";
 import { revokeAllDeviceTokens } from "../device-flow";
 import {
   buildBootstrapInput,
@@ -180,6 +184,13 @@ admin.post("/logout", (c) => {
     revokeDashboardSessionByToken(cookie);
   }
   deleteCookie(c, SESSION_COOKIE_NAME, { path: "/" });
+  // Also terminate any local provider session so logging out of the admin
+  // dashboard does not leave a parallel Relay account session active.
+  const localCookie = getCookie(c, USER_SESSION_COOKIE_NAME);
+  if (localCookie) {
+    destroyLocalUserSession(localCookie);
+    deleteCookie(c, USER_SESSION_COOKIE_NAME, { path: "/" });
+  }
   insertAudit({
     event: "admin.logout",
     outcome: "success",

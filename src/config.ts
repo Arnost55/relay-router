@@ -25,6 +25,20 @@ function numEnv(name: string, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
+/** Hide credentials before a database URL is ever logged. */
+function redactDatabaseUrl(raw: string): string {
+  if (!raw) return "";
+  try {
+    const url = new URL(raw);
+    if (url.password) url.password = "***";
+    return url.toString();
+  } catch {
+    return "<invalid DATABASE_URL>";
+  }
+}
+
+const databaseUrl = (process.env.DATABASE_URL || "").trim();
+
 export const config = {
   port: Number(process.env.PORT || 4000),
   host: process.env.HOST || "0.0.0.0",
@@ -32,6 +46,10 @@ export const config = {
   generatedMasterKey: !envMasterKey,
   dataDir,
   dbPath: join(dataDir, "router.db"),
+  // Optional PostgreSQL datastore. Empty selects the default SQLite file at
+  // dbPath. Standard postgres:// (libpq) URLs are accepted by Bun.SQL.
+  databaseUrl,
+  databaseUrlRedacted: redactDatabaseUrl(databaseUrl),
   commandCodeBase: stripTrailingSlash(
     process.env.COMMANDCODE_BASE_URL || "https://api.commandcode.ai/provider/v1",
   ),

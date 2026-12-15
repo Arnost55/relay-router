@@ -18,6 +18,14 @@ import { resolveOidcAccess } from "../policies";
 import { insertAudit, resolveDashboardSession } from "../store";
 import { clientIp } from "../middleware";
 import { takeToken } from "../limits";
+import {
+  exchangeProviderAuthorizationCode,
+  getProviderIssuer,
+  hasProviderRefreshToken,
+  ProviderTokenError,
+  refreshProviderToken,
+  revokeProviderToken,
+} from "../oidc-provider";
 
 type Dict = Record<string, unknown>;
 
@@ -163,7 +171,22 @@ oauth.post("/oauth/token", async (c) => {
   }
   const params = await readParams(c);
   const grantType = params.grant_type || "";
+  const authorizationHeader = c.req.header("authorization");
   try {
+    if (grantType === "authorization_code") {
+      const tokens = await exchangeProviderAuthorizationCode(
+        params,
+        authorizationHeader,
+        getProviderIssuer(c),
+      );
+      insertAudit({
+        event: "oidc.token",
+        outcome: "success",
+        detail: "authorization_code",
+        ip,
+      });
+      return c.json(tokens);
+    }
     if (grantType === "urn:ietf:params:oauth:grant-type:device_code") {
       if (!params.device_code) {
         return oauthError(c, 400, "invalid_request", "device_code is required");
@@ -181,6 +204,20 @@ oauth.post("/oauth/token", async (c) => {
       if (!params.refresh_token) {
         return oauthError(c, 400, "invalid_request", "refresh_token is required");
       }
+      if (hasProviderRefreshToken(params.refresh_token)) {
+        const tokens = await refreshProviderToken(
+          params,
+          authorizationHeader,
+          getProviderIssuer(c),
+        );
+        insertAudit({
+          event: "oidc.token",
+          outcome: "success",
+          detail: "refresh_token",
+          ip,
+        });
+        return c.json(tokens);
+      }
       const tokens = refreshAccessToken(params.refresh_token);
       insertAudit({
         event: "oauth.token",
@@ -197,6 +234,15 @@ oauth.post("/oauth/token", async (c) => {
       `unsupported grant_type: ${grantType || "(missing)"}`,
     );
   } catch (error) {
+    if (error instanceof ProviderTokenError) {
+      if (error.code !== "invalid_grant") {
+        auditTokenFailure(ip, error.code);
+      }
+      if (error.status === 401) {
+        c.header("www-authenticate", 'Basic realm="relay"');
+      }
+      return oauthError(c, error.status, error.code, error.description);
+    }
     if (error instanceof DeviceFlowError) {
       if (error.code !== "authorization_pending" && error.code !== "slow_down") {
         auditTokenFailure(ip, error.code);
@@ -218,6 +264,11 @@ oauth.post("/oauth/revoke", async (c) => {
         detail: "token",
         ip: clientIp(c),
       });
+    } catch {
+      /* RFC 7009: always return 200 */
+    }
+    try {
+      revokeProviderToken(params.token);
     } catch {
       /* RFC 7009: always return 200 */
     }

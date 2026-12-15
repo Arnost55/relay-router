@@ -6,6 +6,8 @@ This document is the full reference for Relay: environment variables, API behavi
 - **First-run walkthrough:** [getting-started.md](./getting-started.md)
 - **Docs index:** [README.md](./README.md)
 - **Claude Desktop deployment:** [claude-desktop-mdm.md](./claude-desktop-mdm.md)
+- **Built-in OIDC Provider & local accounts:** [oidc-provider.md](./oidc-provider.md)
+- **PostgreSQL datastore:** [postgres.md](./postgres.md)
 - **Troubleshooting:** [troubleshooting.md](./troubleshooting.md)
 - **Roadmap:** [planned-features.md](./planned-features.md)
 
@@ -38,7 +40,9 @@ Claude Desktop ──▶ /v1/messages ──▶ resolve slug ──┬─▶ ant
 - **First-run onboarding** — `GET /admin/onboarding` computes readiness steps (provider, models, client key, Claude exposure, Desktop delivery, first successful request) and the dashboard Overview renders them as **Get started**.
 - **Model request map** — admin-defined `alias → catalog/upstream target` mappings (`GET/POST /admin/model-map`) so clients can ask for a stable name; exact catalog IDs still win and mapped targets still respect hidden flags and key/policy allow-deny.
 - **Access explainer** — `POST /admin/access/explain` answers "why is this model allowed/denied" for a client key or OIDC email/groups, with per-model verdicts, reasons, and matched policy/default-deny.
-- **Backups & readiness** — online `VACUUM INTO` snapshots via `GET/POST/DELETE /admin/backups` and `scripts/backup.ts` (integrity-checked, retention via `BACKUP_RETENTION_COUNT`), manual restore guidance, and a `/readyz` probe that verifies DB writability.
+- **Backups & readiness** — online `VACUUM INTO` snapshots via `GET/POST/DELETE /admin/backups` and `scripts/backup.ts` (integrity-checked, retention via `BACKUP_RETENTION_COUNT`), manual restore guidance, and a `/readyz` probe that verifies DB writability. Snapshots are SQLite-only; on PostgreSQL use `pg_dump`/managed backups/PITR (see [postgres.md](./postgres.md)).
+- **PostgreSQL datastore (optional)** — setting `DATABASE_URL` selects PostgreSQL instead of `DATA_DIR/router.db`; schema, column migrations, and indexes are applied automatically on startup, using Bun's built-in SQL client through a synchronous worker bridge (`src/pg-sync-bridge.ts`, `src/pg-worker.ts`, `src/sql-dialect.ts`) so existing synchronous data code is unchanged and no new package dependency is added. `docker-compose.postgres.yml` runs PostgreSQL 16 plus a hardened Relay container. See [postgres.md](./postgres.md).
+- **Built-in OIDC Provider & local accounts** — Relay can act as an OpenID Connect Provider for local accounts (users, roles, groups, invites, waitlist, registration policy, OIDC clients): discovery at `/.well-known/openid-configuration`, JWKS at `/oauth/jwks` and `/.well-known/jwks.json`, authorization-code + mandatory PKCE S256 at `/oauth/authorize` (+ consent decision), shared `/oauth/token`, `/oauth/userinfo`, `/login`/`/logout`/`/register`/`/waitlist`/`/account`, ES256 signing keys, rotating refresh tokens with reuse detection, and admin APIs under `/admin/users|groups|roles|invites|waitlist|oidc-clients|registration-policy|oidc-provider/config`. Separate from the external-IdP relying-party feature. See [oidc-provider.md](./oidc-provider.md).
 - **Resilience** — per-attempt retries with exponential backoff + jitter, per-provider circuit breakers with cooldowns, and an optional global in-flight cap.
 - **Provider key pools** — multiple keys per provider, round-robin selection, automatic quarantine of a key that returns 401/403/429.
 - **OpenAI-compatible ingress** — `POST /v1/chat/completions` (stream + non-stream) for Cursor and other OpenAI clients.
@@ -51,7 +55,7 @@ Claude Desktop ──▶ /v1/messages ──▶ resolve slug ──┬─▶ ant
 - **Live auto-discovery** — models are fetched from each enabled provider, normalized to flat slugs (org prefix stripped), cached for 60s, and exposed in Anthropic’s exact schema.
 - **Fallback chain** — configurable ordered list; retries the next model when an upstream returns 429 or 5xx.
 - **Dashboard** — providers & keys, live catalog with per-model visibility toggles and inline test ping, real-time request logs, stats, fallback editor.
-- **Storage** — Bun’s built-in `bun:sqlite` (no native deps). Model catalog cached in memory for 60s.
+- **Storage** — Bun’s built-in `bun:sqlite` by default (no native deps), or optional PostgreSQL via `DATABASE_URL` through Bun’s built-in SQL client (still no new dependency). Model catalog cached in memory for 60s. See [postgres.md](./postgres.md).
 - **Zero bloat** — one runtime dependency: `hono`.
 
 ## Roadmap
@@ -82,7 +86,9 @@ For the full first-run walkthrough (provider → catalog → model exposure → 
 | `COMMANDCODE_API_KEY` | — | Seeds the default Command Code provider only when it has no stored key; dashboard credentials are never overwritten, and `user_…` session tokens are ignored. |
 | `PORT` | `4000` | HTTP port. |
 | `HOST` | `0.0.0.0` | Bind address. |
-| `DATA_DIR` | `./data` | SQLite location (`router.db`). |
+| `DATA_DIR` | `./data` | SQLite location (`router.db`, plus `backups/`). Still created at startup in PostgreSQL mode, though it holds no database then. |
+| `DATABASE_URL` | — (SQLite) | Optional PostgreSQL URL (`postgres://user:pass@host:5432/relay`, libpq parameters such as `?sslmode=require` accepted). When set, Relay uses PostgreSQL instead of SQLite; schema/migrations/indexes are applied automatically on startup, `POST /admin/backups` is unavailable (use `pg_dump`/managed backup/PITR), `/readyz` probes `SELECT 1` + `BEGIN`/`ROLLBACK`, and SQLite PRAGMA/WAL maintenance is skipped. Password is redacted in startup logs. See [postgres.md](./postgres.md). |
+| `PG_BRIDGE_TIMEOUT_MS` | `120000` | Per-statement timeout for the synchronous PostgreSQL bridge worker. A timeout terminates the bridge; restart the process after investigating slow queries/locks. |
 | `COMMANDCODE_BASE_URL` | `https://api.commandcode.ai/provider/v1` | Command Code base URL. |
 | `MODEL_CACHE_TTL_MS` | `60000` | Catalog cache TTL. |
 | `MAX_BODY_BYTES` | `10485760` | Max request body size (10 MB). |
@@ -98,7 +104,7 @@ For the full first-run walkthrough (provider → catalog → model exposure → 
 | `RESPONSE_CACHE_TTL_MS` | `0` | Exact response cache TTL (0 = disabled). |
 | `RESPONSE_CACHE_MAX_ENTRIES` | `1000` | Max cached responses (LRU-evicted). |
 | `RESPONSE_CACHE_MAX_BYTES` | `33554432` | Max bytes held by the response cache (32 MB). |
-| `ROUTER_ENCRYPTION_KEY` | — | Enables AES-256-GCM encryption at rest for provider keys **and** settings-backed secrets (bootstrap static key, bootstrap token, `OIDC_CLIENT_SECRET`). Startup warns about plaintext/undecryptable stored secrets by count and setting name only. |
+| `ROUTER_ENCRYPTION_KEY` | — | Enables AES-256-GCM encryption at rest for provider keys, settings-backed secrets (bootstrap static key, bootstrap token, `OIDC_CLIENT_SECRET`), and the built-in OIDC Provider signing key's private JWK (`oidc_provider_keys.private_jwk_encrypted`). Changing it makes old private signing JWKs unreadable (a new signing key is generated; old public keys remain in JWKS). Startup warns about plaintext/undecryptable stored secrets by count and setting name only. |
 | `METRICS_TOKEN` | — | If set, `/metrics` requires `x-metrics-token` or `Authorization: Bearer`. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | OTLP/HTTP collector base URL; enables trace export. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | — | Optional full traces URL override (instead of `<endpoint>/v1/traces`). |
@@ -123,14 +129,25 @@ For the full first-run walkthrough (provider → catalog → model exposure → 
 | `TAVILY_API_KEY` | — | Tavily API key. |
 | `WEB_SEARCH_MAX_USES` | `5` | Default `web_search` calls per request when the tool omits `max_uses` (capped at 20). |
 | `WEB_SEARCH_BUILTIN_ENDPOINT` / `WEB_SEARCH_BUILTIN_FALLBACK_ENDPOINT` | DuckDuckGo HTML / Lite | Optional overrides for the keyless builtin search endpoint (self-hosting/testing). |
-| `OIDC_ISSUER` | — | OIDC issuer URL (without `/.well-known/...`). Enables SSO when set with an audience. Discovery and JWKS fetches reject redirects, and OIDC endpoints (authorization/token/userinfo) must be HTTPS — loopback `http://127.0.0.1` is allowed for local dev. |
+| `OIDC_ISSUER` | — | OIDC issuer URL (without `/.well-known/...`) for the **relying-party** feature. Enables external-IdP SSO when set with an audience; separate from the built-in OIDC Provider. Discovery and JWKS fetches reject redirects, and OIDC endpoints (authorization/token/userinfo) must be HTTPS — loopback `http://127.0.0.1` is allowed for local dev. |
 | `OIDC_AUDIENCE` | — | Allowed token audience(s), comma/space-separated. If unset, defaults to `OIDC_CLIENT_ID`. |
 | `OIDC_CLIENT_ID` | — | Client ID used for dashboard SSO authorization-code + PKCE login. |
 | `OIDC_CLIENT_SECRET` | — | Optional client secret for the dashboard login token exchange (never required for Desktop's public-client tokens). |
 | `OIDC_GROUPS_CLAIM` | `groups` | Token claim holding group names (array or comma-separated string). |
 | `OIDC_EMAIL_CLAIM` | `email` | Token claim holding the user's email. |
 | `OIDC_SCOPES` | `openid profile email` | Scopes requested by the dashboard SSO login redirect. |
-| `PUBLIC_URL` | derived from request | Public origin (e.g. `https://relay.example.com`) used for the OIDC `redirect_uri`, device-flow verification links and discovery metadata. Required for OIDC dashboard login on non-loopback origins. |
+| `PUBLIC_URL` | derived from request | Public origin (e.g. `https://relay.example.com`) used for the OIDC `redirect_uri`, device-flow verification links, discovery metadata, and the built-in OIDC Provider's default issuer/accept URLs. Required for OIDC dashboard login on non-loopback origins. |
+
+Built-in OIDC Provider settings are **not** environment variables: provider
+config (`enabled`, `issuer`, token/code/session TTLs), registration policy,
+users, groups, roles, invites, waitlist, and OIDC clients live in the database
+and are managed through the **Identity** view or `/admin/oidc-provider/config`,
+`/admin/registration-policy`, `/admin/users`, `/admin/groups`, `/admin/roles`,
+`/admin/invites`, `/admin/waitlist`, and `/admin/oidc-clients`. Defaults:
+provider enabled with `issuer: null` (falls back to `PUBLIC_URL`/request
+origin), ID/access tokens 3600 s, refresh token and family 2592000 s (30 d),
+authorization code 600 s, local session 28800 s; registration mode
+`invite_only`. See [oidc-provider.md](./oidc-provider.md).
 
 ## Connect Claude Desktop
 
@@ -260,7 +277,7 @@ Returns token counts so Claude Desktop’s context bar works instead of 404ing. 
 
 - `GET /health` — liveness + version/uptime.
 - `GET /livez` — process is up.
-- `GET /readyz` — database readable **and** writable: answers `200` with `checks: {database: "ok", writable: "ok"}` after `SELECT 1` plus a non-destructive write probe (`BEGIN IMMEDIATE` + `ROLLBACK`) and a write check on `DATA_DIR`; returns `503` with `checks` and `error` when the database is unreachable, locked, read-only, or `DATA_DIR` is not writable. Docker's `HEALTHCHECK` polls `/readyz`.
+- `GET /readyz` — database readable **and** writable: answers `200` with `checks: {database: "ok", writable: "ok"}` after `SELECT 1` plus a non-destructive write probe (`BEGIN IMMEDIATE` + `ROLLBACK` and a write check on `DATA_DIR` on SQLite; on PostgreSQL `BEGIN` + `ROLLBACK` only, no `DATA_DIR` check); returns `503` with `checks` and `error` when the database is unreachable, locked, read-only, or `DATA_DIR` is not writable. Docker's `HEALTHCHECK` polls `/readyz`.
 - `GET /metrics` — Prometheus text exposition (open unless `METRICS_TOKEN` is set).
 - **OTLP traces** — when `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set, Relay buffers up to 1024 HTTP spans, flushes every 5 s or 64 spans, and POSTs OTLP/HTTP JSON to the collector. Inbound `traceparent` headers are honored; spans carry `http.*`, `relay.request_id`, `enduser.id`, `relay.principal_email`, `relay.auth_scope`, and `relay.policy`. A streaming request's span stays open until the SSE body finishes (a truncated stream exports it failed with `relay.stream.error=true`), and each upstream attempt is a child span (`upstream attempt`, with `relay.upstream.provider`, `relay.upstream.model`, `relay.upstream.duration_ms`). Export failures warn once and never fail requests.
 
@@ -345,6 +362,164 @@ When Claude Desktop is configured with `inferenceCredentialKind: "interactive"` 
 - `POST /oauth/token` with `grant_type=refresh_token` rotates both tokens and revokes the previous key; `POST /oauth/revoke` revokes an access key or refresh token (and the refresh family it belongs to). Refresh tokens belong to a **family** per login: replaying a rotated token is treated as compromise and revokes every access key and refresh token in that family (`invalid_grant`, "refresh token reuse detected"), and a family expires 30 days after the original login regardless of rotations.
 - Rate limits: `POST /oauth/device_authorization` 30/min per IP, `POST /oauth/token` 120/min per IP → `429` with `{"error":"slow_down","error_description":"too many token requests","retry_after":N}` and a `Retry-After` header. Failed token attempts are audit-sampled to at most one `oauth.token` failure row per IP per minute (issuance/revocation are always audited).
 - Pending device requests live in process memory (single-instance), so a restart cancels in-flight logins.
+
+## Built-in OIDC Provider
+
+Relay's built-in **OIDC Provider** turns it into an OpenID Connect authorization
+server backed by local accounts. The full guide is
+[oidc-provider.md](./oidc-provider.md). This section summarizes the endpoints,
+configuration, storage, admin API, and security rules covered by the code.
+
+> **Naming:** this provider is **not** the relying-party feature above. The
+> relying party (`OIDC_ISSUER`, `OIDC_AUDIENCE`, … / **Settings → Enterprise
+> SSO**, `/admin/settings` `oidc_config` / `oidc_policies`) validates tokens
+> from an *external* IdP for `/v1/*` and dashboard SSO. The provider issues
+> tokens for *local* users and has its own config, clients, and admin API. Both
+> can coexist.
+
+### Public endpoints
+
+| Endpoint | Method | Behavior |
+| --- | --- | --- |
+| `/.well-known/openid-configuration` | `GET` | Discovery document: issuer, authorization/token/userinfo/jwks/revocation URLs, `response_types_supported: ["code"]`, `id_token_signing_alg_values_supported: ["ES256"]`, scopes, claims, `grant_types_supported: ["authorization_code","refresh_token"]`, auth methods `client_secret_basic`/`client_secret_post`/`none`, PKCE `S256` only. |
+| `/oauth/jwks` · `/.well-known/jwks.json` | `GET` | All stored ES256 public JWKs; `cache-control: public, max-age=300`. |
+| `/oauth/authorize` | `GET` | Validates `client_id`/registered `redirect_uri` (hard `400` on mismatch), `response_type=code`, scopes (`openid` required, supported, client-allowed), mandatory PKCE (`code_challenge` 43–128 `[A-Za-z0-9_-]`, method `S256`); requires a local session (else redirects to `/login?return_to=…`); renders consent. Post-validation failures redirect to the registered URI with `error`, `error_description`, `state`. |
+| `/oauth/authorize/decision` | `POST` | `request_id` + `decision` (`allow`/`approve` or `deny`; form or JSON). Requires the same user's local session; stored request expires after 10 min. Allow redirects with single-use `code` + `state`; deny redirects with `error=access_denied` + `state`. |
+| `/oauth/token` | `POST` | Shared with device flow (120/min per IP). Provider grants: `authorization_code` (client auth, code bound to client + `redirect_uri` + PKCE, single-use atomic consumption, 10-min TTL) and `refresh_token` (rotation in a family, replay revokes the family). Device `device_code` and device refresh grants continue to work. Returns `access_token`, `token_type`, `expires_in`, `id_token`, `refresh_token`, `scope`. |
+| `/oauth/revoke` | `POST` | In addition to device-flow tokens, revokes a provider refresh token's whole family. |
+| `/oauth/userinfo` | `GET`/`POST` | Bearer access token (or form/JSON `access_token` on `POST`) → `sub`, `email`, `email_verified: false`, `name`, `preferred_username`, `groups`, `roles`. Validates signature/exp/issuer/`token_use=access` and an active user. |
+| `/login` | `GET`/`POST` | Local login page/handler; accepts `email`, `username`, or `identifier` + `password`; JSON or form; sets HttpOnly `relay_user_session` cookie; redirects to `return_to` (same-origin relative paths only) or `/account`. 30/min per IP. |
+| `/logout` | `POST` | Destroys the local session, clears the cookie, redirects to `/login` (or JSON). |
+| `/register` | `GET`/`POST` | Registration page/handler; optional `invite` query/`invite_token`; enforces registration mode, domain lists, invite rules; rate-limited 10/min per IP. |
+| `/waitlist` | `POST` | Public waitlist request (`email`, optional `name`, `reason`); only when `allow_public_waitlist`; rejects `blocked_email_domains` (`403 domain_blocked`); 30/min per IP; returns `202` pending (or `201` with an invite if auto-approved and the domain is allowed/allowlist is empty). |
+| `/account` | `GET` | Account page (or JSON `{ok:true,user}`), requires a local session. |
+
+When the provider is disabled (`POST /admin/oidc-provider/config
+{"enabled":false}`), discovery/JWKS return `404` with `provider_disabled`,
+authorize returns `404`, provider token grants (`authorization_code` /
+`refresh_token`) return `400 invalid_request` ("provider is disabled"), and
+userinfo returns `401 invalid_token`. Device-flow grants on the shared token
+endpoint are unaffected.
+
+### Scopes, claims, keys, and tokens
+
+- **Scopes:** `openid profile email groups offline_access`; `openid` required.
+- **Claims:** `sub` (user ID), `email`, `email_verified` (always `false`),
+  `name`, `preferred_username`, `groups`, `roles` (array of role slug).
+  Token payloads add `iss`, `aud` (client ID), `iat`, `exp`, `scope`,
+  `token_use` (`id`/`access`); ID tokens add `auth_time` and optional `nonce`.
+- **Signing keys:** ES256 (ECDSA P-256) via WebCrypto; auto-generated on first
+  use, `kid = sha256(x.y)` first 16 hex chars, private JWK encrypted with
+  `ROUTER_ENCRYPTION_KEY` when set. JWKS publishes every stored ES256 key, and
+  verification accepts the matching `kid` (falling back to all keys). No admin
+  rotate endpoint exists; changing the encryption key generates a new signing
+  key while old public keys stay published.
+- **Token lifetimes (defaults, configurable):** ID token 3600 s, access token
+  3600 s, refresh token 2592000 s, refresh family 2592000 s, authorization
+  code 600 s, local session 28800 s.
+- **PKCE:** mandatory `S256` for all clients. **Client auth:** confidential
+  clients default, using HTTP Basic or `client_secret_post` (secret stored as
+  SHA-256 hash, returned once); public clients send `client_id` only and must
+  not send a secret.
+- **Refresh rotation:** every refresh rotates; replay of a rotated token
+  revokes the whole family (`invalid_grant`, reuse detected); disabled/deleted
+  users revoke their family; `POST /oauth/revoke` revokes the family.
+
+### Local accounts, roles, groups, registration, invites, waitlist
+
+- **Tables:** `users` (unique lowercase email, optional username/display name,
+  Argon2id password hash via `Bun.password`, `role_id`, `status`
+  `active|disabled`, `last_login_at`), `roles` (unique `slug`, `name`,
+  `description`, `admin` flag, `permissions[]`; seeded `admin` with
+  `permissions: ["*"]` and `member`), `groups` and `user_groups` (group names
+  emitted in the `groups` claim), `invites`, `waitlist_entries`,
+  `oidc_clients`, `oidc_authorization_requests`, `oidc_authorization_codes`,
+  `oidc_refresh_tokens`, `user_sessions`, `oidc_provider_keys`. Provider config
+  and registration policy are stored in `settings` (`oidc_provider_config`,
+  `registration_policy`). Tables are created automatically on both SQLite and
+  PostgreSQL.
+- **Passwords:** 8–256 characters, Argon2id. **No email verification or email
+  delivery**; `email_verified` is always `false`.
+- **Sessions:** hashed opaque token in `relay_user_session` (HttpOnly,
+  SameSite=Lax, path `/`, `Secure` when `COOKIE_SECURE`/trusted proxy HTTPS),
+  TTL `session_ttl_sec`; changing a password or disabling a user deletes the
+  user's sessions; roles/status are re-read per request.
+- **Admin authorization:** a user whose role has `admin: true` and status
+  `active` can authenticate to `/admin` with `relay_user_session` (in addition
+  to the dashboard `rc_session` cookie, master key, admin-scope client key,
+  and OIDC relying-party admin principals).
+- **Provider config defaults:** `enabled: true`; `issuer: null` (uses
+  `PUBLIC_URL`/request origin; explicit issuer must be an HTTPS origin, HTTP
+  only for loopback dev hosts, no path/query/fragment/credentials); TTLs above.
+  `POST /admin/oidc-provider/config` does partial updates. Token minting,
+  discovery, and userinfo all use the configured issuer.
+- **Registration policy defaults:** `mode: "invite_only"` (modes `open`,
+  `invite_only`, `waitlist`, `closed`), empty `allowed_email_domains` and
+  `blocked_email_domains`, `default_role_id: null` (falls back to `member`),
+  empty `default_group_ids`, `allow_public_waitlist: true`,
+  `auto_approve_waitlist: false`.
+- **Order of checks without an invite:** `closed` → blocked domain → allowed
+  domain list (if non-empty) → `invite_only` → `waitlist` (202 pending, or 201
+  with an auto-approved invite) → `open` (creates active user with defaults and
+  signs in). Error codes: `registration_closed`, `domain_blocked`,
+  `domain_not_allowed`, `invite_required`, `email_taken` (409), `invalid_*`,
+  `rate_limited` (429).
+- **Invites:** token `relay-invite-…` shown once (hash stored), optional email
+  binding, default 7-day expiry (admin API 1–365 days), default `max_uses: 1`
+  (1–100), role/group overrides (absent role falls back to policy default
+  role; groups come from the invite). **Invites bypass mode and domain
+  restrictions**, not the duplicate-email check. Status `active`/`revoked`/
+  `expired`/`exhausted`.
+- **Waitlist:** public endpoint gated by `allow_public_waitlist`, idempotent
+  per email, rejects `blocked_email_domains` (`403 domain_blocked`). Optional
+  auto-approval issues a 7-day single-use invite with policy default
+  role/groups only when `allowed_email_domains` is empty or matches; otherwise
+  stays pending. Admin approval issues an invite for the waitlisted email
+  (optional `role_id`/`group_ids` override); rejection is final; only pending
+  entries can be deleted.
+- **Rate limits (fixed window per IP per minute, in-process):** `POST /login`
+  30, `POST /register` 10, `POST /waitlist` 30, `POST /oauth/token` 120
+  (shared with device flow), `POST /oauth/device_authorization` 30.
+
+### Admin API (identity/provider)
+
+All under `/admin`, requiring admin auth; responses `{ok:true,…}` or
+`{ok:false,error:{code,message}}`; admin mutations are audited (`oidc.*`).
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET/POST /admin/oidc-provider/config` | Read/partial-update `{config}`: `enabled`, `issuer` (`null` or http(s) URL), `id_token_ttl_sec`, `access_token_ttl_sec`, `refresh_token_ttl_sec`, `refresh_family_lifetime_sec`, `auth_code_ttl_sec`, `session_ttl_sec`. `400 invalid_config` on validation errors. |
+| `GET/POST /admin/registration-policy` | Read/partial-update `{policy}`: `mode`, `allowed_email_domains`, `blocked_email_domains`, `default_role_id`, `default_group_ids`, `allow_public_waitlist`, `auto_approve_waitlist`. `400 invalid_policy`. |
+| `GET /admin/users` · `POST /admin/users` | List `{users}` or create (`email`, `password`, optional `username`, `display_name`, `role_id`, `group_ids`, `status`); `201 {user}`. Errors `invalid_*`, `email_taken` (409). |
+| `GET/PATCH/DELETE /admin/users/:id` | Read `{user}`, partial update (`email`, `username`, `display_name`, `role_id`, `status`, `password`, `group_ids`), or delete. Last active admin protected (`409 last_admin`). Hash never returned. |
+| `GET/POST /admin/roles` · `PATCH/DELETE /admin/roles/:id` | List/create (`slug`, `name`, `description`, `admin`, `permissions`) and update/delete. Slug immutable (`400 slug_immutable`), seeded `admin`/`member` protected (`409 system_role`), `409 role_in_use`, last-admin protection (`409 last_admin`), `409 role_exists`. |
+| `GET/POST /admin/groups` · `PATCH/DELETE /admin/groups/:id` | List/create (`name`, `description`) and update/delete; `PATCH` accepts `member_ids` array of existing user IDs; `409 group_exists`. |
+| `GET/POST /admin/invites` · `DELETE /admin/invites/:id` | List `{invites}` (no token/hash), create (`email?`, `role_id?`, `group_ids?`, `expires_in_days?`, `max_uses?`) → `201 {invite, token, accept_url, invite_url}` token shown once, revoke (`{invite}`). |
+| `GET /admin/waitlist?status=` · `PATCH/DELETE /admin/waitlist/:id` | List entries (optional `pending`/`approved`/`rejected`); `PATCH {decision:"approve"\|"reject", role_id?, group_ids?}` (approve returns `{entry, invite, token, accept_url, invite_url}`; `409 already_decided`, `400 invalid_decision`); `DELETE` only pending (`409 not_pending`). |
+| `GET/POST /admin/oidc-clients` · `GET/PATCH/DELETE /admin/oidc-clients/:id` | List/create/read/update/delete clients. Create: `name`, `redirect_uris` (1–20 exact http(s) URLs, no credentials/fragment), optional `client_id` (`3–64` `[A-Za-z0-9._-]`; auto `relay-<hex>`), `post_logout_redirect_uris`, `scopes` (supported, must include `openid`), `confidential` (default true), `enabled` (default true) → `201 {client, client_secret?}` (secret once). `PATCH` cannot change `confidential` (`400 confidential_immutable`). Views expose `has_secret`, never hashes. |
+| `POST /admin/oidc-clients/:id/rotate-secret` | Issue a new client secret (returned once), store its hash, mark client confidential. |
+
+### Safety and security summary
+
+- Last active administrator cannot be deleted, disabled, or demoted
+  (`409 last_admin`); seeded `admin`/`member` roles cannot be deleted and the
+  admin role cannot lose `admin`.
+- Invite tokens, client secrets, authorization codes, refresh tokens, local
+  session tokens, and device codes are stored hashed; plaintext is returned
+  only once at issuance. Provider JWKS exposes public JWKs only.
+- Redirect URIs are exact-match and must be http(s) with a hostname, no
+  credentials, no fragment; unknown clients/unregistered redirects never
+  redirect. `return_to` only allows same-origin relative paths.
+- Authorization requests are 10-minute single-use and bound to the user
+  session; codes are single-use and bound to client + redirect URI + PKCE;
+  refresh replay revokes the family.
+- Run behind HTTPS with `PUBLIC_URL`, `COOKIE_SECURE`/`TRUST_PROXY`, and
+  `ROUTER_ENCRYPTION_KEY`. There is **no email verification**; invites,
+  waitlist approvals, and admin-created users are the trust boundary.
+- Global security headers (CSP, `X-Frame-Options: DENY`, `nosniff`,
+  `Referrer-Policy: no-referrer`, `Permissions-Policy`) and CORS middleware
+  apply to provider pages too; provider pages have no third-party scripts or
+  `localStorage` tokens.
 
 ## Claude Desktop deployment guide
 
@@ -446,14 +621,24 @@ All under `/admin`, protected by the session cookie, master key, or an admin-sco
 | `GET /admin/bootstrap-config` | Read Desktop 3P bootstrap config, `/desktop/bootstrap` endpoint, and minimal local bootstrap snippet. |
 | `POST /admin/bootstrap-config` | Save bootstrap config (credential kind, models, base URL, token rotation; token returned once). |
 | `POST /admin/bootstrap-config/test` | Test as device: optional `{token}`; runs the same token check + profile build as `GET /desktop/bootstrap` and returns `{ok, status, tokenAccepted, profileKeys, modelCount, credentialKind, baseUrl, warnings}`. |
-| `GET /admin/backups` | List snapshots (`{backups, dir, retentionCount, restoreHint}`), newest first; no absolute paths. |
-| `POST /admin/backups` | Create an online `VACUUM INTO` snapshot (optional `{label}`); integrity-checked and retention-pruned. |
+| `GET /admin/backups` | List snapshots (`{backups, dir, retentionCount, restoreHint}`), newest first; no absolute paths. Returns `backups: []` on PostgreSQL. |
+| `POST /admin/backups` | Create an online `VACUUM INTO` snapshot (optional `{label}`); integrity-checked and retention-pruned. On PostgreSQL returns an unsupported error with `pg_dump`/managed-backup/PITR guidance. |
 | `DELETE /admin/backups/:name` | Delete one snapshot by file name (validated; `400` on traversal/invalid names, `404` if missing). |
 | `GET /admin/enterprise-policy` | Read enterprise policy + derived Claude Code/Desktop managed settings + endpoint. |
 | `POST /admin/enterprise-policy` | Validate & save enterprise policy (`{policy}` or raw object). |
 | `DELETE /admin/enterprise-policy` | Reset enterprise policy to empty. |
+| `GET/POST /admin/oidc-provider/config` | Read or partially update built-in OIDC Provider config (`enabled`, `issuer`, token/code/session TTLs). |
+| `GET/POST /admin/registration-policy` | Read or partially update registration policy (`mode`, domain allow/block lists, default role/groups, waitlist toggles). |
+| `GET /admin/users` · `POST /admin/users` | List or create local accounts (`email`, `password`, optional `username`, `display_name`, `role_id`, `group_ids`, `status`). |
+| `GET/PATCH/DELETE /admin/users/:id` | Read, update (including password/role/groups/status), or delete a local account; last active admin protected (`409 last_admin`). |
+| `GET/POST /admin/roles` · `PATCH/DELETE /admin/roles/:id` | List/create/update/delete roles; system roles protected, slug immutable, role in use / exists conflicts. |
+| `GET/POST /admin/groups` · `PATCH/DELETE /admin/groups/:id` | List/create/update/delete groups; `PATCH` replaces membership with `member_ids`. |
+| `GET/POST /admin/invites` · `DELETE /admin/invites/:id` | List invites, create one (token returned once with `accept_url`), or revoke one. |
+| `GET /admin/waitlist?status=` · `PATCH/DELETE /admin/waitlist/:id` | List waitlist entries; approve (issues an invite) or reject; delete pending entries. |
+| `GET/POST /admin/oidc-clients` · `GET/PATCH/DELETE /admin/oidc-clients/:id` | List/create/read/update/delete OIDC clients (secret returned once at create; `confidential` immutable via PATCH). |
+| `POST /admin/oidc-clients/:id/rotate-secret` | Issue a new client secret (returned once) and mark the client confidential. |
 
-All admin data lives behind `/admin/*` and requires a session cookie (7 days) or the master key header.
+All admin data lives behind `/admin/*` and requires a session cookie (7 days), a local `relay_user_session` cookie for an active admin-role local user, the master key header, or an admin-scope/OIDC-admin credential.
 
 ## Docker
 
@@ -472,6 +657,30 @@ docker run -p 4000:4000 \
 ```
 
 The image exposes port `4000`, persists SQLite under `/data`, and includes a `/readyz` healthcheck that honors `PORT` (the probe verifies the database is readable and writable, not just that the process is up). A `docker-compose.yml` is included (`ROUTER_MASTER_KEY=… docker compose up --build`); compose requires `ROUTER_MASTER_KEY` and fails fast if it is unset instead of starting with a temporary key. Compose passes through the documented environment variables (reading values from your shell or a `.env` file next to `docker-compose.yml`), gives the container a 20 s stop grace period for graceful shutdown, and hardens the runtime: read-only root filesystem, `tmpfs: /tmp`, `no-new-privileges`, `cap_drop: ALL`, and JSON-file log rotation (`max-size 10m`, `max-file 3`). Mount the named volume at `/data` (the only writable path besides `/tmp`) or `/readyz` will return `503`.
+
+### PostgreSQL Compose
+
+`docker-compose.postgres.yml` runs PostgreSQL 16 (Alpine) plus Relay:
+
+```bash
+export ROUTER_MASTER_KEY=$(openssl rand -hex 24)
+export ROUTER_ENCRYPTION_KEY=$(openssl rand -hex 32)
+docker compose -f docker-compose.postgres.yml up --build
+```
+
+- `postgres` service: `POSTGRES_USER`/`POSTGRES_PASSWORD`/`POSTGRES_DB` (defaults
+  `relay`/`relay`/`relay`), named volume `relay-pgdata` at
+  `/var/lib/postgresql/data`, `pg_isready` health check, `no-new-privileges`,
+  log rotation.
+- `relay` service: `depends_on: postgres: service_healthy`, receives
+  `DATABASE_URL` (default `postgres://relay:relay@postgres:5432/relay`) and the
+  documented tuning variables, keeps the hardened runtime (read-only root,
+  `cap_drop: ALL`, `no-new-privileges`), and mounts tmpfs `/tmp` and `/data`
+  (no database on disk; `/data` only satisfies startup's `DATA_DIR` creation).
+  Its health check polls `/readyz` (PostgreSQL `BEGIN`/`ROLLBACK` probe).
+
+See [postgres.md](./postgres.md) for the full PostgreSQL guide, backups with
+`pg_dump`, and caveats.
 
 CI builds the image and smoke-tests a container under those same restrictions — it polls `/readyz` until ready, then `docker stop`s it and asserts exit code `0` (graceful shutdown).
 
@@ -527,18 +736,54 @@ fast-fail busy timeout, plus a write-access check on `DATA_DIR`); otherwise it
 returns `503` with `checks: {database, writable}` and an `error`. Docker's
 `HEALTHCHECK` (image and compose) and the CI smoke test poll `/readyz`.
 
+### PostgreSQL mode
+
+When `DATABASE_URL` is set, online SQLite backups are unavailable:
+
+- `GET /admin/backups` returns `backups: []`.
+- `POST /admin/backups` (and `bun run scripts/backup.ts`) fails with
+  `online SQLite backups are not available in PostgreSQL mode; use pg_dump or
+  your database service's managed backup/PITR` (HTTP `501` through the admin
+  API). `DELETE /admin/backups/:name` returns `404`.
+- Use `pg_dump`/`pg_restore` (or plain `pg_dump`/`psql`), managed backups, or
+  PITR. Stop or drain writers before a restore and confirm `/readyz` returns
+  `200` afterward.
+- `/readyz` probes `SELECT 1` and a writable transaction (`BEGIN` +
+  `ROLLBACK`) without a `DATA_DIR` check (there is no local database file;
+  startup still creates `DATA_DIR`).
+- Periodic maintenance skips `PRAGMA wal_checkpoint(PASSIVE)` /
+  `PRAGMA optimize`; graceful shutdown skips `PRAGMA wal_checkpoint(TRUNCATE)`.
+- Each Relay process uses one PostgreSQL connection (`max: 1`) behind the
+  synchronous worker bridge. Persistent data is shared across processes that
+  point at the same database, but in-process caches and state (catalog,
+  settings/pricing/key resolver/spend caches, response cache, breakers,
+  provider cooldowns, device-flow pending state, OIDC signing-key cache,
+  in-process rate-limit buckets) remain per instance. `REDIS_URL`/`VALKEY_URL`
+  still share only the model catalog and per-key rate-limit counters.
+- Schema, idempotent column migrations, and indexes are applied automatically
+  at startup. There is no built-in SQLite → PostgreSQL data import.
+- Full guide, including the worker bridge, SQL translation, performance notes,
+  and gated integration test: [postgres.md](./postgres.md).
+
 ## Project layout
 
 ```
 src/
   index.ts          Bun.serve + Hono wiring, health/ready/metrics, shutdown
   config.ts         env + generated master key
-  db.ts             bun:sqlite schema + lightweight column migrations
+  db.ts             datastore facade: SQLite schema/migrations or PostgreSQL bridge
+  sql-dialect.ts    SQLite→PostgreSQL SQL translation + PostgreSQL schema DDL
+  pg-sync-bridge.ts synchronous worker bridge (SharedArrayBuffer + Atomics) to Bun.SQL
+  pg-worker.ts      Bun.SQL worker with a single PostgreSQL connection
   store.ts          providers, settings, logs, stats, timeseries
   keys.ts           client keys, scopes, budgets
-  auth.ts           /v1 key auth + dashboard session
+  auth.ts           /v1 key auth + dashboard/local-user admin session
   provider-keys.ts  per-provider key pools + rotation/cooldown
-  secrets.ts        AES-256-GCM encryption for provider keys
+  secrets.ts        AES-256-GCM encryption for provider keys and stored secrets
+  oidc-provider.ts  built-in OIDC Provider core (keys, JWTs, sessions, grants)
+  oidc-provider-db.ts   provider schema, config, users/groups/roles/clients/invites/waitlist
+  oidc-provider-crypto.ts  base64url, Argon2id passwords, ES256 JWT sign/verify
+  oidc-provider-pages.ts   login/register/consent/account/error pages
   breaker.ts        per-provider circuit breakers
   concurrency.ts    global in-flight semaphore
   state.ts          optional Valkey/Redis shared state
@@ -563,7 +808,9 @@ src/
   routes/v1.ts      /v1/models, /v1/messages, count_tokens
   routes/openai.ts  /v1/chat/completions (OpenAI ingress)
   openai-translate.ts  OpenAI ⇄ Anthropic helpers
-  routes/oauth.ts   device flow, token/refresh/revoke, /device page
+  routes/oauth.ts   device flow + shared token/refresh/revoke (provider grants), /device page
+  routes/oidc-provider.ts   discovery, JWKS, authorize/consent, login/logout/account, register/waitlist, userinfo
+  routes/admin-oidc.ts      /admin/users|groups|roles|invites|waitlist|oidc-clients|registration-policy|oidc-provider/config
   routes/admin.ts   dashboard JSON API + live log SSE + keys + bootstrap config
   routes/admin-access.ts    /admin/model-map + /admin/access/explain
   routes/admin-insights.ts  /admin/onboarding + /admin/stats/breakdown
@@ -586,16 +833,17 @@ src/
 - **Response cache** is off by default (`RESPONSE_CACHE_TTL_MS=0`), applies only to non-streaming requests, is scoped per client key so tenants never share entries, and is bypassed for requests that include server-side `web_search` tools (they have side effects). Streaming responses are not cached.
 - **Request-class routing** reads `x-claude-code-request-class` (or `x-request-class`). If a class is mapped in Settings but the target model is hidden or outside the key's allow-list, the request falls back to the originally requested model rather than bypassing policy.
 - **Prometheus metrics** are in-process counters/gauge snapshots since startup (they reset on restart): `relay_client_requests_total{model,status}` (one per client request) vs `relay_upstream_attempts_total{provider,model,status}` (every retry and fallback attempt), `relay_inflight_requests`, `relay_concurrency_rejected_total`, `relay_stream_errors_total{kind}`, `relay_stream_bytes_total{direction}`, `relay_request_duration_seconds` (histogram with `model` and `stream` labels), `relay_cache_entries`, `relay_cache_bytes`, and `relay_circuit_breaker_state` / `relay_circuit_breaker_failures`. Scrape `/metrics` from your monitoring system and set `METRICS_TOKEN` to require auth.
-- **Multi-instance:** with `REDIS_URL`/`VALKEY_URL` set, the model catalog and per-key RPM counters are shared across replicas. Everything else — SQLite logs, budgets/spend, client/provider key tables, response cache, circuit breakers and concurrency slots — is still per-instance; run a single writer or point replicas at a shared database volume, and expect spend/quota accounting to be per-replica.
+- **Multi-instance:** with `REDIS_URL`/`VALKEY_URL` set, the model catalog and per-key RPM counters are shared across replicas. With SQLite, everything else — logs, budgets/spend, client/provider key tables, response cache, circuit breakers and concurrency slots — is per-instance on the local file; run a single writer or point replicas at a shared database volume, and expect spend/quota accounting to be per-replica. With PostgreSQL (`DATABASE_URL`) persistent tables (providers, keys, logs, spend ledger, local accounts, OIDC provider state, sessions) are shared, but in-process caches and state remain per instance (catalog/settings/pricing/key resolver/spend caches, response cache, breakers, provider cooldowns, device-flow pending state, OIDC signing-key cache, in-process rate-limit buckets), so key changes can take up to 30 s to propagate to other replicas and quotas are cached briefly per process. Each Relay process holds one PostgreSQL connection (`max: 1`) through the synchronous bridge; see [postgres.md](./postgres.md).
 - **Resilience semantics:** retries apply only before a stream starts (429/5xx/network), with full-jitter backoff; a provider that keeps failing trips its breaker after the threshold, and a half-open probe is allowed after the cooldown. Client aborts (499) are never retried or counted against the breaker.
 - **Key pools:** pooled keys are used for both upstream requests and `/models` discovery; a 401/403/429 quarantines that key for 60s. Provider health/cooldown state is in-process, so a restart clears cooldowns.
 - **Upstream vs. router auth errors:** the router's own key failure says `invalid x-api-key`. When an *upstream provider* rejects its key (HTTP 401), the router now returns a `502` `authentication_error` naming that provider (trying other fallbacks first) instead of forwarding the provider's `Invalid 'Authorization' header or token.` body, so it isn't confused with your `ROUTER_MASTER_KEY`.
 - **Provider `Test connection`** sends a minimal authenticated request (with a bogus model), because some providers — Command Code included — serve `/models` publicly. A bad key now shows as `API key rejected (HTTP 401)` instead of a false OK.
 - **Command Code key:** create a Provider API key in Studio → API keys (`https://commandcode.ai/settings/keys`). A CLI login/session token (`user…`) will 401 on `/messages` and `/chat/completions`. `COMMANDCODE_API_KEY` only seeds the default `Command Code` provider when it has no stored key; a credential saved in the dashboard always wins on restart, so startup can never replace it with a stale env value. `user…` tokens are ignored for seeding.
-- **Encryption at rest:** set `ROUTER_ENCRYPTION_KEY` (`openssl rand -hex 32`) to encrypt provider keys and settings-backed secrets (bootstrap static key, bootstrap token, `OIDC_CLIENT_SECRET`) with AES-256-GCM. Existing plaintext keys keep working and are encrypted on next edit; rotating the key makes old ciphertext unreadable, so update those credentials after a rotation. Startup (`store.warnAboutSecretEncryption`) reports plaintext provider credentials and settings secrets by **count and setting name only** — it never logs secret values — and warns when stored ciphertext cannot be decrypted because the key is missing.
+- **Encryption at rest:** set `ROUTER_ENCRYPTION_KEY` (`openssl rand -hex 32`) to encrypt provider keys, settings-backed secrets (bootstrap static key, bootstrap token, `OIDC_CLIENT_SECRET`), and the built-in OIDC Provider signing key's private JWK (`oidc_provider_keys.private_jwk_encrypted`) with AES-256-GCM. Existing plaintext keys keep working and are encrypted on next edit; rotating the key makes old ciphertext unreadable, so update those credentials after a rotation. For the OIDC Provider signing key, an undecryptable private JWK causes a new signing key to be generated (old public keys stay in JWKS so previously issued tokens still verify). Startup (`store.warnAboutSecretEncryption`) reports plaintext provider credentials and settings secrets by **count and setting name only** — it never logs secret values — and warns when stored ciphertext cannot be decrypted because the key is missing.
 - **Performance and caches:** settings, provider list, pricing, and request-class maps are cached in-process (set them via the dashboard/API so the cache invalidates). Client-key resolution is cached by secret prefix for 30 s and invalidated locally on every key create/update/revoke/rotate; budget spend is cached for 5 s and updated incrementally as requests are logged. Response-cache entries are capped by count and bytes, metrics cardinality is capped, and SQLite uses a bounded page cache with selective indexes only. Rollups (`log_rollups`, `key_usage_rollups`) are maintained incrementally by inserts and pruning, so stats/timeseries queries stay cheap.
-- **Graceful shutdown:** `SIGTERM`/`SIGINT` stop accepting connections, drain in-flight requests, checkpoint the SQLite WAL, then exit (10s force cap). Bun is PID 1 under Docker, so this works with `docker stop`.
-- Provider API keys are stored in the local SQLite database. Treat `data/` as sensitive and mount a private volume in Docker. Client API keys are stored only as SHA-256 hashes plus a prefix.
+- **Graceful shutdown:** `SIGTERM`/`SIGINT` stop accepting connections, drain in-flight requests, checkpoint the SQLite WAL (skipped on PostgreSQL), close the database/bridge, then exit (10s force cap). Bun is PID 1 under Docker, so this works with `docker stop`.
+- Provider API keys are stored in the local SQLite database (or PostgreSQL when `DATABASE_URL` is set). Treat `data/` / database dumps as sensitive and mount a private volume in Docker. Client API keys are stored only as SHA-256 hashes plus a prefix.
+- **Built-in OIDC Provider storage and secrets:** local accounts (Argon2id password hashes), roles, groups, invites (token hashes), waitlist, OIDC clients (secret hashes), authorization requests/codes, refresh-token families, local sessions (token hashes), and ES256 signing keys are stored in the same database (`roles`, `users`, `groups`, `user_groups`, `invites`, `waitlist_entries`, `oidc_clients`, `oidc_authorization_requests`, `oidc_authorization_codes`, `oidc_refresh_tokens`, `user_sessions`, `oidc_provider_keys`). Provider config and registration policy are in `settings`. There is no email delivery/verification (`email_verified` is always `false`), and invite/waitlist tokens are shown once. See [oidc-provider.md](./oidc-provider.md).
 - Streaming fallback applies only to the initial upstream response (429/5xx before the stream starts); once bytes are flowing a stream cannot be retried mid-flight.
 
 ## Tests
@@ -613,6 +861,17 @@ Tests run with `--parallel=1` because the suites share one SQLite database
 scripts.
 
 Tests use `bunfig.toml` to preload `test/setup.ts`, which isolates each run to a temp `DATA_DIR` and forces test credentials, so they never touch your real `data/` or `.env`. CI (`.github/workflows/ci.yml`) runs typecheck, the tests/scripts typecheck, `bun test --parallel=1`, a Docker image build, and a container smoke test that waits for `/readyz` and verifies a graceful `docker stop` (exit code 0) under the hardened runtime flags.
+
+**PostgreSQL tests are gated.** `test/postgres-dialect.test.ts` covers the SQL
+translator and schema DDL without a database, and `test/pg-sync-bridge.test.ts`
+exercises the worker/bridge against `Bun.SQL`'s in-memory SQLite adapter. The
+live PostgreSQL integration test in that file is skipped by default and not
+run in CI; enable it explicitly against a disposable database:
+
+```bash
+TEST_DATABASE_URL='postgres://relay:relay@localhost:5432/relay_test' \
+  bun test test/pg-sync-bridge.test.ts
+```
 
 ### Load test
 

@@ -7,7 +7,7 @@ import { Hono } from "hono";
 import { config } from "../src/config";
 import { db } from "../src/db";
 import * as store from "../src/store";
-import { adminOps } from "../src/routes/admin-ops";
+import { adminOps, backupCreateErrorStatus } from "../src/routes/admin-ops";
 import {
   BackupError,
   checkDatabaseWritable,
@@ -15,6 +15,8 @@ import {
   deleteBackup,
   isValidBackupName,
   listBackups,
+  PG_WRITE_PROBE_SQL,
+  probePostgresWritable,
 } from "../src/backup";
 
 const BACKUP_NAME_RE = /^relay-[0-9TZ-]+-[a-z0-9]+\.sqlite$/;
@@ -170,6 +172,53 @@ describe("online SQLite backups", () => {
     }
 
     expect(checkDatabaseWritable().ok).toBe(true);
+  });
+
+  test("PostgreSQL write probe uses BEGIN READ WRITE and always rolls back", () => {
+    expect(PG_WRITE_PROBE_SQL).toBe("BEGIN READ WRITE");
+
+    const calls: string[] = [];
+    const ok = probePostgresWritable((sql) => {
+      calls.push(sql);
+    });
+    expect(ok.ok).toBe(true);
+    expect(calls).toEqual(["BEGIN READ WRITE", "ROLLBACK"]);
+
+    // A read-only standby/role rejects BEGIN READ WRITE.
+    const failedCalls: string[] = [];
+    const failed = probePostgresWritable((sql) => {
+      failedCalls.push(sql);
+      if (sql === PG_WRITE_PROBE_SQL) {
+        throw new Error("cannot execute BEGIN READ WRITE in a read-only transaction");
+      }
+    });
+    expect(failed.ok).toBe(false);
+    expect(failed.error).toContain("read-only");
+    expect(failedCalls).toEqual([PG_WRITE_PROBE_SQL]);
+
+    // If ROLLBACK fails after BEGIN succeeded, a best-effort second ROLLBACK
+    // is attempted and the probe reports failure without throwing.
+    const rollbackCalls: string[] = [];
+    const rollbackFailed = probePostgresWritable((sql) => {
+      rollbackCalls.push(sql);
+      if (sql === "ROLLBACK") throw new Error("rollback failed");
+    });
+    expect(rollbackFailed.ok).toBe(false);
+    expect(rollbackCalls).toEqual([
+      PG_WRITE_PROBE_SQL,
+      "ROLLBACK",
+      "ROLLBACK",
+    ]);
+  });
+
+  test("unsupported backup errors map to HTTP 501", () => {
+    expect(
+      backupCreateErrorStatus(new BackupError("unsupported", "not in PG")),
+    ).toBe(501);
+    expect(
+      backupCreateErrorStatus(new BackupError("invalid_label", "bad label")),
+    ).toBe(400);
+    expect(backupCreateErrorStatus(new Error("boom"))).toBe(500);
   });
 });
 

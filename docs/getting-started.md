@@ -19,6 +19,12 @@ The dashboard's **Overview → Get started** card tracks the same steps
 - A stable `ROUTER_MASTER_KEY`. If you leave it unset, Relay generates a
   temporary key and prints it at startup — fine for a smoke test, but clients
   configured with it stop working on restart.
+- **Optional:** a PostgreSQL server if you prefer it over the default SQLite
+  file — set `DATABASE_URL` and Relay creates the schema on startup (see
+  [postgres.md](./postgres.md)).
+- **Optional:** the built-in OIDC Provider is enabled by default for local
+  accounts; configuring clients/registration is covered in step 9 and
+  [oidc-provider.md](./oidc-provider.md).
 
 ## 1. Install and start
 
@@ -28,6 +34,7 @@ cp .env.example .env          # or export the vars directly
 export ROUTER_MASTER_KEY=$(openssl rand -hex 24)
 export ROUTER_ENCRYPTION_KEY=$(openssl rand -hex 32)   # recommended: encrypts stored secrets
 export COMMANDCODE_API_KEY=sk-…   # optional: seeds the default Command Code provider once
+# export DATABASE_URL=postgres://relay:relay@localhost:5432/relay   # optional: use PostgreSQL instead of SQLite
 bun run src/index.ts
 ```
 
@@ -38,6 +45,17 @@ export ROUTER_MASTER_KEY=$(openssl rand -hex 24)
 export ROUTER_ENCRYPTION_KEY=$(openssl rand -hex 32)
 docker compose up --build
 ```
+
+For PostgreSQL, use the bundled compose file instead (PostgreSQL 16 with a
+persisted volume; Relay waits for its health check and receives
+`DATABASE_URL`):
+
+```bash
+docker compose -f docker-compose.postgres.yml up --build
+```
+
+See [postgres.md](./postgres.md) for the full PostgreSQL guide, backups
+(`pg_dump` / managed backup / PITR), readiness, and caveats.
 
 Open **http://localhost:4000/** and sign in with `ROUTER_MASTER_KEY`.
 Verify the process is healthy with `GET /livez` and ready to serve traffic
@@ -51,7 +69,8 @@ Environment that matters for a first run:
 | `ROUTER_MASTER_KEY` | Master key for `/v1/*` and dashboard login. |
 | `ROUTER_ENCRYPTION_KEY` | AES-256-GCM at-rest encryption for provider keys, the bootstrap static key, the bootstrap token, and the OIDC client secret. |
 | `COMMANDCODE_API_KEY` | Seeds the default `Command Code` provider only when it has no stored key. |
-| `DATA_DIR` | SQLite location (`router.db`, plus `backups/`). Default `./data`. |
+| `DATA_DIR` | SQLite location (`router.db`, plus `backups/`). Default `./data`. In PostgreSQL mode it holds no database, but startup still creates it. |
+| `DATABASE_URL` | Optional PostgreSQL URL (`postgres://user:pass@host:5432/relay`, optional `?sslmode=require`). Unset uses SQLite. See [postgres.md](./postgres.md). |
 | `PORT` / `HOST` | Listen address. Defaults `4000` / `0.0.0.0`. |
 | `PUBLIC_URL` | Public origin (e.g. `https://relay.example.com`). Required behind a proxy for OIDC redirect URIs, device verification links, discovery metadata, and device bootstrap profiles. |
 
@@ -253,6 +272,27 @@ applies. It uses the same policy and visibility helpers as request
 enforcement, so the explanation matches `/v1/models` and `/v1/messages`
 behavior.
 
+## 9. Optional: local accounts and the built-in OIDC Provider
+
+Relay also ships a built-in **OIDC Provider** (with local users, roles, groups,
+invites, a waitlist, and registration policy) for signing users in to OIDC
+clients. It is enabled by default and configured from the dashboard **Identity**
+view or the admin API; no environment variable is required beyond `PUBLIC_URL`
+and `ROUTER_ENCRYPTION_KEY`.
+
+Quick check that discovery responds:
+
+```bash
+curl -s http://localhost:4000/.well-known/openid-configuration | head -c 300
+```
+
+Full walkthrough (client creation, registration policy, invites/waitlist,
+PKCE token flow, security notes): [oidc-provider.md](./oidc-provider.md).
+
+> This is separate from the external-IdP **relying party** feature
+> (**Settings → Enterprise SSO**, `OIDC_ISSUER`/`OIDC_AUDIENCE`) used for
+> Claude Desktop `external-idp` and dashboard SSO.
+
 ## Optional hardening before real traffic
 
 - Set `ROUTER_ENCRYPTION_KEY`; startup warns when stored secrets are plaintext
@@ -263,10 +303,17 @@ behavior.
   `LOG_MAX_ROWS`).
 - Schedule backups (`POST /admin/backups` or `bun run scripts/backup.ts`) —
   see [Reference → Backups and readiness](./reference.md#backups-and-readiness).
+  On PostgreSQL these SQLite snapshots are unavailable; use `pg_dump` or
+  managed backups/PITR (see [postgres.md](./postgres.md#backups-sqlite-only)).
+- If you use the built-in OIDC Provider, keep registration `invite_only` until
+  you intend otherwise, review the registration policy, and remember there is
+  no email verification (see [oidc-provider.md](./oidc-provider.md#security-notes)).
 
 ## Where to next
 
 - [README](../README.md) — full API, env vars, dashboard and admin API.
 - [docs/claude-desktop-mdm.md](./claude-desktop-mdm.md) — Claude Desktop / MDM rollout.
+- [docs/oidc-provider.md](./oidc-provider.md) — built-in OIDC Provider, local accounts, registration policy, clients.
+- [docs/postgres.md](./postgres.md) — running Relay on PostgreSQL.
 - [docs/troubleshooting.md](./troubleshooting.md) — status code and symptom matrix.
 - [docs/planned-features.md](./planned-features.md) — implementation status.

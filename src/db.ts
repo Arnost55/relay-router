@@ -1,19 +1,67 @@
 import { Database } from "bun:sqlite";
 import { config } from "./config";
+import { createPgBridge } from "./pg-sync-bridge";
+import {
+  POSTGRES_COLUMN_MIGRATIONS,
+  POSTGRES_INDEX_SQL,
+  POSTGRES_SCHEMA_SQL,
+} from "./sql-dialect";
 
-export const db = new Database(config.dbPath, { create: true });
+/**
+ * Datastore facade.
+ *
+ * Default (no DATABASE_URL): a real bun:sqlite `Database` instance (all
+ * PRAGMAs/schema/migrations below are unchanged). Its synchronous methods —
+ * query().get()/all()/run(), run(), exec(), transaction(), close() — already
+ * match the facade, so call sites keep using bun:sqlite directly.
+ *
+ * DATABASE_URL set: PostgreSQL via Bun.SQL in a Worker thread, exposed through
+ * the same synchronous API by PgSyncBridge. SQL is translated from the
+ * SQLite-style statements used across the codebase (see sql-dialect.ts).
+ */
 
-db.exec("PRAGMA journal_mode = WAL;");
-db.exec("PRAGMA synchronous = NORMAL;");
-db.exec("PRAGMA busy_timeout = 5000;");
-// Bounded-but-useful memory/IO settings.
-db.exec("PRAGMA cache_size = -16384;"); // 16 MB page cache
-db.exec("PRAGMA temp_store = MEMORY;");
-db.exec("PRAGMA mmap_size = 67108864;"); // 64 MB
-db.exec("PRAGMA journal_size_limit = 67108864;"); // cap WAL at 64 MB
-db.exec("PRAGMA wal_autocheckpoint = 1000;");
+export type DbDialect = "sqlite" | "postgres";
 
-db.exec(`
+export interface DbRunResult {
+  changes: number;
+  lastInsertRowid: number | bigint;
+}
+
+export interface DbStatement<T = unknown, P extends unknown[] = unknown[]> {
+  get(...params: P): T | null;
+  all(...params: P): T[];
+  run(...params: P): DbRunResult;
+}
+
+export interface DbFacade {
+  readonly dialect: DbDialect;
+  query<T = any, P extends unknown[] = any[]>(sql: string): DbStatement<T, P>;
+  run(sql: string, params?: unknown[]): DbRunResult;
+  exec(sql: string): void;
+  transaction<Args extends unknown[], R>(
+    fn: (...args: Args) => R,
+  ): (...args: Args) => R;
+  close(): void;
+}
+
+/* -------------------------------------------------------------------------- */
+/* SQLite (default, unchanged behavior)                                       */
+/* -------------------------------------------------------------------------- */
+
+function createSqliteDb(dbPath: string): DbFacade {
+  const sqlite = new Database(dbPath, { create: true });
+
+  sqlite.exec("PRAGMA journal_mode = WAL;");
+  sqlite.exec("PRAGMA synchronous = NORMAL;");
+  sqlite.exec("PRAGMA busy_timeout = 5000;");
+  // Bounded-but-useful memory/IO settings.
+  sqlite.exec("PRAGMA cache_size = -16384;"); // 16 MB page cache
+  sqlite.exec("PRAGMA temp_store = MEMORY;");
+  sqlite.exec("PRAGMA mmap_size = 67108864;"); // 64 MB
+  sqlite.exec("PRAGMA journal_size_limit = 67108864;"); // cap WAL at 64 MB
+  sqlite.exec("PRAGMA wal_autocheckpoint = 1000;");
+
+  sqlite.exec(`
   CREATE TABLE IF NOT EXISTS providers (
     id          TEXT PRIMARY KEY,
     name        TEXT NOT NULL,
@@ -146,52 +194,52 @@ db.exec(`
 
 `);
 
-/** Add a column to an existing table if a prior schema didn't have it. */
-function ensureColumn(table: string, column: string, ddl: string): void {
-  const columns = db.query(`PRAGMA table_info(${table})`).all() as {
-    name: string;
-  }[];
-  if (!columns.some((c) => c.name === column)) {
-    db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+  /** Add a column to an existing table if a prior schema didn't have it. */
+  function ensureColumn(table: string, column: string, ddl: string): void {
+    const columns = sqlite.query(`PRAGMA table_info(${table})`).all() as {
+      name: string;
+    }[];
+    if (!columns.some((c) => c.name === column)) {
+      sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+    }
   }
-}
 
-ensureColumn("logs", "key_id", "key_id TEXT");
-ensureColumn("logs", "key_name", "key_name TEXT");
-ensureColumn("logs", "error_body", "error_body TEXT");
-ensureColumn("logs", "cost_usd", "cost_usd REAL NOT NULL DEFAULT 0");
-ensureColumn("logs", "cached", "cached INTEGER NOT NULL DEFAULT 0");
-ensureColumn("logs", "request_id", "request_id TEXT");
-ensureColumn("logs", "principal_sub", "principal_sub TEXT");
-ensureColumn("logs", "principal_email", "principal_email TEXT");
-ensureColumn("logs", "principal_groups", "principal_groups TEXT");
-ensureColumn("logs", "policy_name", "policy_name TEXT");
-ensureColumn(
-  "providers",
-  "priority",
-  "priority INTEGER NOT NULL DEFAULT 100",
-);
-ensureColumn(
-  "api_keys",
-  "denied_models",
-  "denied_models TEXT NOT NULL DEFAULT '[]'",
-);
-ensureColumn("api_keys", "budget_usd", "budget_usd REAL NOT NULL DEFAULT 0");
-ensureColumn(
-  "api_keys",
-  "budget_period",
-  "budget_period TEXT NOT NULL DEFAULT 'monthly'",
-);
-ensureColumn(
-  "api_keys",
-  "config_delivery",
-  "config_delivery INTEGER NOT NULL DEFAULT 0",
-);
-ensureColumn("api_keys", "rpm", "rpm INTEGER NOT NULL DEFAULT 0");
+  ensureColumn("logs", "key_id", "key_id TEXT");
+  ensureColumn("logs", "key_name", "key_name TEXT");
+  ensureColumn("logs", "error_body", "error_body TEXT");
+  ensureColumn("logs", "cost_usd", "cost_usd REAL NOT NULL DEFAULT 0");
+  ensureColumn("logs", "cached", "cached INTEGER NOT NULL DEFAULT 0");
+  ensureColumn("logs", "request_id", "request_id TEXT");
+  ensureColumn("logs", "principal_sub", "principal_sub TEXT");
+  ensureColumn("logs", "principal_email", "principal_email TEXT");
+  ensureColumn("logs", "principal_groups", "principal_groups TEXT");
+  ensureColumn("logs", "policy_name", "policy_name TEXT");
+  ensureColumn(
+    "providers",
+    "priority",
+    "priority INTEGER NOT NULL DEFAULT 100",
+  );
+  ensureColumn(
+    "api_keys",
+    "denied_models",
+    "denied_models TEXT NOT NULL DEFAULT '[]'",
+  );
+  ensureColumn("api_keys", "budget_usd", "budget_usd REAL NOT NULL DEFAULT 0");
+  ensureColumn(
+    "api_keys",
+    "budget_period",
+    "budget_period TEXT NOT NULL DEFAULT 'monthly'",
+  );
+  ensureColumn(
+    "api_keys",
+    "config_delivery",
+    "config_delivery INTEGER NOT NULL DEFAULT 0",
+  );
+  ensureColumn("api_keys", "rpm", "rpm INTEGER NOT NULL DEFAULT 0");
 
-// Indexes must come after column migrations so older databases don't fail on
-// missing columns. Keep only selective indexes (each costs a write per row).
-db.exec(`
+  // Indexes must come after column migrations so older databases don't fail on
+  // missing columns. Keep only selective indexes (each costs a write per row).
+  sqlite.exec(`
   DROP INDEX IF EXISTS idx_logs_id;
   DROP INDEX IF EXISTS idx_logs_ok;
   DROP INDEX IF EXISTS idx_logs_status;
@@ -209,3 +257,78 @@ db.exec(`
   DROP INDEX IF EXISTS idx_sessions_token;
   CREATE INDEX IF NOT EXISTS idx_sessions_expires ON dashboard_sessions(expires_at);
 `);
+
+  // Native bun:sqlite already matches the facade API; only `dialect` is added
+  // so callers (backup/index) can branch without touching the hot path.
+  Object.defineProperty(sqlite, "dialect", {
+    value: "sqlite" satisfies DbDialect,
+    enumerable: true,
+    configurable: true,
+  });
+  return sqlite as unknown as DbFacade;
+}
+
+/* -------------------------------------------------------------------------- */
+/* PostgreSQL (DATABASE_URL set)                                              */
+/* -------------------------------------------------------------------------- */
+
+function createPostgresDb(databaseUrl: string): DbFacade {
+  const bridge = createPgBridge({ url: databaseUrl, adapter: "postgres" });
+  try {
+    // No SQLite PRAGMAs in PostgreSQL mode; schema + idempotent migrations.
+    bridge.exec(POSTGRES_SCHEMA_SQL);
+    for (const migration of POSTGRES_COLUMN_MIGRATIONS) {
+      bridge.exec(migration);
+    }
+    bridge.exec(POSTGRES_INDEX_SQL);
+  } catch (err) {
+    bridge.close();
+    throw err;
+  }
+
+  const query = <T = any, P extends unknown[] = any[]>(
+    sql: string,
+  ): DbStatement<T, P> => ({
+    get: (...params: P): T | null => {
+      const rows = bridge.all(sql, params as unknown[]);
+      return (rows[0] as T | undefined) ?? null;
+    },
+    all: (...params: P): T[] => bridge.all(sql, params as unknown[]) as T[],
+    run: (...params: P): DbRunResult => bridge.run(sql, params as unknown[]),
+  });
+
+  return {
+    dialect: "postgres",
+    query,
+    run: (sql: string, params: unknown[] = []): DbRunResult =>
+      bridge.run(sql, params),
+    exec: (sql: string): void => bridge.exec(sql),
+    transaction<Args extends unknown[], R>(
+      fn: (...args: Args) => R,
+    ): (...args: Args) => R {
+      return (...args: Args): R => {
+        bridge.exec("BEGIN");
+        try {
+          const result = fn(...args);
+          bridge.exec("COMMIT");
+          return result;
+        } catch (err) {
+          try {
+            bridge.exec("ROLLBACK");
+          } catch {
+            /* ignore rollback failure, rethrow original error */
+          }
+          throw err;
+        }
+      };
+    },
+    close: (): void => bridge.close(),
+  };
+}
+
+export const db: DbFacade = config.databaseUrl
+  ? createPostgresDb(config.databaseUrl)
+  : createSqliteDb(config.dbPath);
+
+/* Kept for callers that only need to know the active datastore. */
+export const dbDialect: DbDialect = db.dialect;

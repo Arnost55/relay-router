@@ -1,0 +1,125 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: relay-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-relay}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-relay}
+      POSTGRES_DB: ${POSTGRES_DB:-relay}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER:-relay}\" -d \"$${POSTGRES_DB:-relay}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  relay:
+    build: .
+    image: relay:local
+    container_name: relay
+    ports:
+      - "4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Required: compose fails fast instead of starting with a temporary key.
+      ROUTER_MASTER_KEY: ${ROUTER_MASTER_KEY:?ROUTER_MASTER_KEY is required}
+      ROUTER_ENCRYPTION_KEY: ${ROUTER_ENCRYPTION_KEY:-}
+      COMMANDCODE_API_KEY: ${COMMANDCODE_API_KEY:-}
+      COMMANDCODE_BASE_URL: ${COMMANDCODE_BASE_URL:-https://api.commandcode.ai/provider/v1}
+      # PostgreSQL datastore (schema is created/migrated on startup).
+      DATABASE_URL: ${DATABASE_URL:-postgres://relay:relay@postgres:5432/relay}
+      # DATA_DIR is still required by config startup (mkdir) and holds no DB
+      # in PostgreSQL mode; /data is a tmpfs below so the rootfs stays read-only.
+      DATA_DIR: /data
+      PORT: 4000
+      HOST: 0.0.0.0
+      MODEL_CACHE_TTL_MS: ${MODEL_CACHE_TTL_MS:-60000}
+      # Governance & safety
+      MAX_BODY_BYTES: ${MAX_BODY_BYTES:-10485760}
+      MAX_MESSAGES: ${MAX_MESSAGES:-1000}
+      UPSTREAM_TIMEOUT_MS: ${UPSTREAM_TIMEOUT_MS:-120000}
+      RATE_LIMIT_RPM: ${RATE_LIMIT_RPM:-0}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-30}
+      LOG_MAX_ROWS: ${LOG_MAX_ROWS:-0}
+      AUDIT_MAX_ROWS: ${AUDIT_MAX_ROWS:-50000}
+      # Cost & caching
+      RESPONSE_CACHE_TTL_MS: ${RESPONSE_CACHE_TTL_MS:-0}
+      RESPONSE_CACHE_MAX_ENTRIES: ${RESPONSE_CACHE_MAX_ENTRIES:-1000}
+      RESPONSE_CACHE_MAX_BYTES: ${RESPONSE_CACHE_MAX_BYTES:-33554432}
+      # Resilience & concurrency
+      MAX_CONCURRENT_REQUESTS: ${MAX_CONCURRENT_REQUESTS:-0}
+      RETRY_ATTEMPTS: ${RETRY_ATTEMPTS:-2}
+      RETRY_BASE_MS: ${RETRY_BASE_MS:-250}
+      BREAKER_FAILURE_THRESHOLD: ${BREAKER_FAILURE_THRESHOLD:-5}
+      BREAKER_COOLDOWN_MS: ${BREAKER_COOLDOWN_MS:-30000}
+      # Shared state (multi-instance)
+      REDIS_URL: ${REDIS_URL:-}
+      VALKEY_URL: ${VALKEY_URL:-}
+      # Hardening
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      LOGIN_MAX_FAILURES: ${LOGIN_MAX_FAILURES:-5}
+      LOGIN_WINDOW_MS: ${LOGIN_WINDOW_MS:-300000}
+      # Observability
+      METRICS_TOKEN: ${METRICS_TOKEN:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-relay}
+      OTEL_TRACES_SAMPLE_RATIO: ${OTEL_TRACES_SAMPLE_RATIO:-1}
+      # Enterprise SSO (OIDC) — can also be configured in the dashboard
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-groups}
+      OIDC_EMAIL_CLAIM: ${OIDC_EMAIL_CLAIM:-email}
+      OIDC_SCOPES: ${OIDC_SCOPES:-openid profile email}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+    restart: unless-stopped
+    stop_grace_period: 20s
+    # Hardening: immutable root filesystem; only /tmp and /data (tmpfs, no
+    # persistent local state needed with PostgreSQL) are writable. The process
+    # runs as the non-root `bun` user from the image.
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /data:rw,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "const p=process.env.PORT||4000;fetch('http://127.0.0.1:'+p+'/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  pgdata:
+    name: relay-pgdata

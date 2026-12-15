@@ -10,7 +10,8 @@ Scope decisions:
 
 - **Done:** E1 helper script · E2 OIDC SSO (API tokens + dashboard PKCE login + immutable `oid` preference) · E3 interactive device flow · E4 model discovery metadata · E5 group → model policies (allow/deny/budgets) · E6 per-user keys/sessions/attribution · E7 MDM guide + Test connection behavior · E8 central enterprise policy (managed MCP servers, skills, plugins, Claude Code settings via `/managed/settings`, **3P Desktop bootstrap config server `/desktop/bootstrap`**, + Desktop profile bundles) · E9 portable base64 desktop setup config · T1 tool pass-through · T2 server-side tools (native pass-through + gateway-side `web_search` with builtin DuckDuckGo/SearXNG/Brave/Tavily/custom providers + Auto-mode safeguards contract) · O1, O2, O3 (logs + audit + metrics + OTLP traces), O4, O5 · D1–D6 · T3 boundary doc.
 - **Done (hardening, operations & onboarding — see §7):** config-delivery capability for managed config · OAuth token-endpoint rate limits + refresh-family reuse revocation · outbound redirect/HTTPS hardening · settings-backed secret-at-rest warnings · stream correctness (idle timeout, SSE buffer cap, truncation-as-error) · key lifecycle (allowed/denied models, expiry, per-key RPM, PATCH, rotate, config delivery) · onboarding readiness (`/admin/onboarding`) · model request map (`/admin/model-map`) · access explainer (`/admin/access/explain`) · bootstrap test-as-device (`/admin/bootstrap-config/test`) · spend/blocked breakdown (`/admin/stats/breakdown`) · online backups + `/readyz` writability (`/admin/backups`, `scripts/backup.ts`) · incremental rollups · observability (client vs upstream metrics, streaming OTel spans, resumable log SSE) · durable spend ledger + cache-token pricing.
-- **Usage:** [README](../README.md) · **Deployment profiles:** [claude-desktop-mdm.md](./claude-desktop-mdm.md) · **First run:** [getting-started.md](./getting-started.md) · **Troubleshooting:** [troubleshooting.md](./troubleshooting.md).
+- **Done (datastore & identity — see §8):** optional PostgreSQL datastore (`DATABASE_URL`, automatic schema/migrations, synchronous worker bridge over Bun's built-in SQL client, `docker-compose.postgres.yml`, `pg_dump` backup guidance, gated live integration test) · built-in OIDC Provider and local accounts (discovery/JWKS, ES256 signing keys, authorization-code + mandatory PKCE, rotating refresh families with reuse detection, users/roles/groups, invites, waitlist, registration policy, OIDC clients, admin API, Identity dashboard view).
+- **Usage:** [README](../README.md) · **Deployment profiles:** [claude-desktop-mdm.md](./claude-desktop-mdm.md) · **First run:** [getting-started.md](./getting-started.md) · **OIDC Provider:** [oidc-provider.md](./oidc-provider.md) · **PostgreSQL:** [postgres.md](./postgres.md) · **Troubleshooting:** [troubleshooting.md](./troubleshooting.md).
 
 ---
 
@@ -418,3 +419,113 @@ security, correctness, and operability work.
   Redis/Valkey today.
 - **Multi-instance budgets/spend/billing:** the SQLite spend ledger and budgets
   are per-instance; there is no cross-replica ledger or billing-grade invoice.
+  PostgreSQL shares the ledger/table rows, but spend/budget and key caches are
+  still process-local for a few seconds, and there is no billing-grade invoice.
+
+---
+
+## 8. Implemented: PostgreSQL datastore & built-in OIDC Provider
+
+Both features were added after the §1–§7 roadmap items. Detailed guides:
+[postgres.md](./postgres.md) and [oidc-provider.md](./oidc-provider.md).
+
+### PostgreSQL datastore — Done
+
+- **Selection:** `DATABASE_URL` switches from SQLite (`DATA_DIR/router.db`,
+  unchanged default) to PostgreSQL (`postgres://user:pass@host:5432/relay`,
+  libpq parameters like `?sslmode=require` accepted). Startup logs the active
+  datastore with the password redacted.
+- **No new dependency, no call-site rewrite:** the codebase stays on the
+  synchronous `bun:sqlite`-shaped facade (`src/db.ts`). In PostgreSQL mode a
+  `SharedArrayBuffer`/`Atomics` bridge (`src/pg-sync-bridge.ts`) drives a Worker
+  thread (`src/pg-worker.ts`) that owns Bun's built-in `Bun.SQL` client with
+  one connection (`max: 1`), so explicit `BEGIN`/`COMMIT`/`ROLLBACK`
+  transactions share a session and queries remain synchronous.
+- **Automatic schema + migrations:** `src/sql-dialect.ts` holds PostgreSQL DDL
+  mirroring the SQLite schema (`BIGSERIAL` ids, `DOUBLE PRECISION` for
+  money/cost, same composite keys, indexes), idempotent
+  `ADD COLUMN IF NOT EXISTS` migrations, and portable OIDC Provider tables.
+  On startup Relay applies schema, migrations, and indexes.
+- **SQL translation:** `?` → `$1, $2, …` (respecting strings/identifiers/
+  comments, validating placeholder counts), scalar `MAX(0, x)` →
+  `GREATEST(0, x)`, `RETURNING id` appended for `logs`/`audit_events` inserts
+  on the `run` path so `lastInsertRowid` matches SQLite, PRAGMAs stripped and
+  SQLite WAL/optimize maintenance skipped. BigInt results normalize to numbers
+  in the safe range and decimal strings above it.
+- **Operations:** `/readyz` uses `SELECT 1` and a `BEGIN`/`ROLLBACK` write probe
+  (no `DATA_DIR` check); `docker-compose.postgres.yml` runs PostgreSQL 16 with
+  a persisted volume plus the hardened read-only Relay container. Online
+  `/admin/backups` is SQLite-only — POST returns the unsupported error with
+  `pg_dump`/managed-backup/PITR guidance, GET lists `[]`, DELETE returns `404`.
+  Each process has one connection and process-local caches/state (catalog,
+  settings/pricing/key/spend caches, response cache, breakers, cooldowns,
+  device-flow state, OIDC key cache, in-process rate-limit buckets); persistent
+  rows are shared.
+- **Tests:** `test/postgres-dialect.test.ts` (translator/schema) and
+  `test/pg-sync-bridge.test.ts` (bridge mechanics against Bun.SQL's in-memory
+  SQLite adapter; optional live PostgreSQL test gated by `TEST_DATABASE_URL`,
+  skipped by default and not run in CI).
+
+### Built-in OIDC Provider & local accounts — Done
+
+- **Provider surface:** discovery `/.well-known/openid-configuration`, JWKS at
+  `/oauth/jwks` and `/.well-known/jwks.json`, `/oauth/authorize` + consent
+  `POST /oauth/authorize/decision`, `/oauth/token` (authorization_code and
+  refresh_token grants, sharing the endpoint with the RFC 8628 device flow),
+  `/oauth/revoke`, `/oauth/userinfo`, local pages `/login`, `/logout`,
+  `/register`, `/waitlist`, `/account`.
+- **Tokens and crypto:** ES256 (ECDSA P-256) signing keys auto-generated on
+  first use and persisted in `oidc_provider_keys` (private JWK encrypted with
+  `ROUTER_ENCRYPTION_KEY` when set); multi-key public JWKS; scopes `openid
+  profile email groups offline_access`; claims `sub`, `email`,
+  `email_verified` (always false), `name`, `preferred_username`, `groups`,
+  `roles`. Mandatory PKCE `S256`; confidential clients authenticate via HTTP
+  Basic or `client_secret_post`, public clients have no secret; authorization
+  codes are single-use and bound to client + redirect URI + PKCE (10 min
+  default); refresh tokens rotate in families and replay revokes the family
+  (30-day family/token defaults); consent requests are 10-minute single-use and
+  session/user bound.
+- **Local accounts:** `users` with Argon2id passwords (`Bun.password`), unique
+  email, optional username/display name, `active`/`disabled` status; `roles`
+  with seeded `admin`/`member` and custom slugs/permissions; `groups` and
+  memberships. A local user with an admin-capable role gets `/admin` access via
+  the `relay_user_session` cookie (separate from the master/dashboard
+  `rc_session`). Sessions are hashed, expiring (8 h default), cookie
+  HttpOnly/SameSite=Lax, and invalidated on password/status changes.
+- **Registration controls:** default mode `invite_only`, also `open`,
+  `waitlist`, `closed`; allowed/blocked email domain lists; default role/groups;
+  public waitlist toggle with optional auto-approve; invite links (hashed,
+  shown-once token, optional email binding, expiry, `max_uses`, role/group
+  overrides, bypass mode/domain restrictions but not duplicate email);
+  per-IP fixed-window limits (login 30/min, register 10/min, waitlist 30/min).
+  No email delivery or email verification: invites/waitlist approvals and
+  admin-created users are the trust boundary.
+- **Admin API + dashboard:** `/admin/oidc-provider/config`,
+  `/admin/registration-policy`, `/admin/users` (+ `/:id`), `/admin/groups`,
+  `/admin/roles`, `/admin/invites`, `/admin/waitlist`,
+  `/admin/oidc-clients` (+ `/:id`, `/:id/rotate-secret`) with validation and
+  safety rules (last-admin protection `409 last_admin`, seeded roles protected
+  `409 system_role`, hashes never returned, client secrets/invite tokens shown
+  once). Dashboard **Identity** view exposes Users, Groups, Roles, Invites,
+  Waitlist, Registration & OIDC settings, and OIDC clients cards plus links to
+  the public pages.
+- **Naming / coexistence:** this is the **OP** side (Relay issues tokens for
+  local users). The existing OIDC **relying party** (`OIDC_ISSUER`, … for
+  external IdPs and dashboard SSO) is unchanged and separate; both can coexist.
+- **Tests:** `test/oidc-provider.test.ts` covers discovery/JWKS, provider
+  disable, roles/groups/users/invites/waitlist/clients admin flows, registration
+  modes/domains/invites/waitlist/auto-approve, login/sessions/admin
+  authorization/open-redirect and rate limits, authorization-code + PKCE +
+  refresh + userinfo, confidential/public client auth, error cases, consent
+  denial, revoke, and sign-out.
+
+### Remaining boundaries (explicit)
+
+- No email delivery or verification; `email_verified` is always `false`.
+- No SAML or SCIM; OIDC only.
+- No admin signing-key rotation API (keys auto-generate; JWKS is multi-key).
+- PostgreSQL live integration test is optional/gated, not in CI; no SQLite →
+  PostgreSQL data migration helper; PostgreSQL backups are external
+  (`pg_dump`/managed/PITR).
+- Multi-instance OIDC signing-key cache/rate-limit buckets and device-flow
+  state remain per process (shared database rows aside).

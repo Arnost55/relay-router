@@ -18,6 +18,15 @@ export const adminOps = new Hono();
 
 adminOps.use("*", adminAuth);
 
+/** Map backup-creation errors to HTTP statuses (unsupported dialect -> 501). */
+export function backupCreateErrorStatus(err: unknown): number {
+  if (err instanceof BackupError) {
+    if (err.code === "invalid_label") return 400;
+    if (err.code === "unsupported") return 501;
+  }
+  return 500;
+}
+
 adminOps.get("/backups", (c) => {
   return c.json({
     ok: true,
@@ -60,8 +69,32 @@ adminOps.post("/backups", async (c) => {
     const backup = createBackup({ label });
     return c.json({ ok: true, backup });
   } catch (err) {
-    if (err instanceof BackupError && err.code === "invalid_label") {
-      return c.json({ ok: false, error: { message: err.message } }, 400);
+    const status = backupCreateErrorStatus(err);
+    if (status === 400) {
+      return c.json(
+        {
+          ok: false,
+          error: {
+            message:
+              err instanceof Error ? err.message : "invalid backup label",
+          },
+        },
+        400,
+      );
+    }
+    if (status === 501) {
+      return c.json(
+        {
+          ok: false,
+          error: {
+            message:
+              err instanceof Error
+                ? err.message
+                : "online backups are not supported in this mode",
+          },
+        },
+        501,
+      );
     }
     console.error(
       "[router] backup failed:",

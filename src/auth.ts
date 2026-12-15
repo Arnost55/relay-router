@@ -5,6 +5,10 @@ import { resolveApiKey, type ResolvedAuth } from "./keys";
 import { getOidcConfig, looksLikeJwt, verifyOidcToken } from "./oidc";
 import { resolveOidcAccess } from "./policies";
 import { resolveDashboardSession } from "./store";
+import {
+  resolveLocalUserAdminSession,
+  USER_SESSION_COOKIE_NAME,
+} from "./oidc-provider";
 
 const SESSION_COOKIE = "rc_session";
 
@@ -124,6 +128,8 @@ export async function isAdmin(c: Context): Promise<boolean> {
     const session = resolveDashboardSession(cookie);
     if (session?.admin) return true;
   }
+  const userSession = getCookie(c, USER_SESSION_COOKIE_NAME);
+  if (userSession && resolveLocalUserAdminSession(userSession)) return true;
   const auth = await authenticate(c);
   return !!auth && auth.scope === "admin";
 }

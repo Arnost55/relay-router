@@ -421,6 +421,26 @@
     .ent-endpoint-row { flex-wrap: wrap; }
     .ent-endpoint-row input { flex: 1 1 100%; }
   }
+  /* ---------------------------- Identity ---------------------------- */
+  #view-identity .card { scroll-margin-top: 90px; }
+  #view-identity .identity-sub { color: var(--muted); font-size: 12.5px; margin: -6px 0 16px; }
+  .member-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px;
+    max-height: 190px; overflow: auto; padding: 10px;
+    border: 1px solid var(--border); border-radius: 10px; background: var(--bg-elev);
+  }
+  .member-grid label {
+    display: flex; align-items: center; gap: 8px; margin: 0; padding: 0;
+    font-size: 13px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--text);
+  }
+  .member-grid input[type="checkbox"],
+  #view-identity .check-row input[type="checkbox"] { width: auto; flex: 0 0 auto; }
+  #view-identity .card-title { flex-wrap: wrap; }
+  #view-identity .card-title .hint { display: block; margin-top: 2px; }
+  @media (max-width: 700px) {
+    #view-identity .card { padding: 16px; }
+    .grid-2 { grid-template-columns: 1fr; }
+  }
   /* Desktop bootstrap server (3P) */
   #boots-card .card-title { margin-bottom: 10px; }
   #boots-card .field { margin-bottom: 14px; }
@@ -1194,6 +1214,289 @@
           </div>
         </div>
       </section>
+
+      <!-- Identity -->
+      <section class="view" id="view-identity">
+        <div class="section-head">
+          <div><h2>Identity &amp; OIDC provider</h2><p>Local users, groups, roles, invites, waitlist and OIDC clients served by Relay.</p></div>
+          <button class="btn sm" id="identity-reload-btn" type="button">Reload</button>
+        </div>
+        <nav class="settings-nav" id="identity-nav" aria-label="Identity sections">
+          <a href="#identity-provider">Provider</a>
+          <a href="#identity-registration">Registration</a>
+          <a href="#identity-users">Users</a>
+          <a href="#identity-groups">Groups</a>
+          <a href="#identity-roles">Roles</a>
+          <a href="#identity-invites">Invites</a>
+          <a href="#identity-waitlist">Waitlist</a>
+          <a href="#identity-clients">OIDC clients</a>
+        </nav>
+
+        <div class="card" id="identity-provider">
+          <div class="card-title">
+            <div><h3>OIDC Provider</h3><span class="hint">Relay as an OpenID Connect provider</span></div>
+            <span class="badge" id="idp-status-badge" aria-live="polite">Loading…</span>
+          </div>
+          <p class="identity-sub">Clients discover Relay through the discovery document below. Public sign-in and registration pages are served at <span class="mono">/login</span> and <span class="mono">/register</span>.</p>
+          <div class="grid-2">
+            <div class="field">
+              <label for="idp-issuer">Issuer URL</label>
+              <div class="ent-endpoint-row">
+                <input id="idp-issuer" class="mono" type="text" readonly aria-label="OIDC issuer URL" />
+                <button class="btn sm" type="button" data-copy="idp-issuer">Copy</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="idp-discovery">Discovery URL</label>
+              <div class="ent-endpoint-row">
+                <input id="idp-discovery" class="mono" type="text" readonly aria-label="OIDC discovery document URL" />
+                <button class="btn sm" type="button" data-copy="idp-discovery">Copy</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="idp-authorize">Authorize endpoint</label>
+              <div class="ent-endpoint-row">
+                <input id="idp-authorize" class="mono" type="text" readonly aria-label="OIDC authorize endpoint URL" />
+                <button class="btn sm" type="button" data-copy="idp-authorize">Copy</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="idp-token">Token endpoint</label>
+              <div class="ent-endpoint-row">
+                <input id="idp-token" class="mono" type="text" readonly aria-label="OIDC token endpoint URL" />
+                <button class="btn sm" type="button" data-copy="idp-token">Copy</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="idp-userinfo">UserInfo endpoint</label>
+              <div class="ent-endpoint-row">
+                <input id="idp-userinfo" class="mono" type="text" readonly aria-label="OIDC userinfo endpoint URL" />
+                <button class="btn sm" type="button" data-copy="idp-userinfo">Copy</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="idp-jwks">JWKS URL</label>
+              <div class="ent-endpoint-row">
+                <input id="idp-jwks" class="mono" type="text" readonly aria-label="OIDC JWKS URL" />
+                <button class="btn sm" type="button" data-copy="idp-jwks">Copy</button>
+              </div>
+            </div>
+          </div>
+          <div class="inline-flex" style="gap:10px;flex-wrap:wrap;margin-bottom:4px">
+            <a class="btn sm" id="idp-login-link" href="/login" target="_blank" rel="noopener">Open /login</a>
+            <a class="btn sm" id="idp-register-link" href="/register" target="_blank" rel="noopener">Open /register</a>
+            <a class="btn sm" id="idp-discovery-link" href="/.well-known/openid-configuration" target="_blank" rel="noopener">Open discovery</a>
+          </div>
+          <form id="idp-config-form" novalidate style="border-top:1px solid var(--border);padding-top:16px;margin-top:14px">
+            <div class="card-title" style="margin-bottom:12px"><h3>Provider settings</h3><span class="hint">GET/POST /admin/oidc-provider/config</span></div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="idp-cfg-enabled">Provider enabled</label>
+                <div class="check-row" style="margin-top:0">
+                  <label class="switch"><input id="idp-cfg-enabled" type="checkbox" aria-label="OIDC provider enabled" /><span class="slider"></span></label>
+                  <span class="muted" style="font-size:12.5px">When disabled, discovery, authorization, token and userinfo requests are rejected.</span>
+                </div>
+              </div>
+              <div class="field">
+                <label for="idp-cfg-issuer">Issuer override (optional)</label>
+                <input id="idp-cfg-issuer" type="url" autocomplete="off" spellcheck="false" aria-describedby="idp-issuer-note" />
+                <p class="muted" id="idp-issuer-note" style="font-size:11px;margin:6px 0 0"></p>
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="field"><label for="idp-cfg-id-ttl">ID token TTL (sec)</label><input id="idp-cfg-id-ttl" type="number" min="1" max="315360000" step="1" /></div>
+              <div class="field"><label for="idp-cfg-access-ttl">Access token TTL (sec)</label><input id="idp-cfg-access-ttl" type="number" min="1" max="315360000" step="1" /></div>
+              <div class="field"><label for="idp-cfg-refresh-ttl">Refresh token TTL (sec)</label><input id="idp-cfg-refresh-ttl" type="number" min="1" max="315360000" step="1" /></div>
+              <div class="field"><label for="idp-cfg-family-ttl">Refresh family lifetime (sec)</label><input id="idp-cfg-family-ttl" type="number" min="1" max="315360000" step="1" /></div>
+              <div class="field"><label for="idp-cfg-code-ttl">Auth code TTL (sec)</label><input id="idp-cfg-code-ttl" type="number" min="1" max="315360000" step="1" /></div>
+              <div class="field"><label for="idp-cfg-session-ttl">Local session TTL (sec)</label><input id="idp-cfg-session-ttl" type="number" min="1" max="315360000" step="1" /></div>
+            </div>
+            <div class="error-text" id="idp-cfg-error" role="alert" aria-live="polite"></div>
+            <div class="inline-flex" style="gap:10px;align-items:center;flex-wrap:wrap;margin-top:6px">
+              <button class="btn primary sm" id="idp-cfg-save" type="submit">Save provider settings</button>
+              <span class="muted" id="idp-cfg-status" style="font-size:12px" aria-live="polite"></span>
+            </div>
+          </form>
+        </div>
+
+        <div class="card" id="identity-registration" style="margin-top:18px">
+          <div class="card-title"><h3>Registration restrictions</h3><span class="hint">GET/POST /admin/registration-policy</span></div>
+          <p class="identity-sub">Controls who can self-register and which defaults apply to new accounts and approved waitlist entries.</p>
+          <form id="rp-form" novalidate>
+            <div class="grid-2">
+              <div class="field">
+                <label for="rp-mode">Registration mode</label>
+                <select id="rp-mode">
+                  <option value="open">open — anyone can register</option>
+                  <option value="invite_only">invite_only — invite token required</option>
+                  <option value="waitlist">waitlist — request access via waitlist</option>
+                  <option value="closed">closed — no registration</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="rp-default-role">Default role for new users</label>
+                <select id="rp-default-role"><option value="">Default (member role)</option></select>
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="rp-allowed">Allowed email domains (one per line or comma separated)</label>
+                <textarea id="rp-allowed" rows="3" class="mono" spellcheck="false" placeholder="example.com&#10;example.org"></textarea>
+              </div>
+              <div class="field">
+                <label for="rp-blocked">Blocked email domains (one per line or comma separated)</label>
+                <textarea id="rp-blocked" rows="3" class="mono" spellcheck="false" placeholder="mailinator.com"></textarea>
+              </div>
+            </div>
+            <div class="field">
+              <label>Default groups for new users</label>
+              <div class="member-grid" id="rp-groups"><span class="faint" style="font-size:12px">Loading groups…</span></div>
+            </div>
+            <div class="check-row"><label class="inline-flex" style="font-size:13px;gap:8px"><input id="rp-allow-waitlist" type="checkbox" /> Allow public waitlist signups</label></div>
+            <div class="check-row"><label class="inline-flex" style="font-size:13px;gap:8px"><input id="rp-auto-approve" type="checkbox" /> Auto-approve waitlist entries</label></div>
+            <div class="error-text" id="rp-error" role="alert" aria-live="polite"></div>
+            <div class="inline-flex" style="margin-top:6px;gap:10px;align-items:center;flex-wrap:wrap">
+              <button class="btn primary sm" id="rp-save" type="submit">Save registration policy</button>
+              <span class="muted" id="rp-status" style="font-size:12px" aria-live="polite"></span>
+            </div>
+          </form>
+        </div>
+
+        <div class="card" id="identity-users" style="margin-top:18px">
+          <div class="card-title">
+            <div><h3>Users</h3><span class="hint">local accounts, roles and groups</span></div>
+            <div class="filters">
+              <input id="identity-users-search" type="search" placeholder="Search users…" aria-label="Search users" />
+              <button class="btn sm" id="identity-users-refresh" type="button">Refresh</button>
+              <button class="btn primary sm" id="identity-add-user-btn" type="button">New user</button>
+            </div>
+          </div>
+          <div class="error-text" id="identity-users-error" role="alert" aria-live="polite"></div>
+          <div class="table-wrap"><table aria-label="Users">
+            <thead><tr><th scope="col">User</th><th scope="col">Role</th><th scope="col">Groups</th><th scope="col">Status</th><th scope="col">Last login</th><th scope="col"><span class="hidden">Actions</span></th></tr></thead>
+            <tbody id="identity-users-body"><tr><td colspan="6"><div class="skeleton" style="width:55%"></div></td></tr></tbody>
+          </table></div>
+        </div>
+
+        <div class="card" id="identity-groups" style="margin-top:18px">
+          <div class="card-title">
+            <div><h3>Groups</h3><span class="hint">group membership</span></div>
+            <div class="filters">
+              <button class="btn sm" id="identity-groups-refresh" type="button">Refresh</button>
+              <button class="btn primary sm" id="identity-add-group-btn" type="button">New group</button>
+            </div>
+          </div>
+          <div class="error-text" id="identity-groups-error" role="alert" aria-live="polite"></div>
+          <div class="table-wrap"><table aria-label="Groups">
+            <thead><tr><th scope="col">Name</th><th scope="col">Description</th><th scope="col">Members</th><th scope="col"><span class="hidden">Actions</span></th></tr></thead>
+            <tbody id="identity-groups-body"><tr><td colspan="4"><div class="skeleton" style="width:55%"></div></td></tr></tbody>
+          </table></div>
+        </div>
+
+        <div class="card" id="identity-roles" style="margin-top:18px">
+          <div class="card-title">
+            <div><h3>Roles</h3><span class="hint">admin flags and permissions</span></div>
+            <div class="filters">
+              <button class="btn sm" id="identity-roles-refresh" type="button">Refresh</button>
+              <button class="btn primary sm" id="identity-add-role-btn" type="button">New role</button>
+            </div>
+          </div>
+          <div class="error-text" id="identity-roles-error" role="alert" aria-live="polite"></div>
+          <div class="table-wrap"><table aria-label="Roles">
+            <thead><tr><th scope="col">Slug</th><th scope="col">Name</th><th scope="col">Description</th><th scope="col">Admin</th><th scope="col">Permissions</th><th scope="col"><span class="hidden">Actions</span></th></tr></thead>
+            <tbody id="identity-roles-body"><tr><td colspan="6"><div class="skeleton" style="width:55%"></div></td></tr></tbody>
+          </table></div>
+        </div>
+
+        <div class="card" id="identity-invites" style="margin-top:18px">
+          <div class="card-title">
+            <div><h3>Invites</h3><span class="hint">invite tokens are shown once</span></div>
+            <div class="filters">
+              <button class="btn sm" id="identity-invites-refresh" type="button">Refresh</button>
+              <button class="btn primary sm" id="identity-add-invite-btn" type="button">New invite</button>
+            </div>
+          </div>
+          <div class="banner info hidden" id="identity-invite-callout">
+            <div style="flex:1;min-width:200px">
+              <strong>New invite token</strong> — <span id="identity-invite-meta">Copy it now; it will not be shown again.</span>
+              <div class="ent-endpoint-row" style="margin-top:8px">
+                <input id="identity-invite-token" class="mono" type="text" readonly aria-label="New invite token" />
+                <button class="btn sm" type="button" data-copy="identity-invite-token">Copy token</button>
+              </div>
+              <div class="ent-endpoint-row" style="margin-top:8px">
+                <input id="identity-invite-url" class="mono" type="text" readonly aria-label="Invite accept URL" />
+                <button class="btn sm" type="button" data-copy="identity-invite-url">Copy link</button>
+                <button class="btn sm" type="button" id="identity-invite-dismiss">Dismiss</button>
+              </div>
+            </div>
+          </div>
+          <div class="error-text" id="identity-invites-error" role="alert" aria-live="polite"></div>
+          <div class="table-wrap"><table aria-label="Invites">
+            <thead><tr><th scope="col">Email</th><th scope="col">Role</th><th scope="col">Groups</th><th scope="col" class="num">Used</th><th scope="col">Expires</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col"><span class="hidden">Actions</span></th></tr></thead>
+            <tbody id="identity-invites-body"><tr><td colspan="8"><div class="skeleton" style="width:55%"></div></td></tr></tbody>
+          </table></div>
+        </div>
+
+        <div class="card" id="identity-waitlist" style="margin-top:18px">
+          <div class="card-title">
+            <div><h3>Waitlist</h3><span class="hint">approve to issue an invite</span></div>
+            <div class="filters">
+              <select id="identity-waitlist-filter" aria-label="Waitlist status filter">
+                <option value="pending" selected>Pending</option>
+                <option value="approved">Approved</option>
+                <option value="rejected">Rejected</option>
+                <option value="">All statuses</option>
+              </select>
+              <button class="btn sm" id="identity-waitlist-refresh" type="button">Refresh</button>
+            </div>
+          </div>
+          <div class="banner info hidden" id="identity-waitlist-callout">
+            <div style="flex:1;min-width:200px">
+              <strong>Invite issued from waitlist</strong> — <span id="identity-waitlist-meta">Copy it now; it will not be shown again.</span>
+              <div class="ent-endpoint-row" style="margin-top:8px">
+                <input id="identity-waitlist-token" class="mono" type="text" readonly aria-label="Waitlist invite token" />
+                <button class="btn sm" type="button" data-copy="identity-waitlist-token">Copy token</button>
+              </div>
+              <div class="ent-endpoint-row" style="margin-top:8px">
+                <input id="identity-waitlist-url" class="mono" type="text" readonly aria-label="Waitlist invite accept URL" />
+                <button class="btn sm" type="button" data-copy="identity-waitlist-url">Copy link</button>
+                <button class="btn sm" type="button" id="identity-waitlist-dismiss">Dismiss</button>
+              </div>
+            </div>
+          </div>
+          <div class="error-text" id="identity-waitlist-error" role="alert" aria-live="polite"></div>
+          <div class="table-wrap"><table aria-label="Waitlist entries">
+            <thead><tr><th scope="col">Email</th><th scope="col">Name</th><th scope="col">Reason</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col"><span class="hidden">Actions</span></th></tr></thead>
+            <tbody id="identity-waitlist-body"><tr><td colspan="6"><div class="skeleton" style="width:55%"></div></td></tr></tbody>
+          </table></div>
+        </div>
+
+        <div class="card" id="identity-clients" style="margin-top:18px">
+          <div class="card-title">
+            <div><h3>OIDC clients</h3><span class="hint">applications signing in with Relay</span></div>
+            <div class="filters">
+              <button class="btn sm" id="identity-clients-refresh" type="button">Refresh</button>
+              <button class="btn primary sm" id="identity-add-client-btn" type="button">New client</button>
+            </div>
+          </div>
+          <div class="banner info hidden" id="identity-client-secret-callout">
+            <div style="flex:1;min-width:200px">
+              <strong>Client secret</strong> — <span id="identity-client-secret-meta">Copy it now; it will not be shown again.</span>
+              <div class="ent-endpoint-row" style="margin-top:8px">
+                <input id="identity-client-secret" class="mono" type="text" readonly aria-label="New client secret" />
+                <button class="btn sm" type="button" data-copy="identity-client-secret">Copy secret</button>
+                <button class="btn sm" type="button" id="identity-client-secret-dismiss">Dismiss</button>
+              </div>
+              <p class="muted" id="identity-client-secret-hint" style="font-size:11px;margin:8px 0 0">Redirect URIs configured on the client must match exactly what the application sends to /oauth/authorize. If the secret is lost, use Rotate secret on the client row.</p>
+            </div>
+          </div>
+          <div class="error-text" id="identity-clients-error" role="alert" aria-live="polite"></div>
+          <div class="table-wrap"><table aria-label="OIDC clients">
+            <thead><tr><th scope="col">Name</th><th scope="col">Client ID</th><th scope="col">Type</th><th scope="col">Redirect URIs</th><th scope="col">Scopes</th><th scope="col">Enabled</th><th scope="col"><span class="hidden">Actions</span></th></tr></thead>
+            <tbody id="identity-clients-body"><tr><td colspan="7"><div class="skeleton" style="width:55%"></div></td></tr></tbody>
+          </table></div>
+        </div>
+      </section>
     </main>
   </div>
 </div>
@@ -1227,6 +1530,7 @@ const ICONS = {
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
   menu: '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>',
   building: '<rect width="16" height="20" x="4" y="2" rx="2"/><path d="M9 22v-4h6v4"/><path d="M8 6h.01"/><path d="M12 6h.01"/><path d="M16 6h.01"/><path d="M8 10h.01"/><path d="M12 10h.01"/><path d="M16 10h.01"/><path d="M8 14h.01"/><path d="M12 14h.01"/><path d="M16 14h.01"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
 };
 function svg(name, size = 18) {
   return '<svg class="icon" aria-hidden="true" focusable="false" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + (ICONS[name] || '') + '</svg>';
@@ -1240,6 +1544,7 @@ const NAV = [
   { id: 'logs', label: 'Logs', icon: 'scroll', title: 'Request logs', sub: 'Live traffic stream' },
   { id: 'analytics', label: 'Analytics', icon: 'activity', title: 'Analytics', sub: 'Requests, errors and latency over time' },
   { id: 'enterprise', label: 'Enterprise', icon: 'building', title: 'Enterprise', sub: 'Managed MCP servers, skills and Claude settings' },
+  { id: 'identity', label: 'Identity', icon: 'users', title: 'Identity', sub: 'Users, groups, roles, invites, waitlist and OIDC provider' },
   { id: 'settings', label: 'Settings', icon: 'settings', title: 'Settings', sub: 'Fallbacks and connection' },
 ];
 
@@ -1430,6 +1735,7 @@ function setView(id) {
   if (id === 'logs') loadLogs();
   if (id === 'analytics') loadAnalytics();
   if (id === 'enterprise') loadEnterprisePolicy();
+  if (id === 'identity') loadIdentity();
   if (id === 'settings') loadSettings();
 }
 
@@ -4650,6 +4956,1391 @@ $('#boots-rotate').addEventListener('click', () => withBusy($('#boots-rotate'), 
   if (!ok) return;
   await submitBootstrapConfig(true);
 }, 'Rotating…'));
+
+/* =========================================================================
+   Identity (local users, groups, roles, invites, waitlist, OIDC clients)
+   ========================================================================= */
+const IDENTITY_TTL_FIELDS = ['id_token_ttl_sec', 'access_token_ttl_sec', 'refresh_token_ttl_sec', 'refresh_family_lifetime_sec', 'auth_code_ttl_sec', 'session_ttl_sec'];
+const IDENTITY_TTL_LABELS = {
+  id_token_ttl_sec: 'ID token TTL',
+  access_token_ttl_sec: 'Access token TTL',
+  refresh_token_ttl_sec: 'Refresh token TTL',
+  refresh_family_lifetime_sec: 'Refresh family lifetime',
+  auth_code_ttl_sec: 'Auth code TTL',
+  session_ttl_sec: 'Local session TTL',
+};
+const IDENTITY_TTL_INPUTS = {
+  id_token_ttl_sec: 'idp-cfg-id-ttl',
+  access_token_ttl_sec: 'idp-cfg-access-ttl',
+  refresh_token_ttl_sec: 'idp-cfg-refresh-ttl',
+  refresh_family_lifetime_sec: 'idp-cfg-family-ttl',
+  auth_code_ttl_sec: 'idp-cfg-code-ttl',
+  session_ttl_sec: 'idp-cfg-session-ttl',
+};
+const IDENTITY_DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+const IDENTITY_SUPPORTED_SCOPES = ['openid', 'profile', 'email', 'groups', 'offline_access'];
+const identityState = {
+  config: null,
+  policy: null,
+  users: [],
+  groups: [],
+  roles: [],
+  invites: [],
+  waitlist: [],
+  clients: [],
+  errors: {},
+  loaded: false,
+};
+let identitySeq = 0;
+let identityDataSeq = 0;
+let identityWaitlistSeq = 0;
+
+function identityErr(id, msg) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = msg || '';
+}
+function identitySetError(key, elId, msg) {
+  identityState.errors[key] = msg || '';
+  identityErr(elId, msg || '');
+}
+function identityParseList(raw) {
+  return String(raw == null ? '' : raw).split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+}
+function identityParseLines(raw) {
+  return String(raw == null ? '' : raw).split(/[\r\n]+/).map((s) => s.trim()).filter(Boolean);
+}
+function identityParseDomains(raw) {
+  const list = identityParseList(raw).map((s) => s.toLowerCase());
+  const out = [];
+  for (const domain of list) {
+    if (domain.includes('@')) throw new Error('Domain must not include "@": ' + domain);
+    if (!IDENTITY_DOMAIN_RE.test(domain)) throw new Error('Invalid domain: ' + domain);
+    if (!out.includes(domain)) out.push(domain);
+  }
+  return out;
+}
+function identityParseInt(raw, label, min, max) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!/^-?\d+$/.test(s)) throw new Error(label + ' must be a whole number');
+  const n = Number(s);
+  if (!Number.isSafeInteger(n)) throw new Error(label + ' must be a whole number');
+  if (n < min || n > max) throw new Error(label + ' must be between ' + min + ' and ' + max);
+  return n;
+}
+function identityParsePermissions(raw) {
+  const text = String(raw == null ? '' : raw).trim();
+  if (!text) return [];
+  if (text.charAt(0) === '[') {
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error('Permissions JSON is invalid');
+    }
+    if (!Array.isArray(parsed) || parsed.some((x) => typeof x !== 'string' || !x.trim())) {
+      throw new Error('Permissions must be a JSON array of non-empty strings');
+    }
+    return parsed.map((x) => x.trim());
+  }
+  return text.split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
+}
+function identityNormalizeIssuer(raw) {
+  const trimmed = String(raw == null ? '' : raw).trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  if (trimmed.length > 2048) throw new Error('Issuer is too long');
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Issuer must be a valid absolute URL');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('Issuer must use http or https');
+  if (parsed.username || parsed.password) throw new Error('Issuer must not include credentials');
+  return trimmed;
+}
+function identityValidateRedirectUris(list, label, min) {
+  if (list.length < min) throw new Error(label + ' must contain at least ' + min + ' URL(s)');
+  if (list.length > 20) throw new Error(label + ' may contain at most 20 URLs');
+  for (const value of list) {
+    if (value.length > 2048) throw new Error(label + ' contains an overly long URL');
+    let u;
+    try {
+      u = new URL(value);
+    } catch {
+      throw new Error(label + ' contains an invalid URL: ' + value);
+    }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error(label + ' URLs must use http or https');
+    if (!u.hostname) throw new Error(label + ' URLs must include a hostname');
+    if (u.username || u.password) throw new Error(label + ' URLs must not include credentials');
+    if (value.includes('#')) throw new Error(label + ' URLs must not include a fragment');
+  }
+  return list;
+}
+function identityRoleName(id) {
+  const r = (identityState.roles || []).find((x) => x.id === id);
+  return r ? r.name : (id || '—');
+}
+function identityGroupNames(ids) {
+  const list = Array.isArray(ids) ? ids : [];
+  return list.map((id) => {
+    const g = (identityState.groups || []).find((x) => x.id === id);
+    return g ? g.name : id;
+  });
+}
+function identityUserLabel(id) {
+  const u = (identityState.users || []).find((x) => x.id === id);
+  if (!u) return id;
+  return u.display_name || u.username || u.email || id;
+}
+function identityBadge(status) {
+  const s = String(status || '').toLowerCase();
+  const live = s === 'active' || s === 'approved' || s === 'enabled';
+  return '<span class="badge' + (live ? ' live' : '') + '">' + esc(s || 'unknown') + '</span>';
+}
+function identityCheckedGroupIds(root) {
+  const scope = root || document;
+  return $$('[data-group-id]', scope).filter((el) => el.checked).map((el) => el.dataset.groupId);
+}
+function identityGroupChecksHtml(selectedIds) {
+  const selected = new Set(Array.isArray(selectedIds) ? selectedIds : []);
+  const groups = identityState.groups || [];
+  if (!groups.length) return '<span class="faint" style="font-size:12px">No groups yet.</span>';
+  return groups.map((g) =>
+    '<label><input type="checkbox" data-group-id="' + esc(g.id) + '"' + (selected.has(g.id) ? ' checked' : '') + ' /> <span>' + esc(g.name) + '</span></label>'
+  ).join('');
+}
+function identityRoleOptionsHtml(selectedId, includeNone) {
+  let html = includeNone ? '<option value="">Default (member)</option>' : '';
+  const roles = identityState.roles || [];
+  html += roles.map((r) =>
+    '<option value="' + esc(r.id) + '"' + (r.id === selectedId ? ' selected' : '') + '>' + esc(r.name) + ' (' + esc(r.slug) + ')' + (r.admin ? ' · admin' : '') + '</option>'
+  ).join('');
+  if (selectedId && !roles.some((r) => r.id === selectedId)) {
+    html += '<option value="' + esc(selectedId) + '" selected>' + esc(selectedId) + '</option>';
+  }
+  return html;
+}
+
+/* ------------------------------ Provider config ------------------------------ */
+function identityEffectiveIssuer() {
+  const c = identityState.config || {};
+  const raw = typeof c.issuer === 'string' ? c.issuer.trim().replace(/\/+$/, '') : '';
+  return raw || location.origin;
+}
+function renderProviderOverview() {
+  const c = identityState.config || {};
+  const enabled = c.enabled !== false;
+  const badge = document.getElementById('idp-status-badge');
+  if (badge) {
+    badge.textContent = enabled ? 'enabled' : 'disabled';
+    badge.className = 'badge' + (enabled ? ' live' : '');
+  }
+  const base = identityEffectiveIssuer();
+  const origin = location.origin;
+  const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+  setVal('idp-issuer', base);
+  setVal('idp-discovery', origin + '/.well-known/openid-configuration');
+  setVal('idp-authorize', base + '/oauth/authorize');
+  setVal('idp-token', base + '/oauth/token');
+  setVal('idp-userinfo', base + '/oauth/userinfo');
+  setVal('idp-jwks', base + '/oauth/jwks');
+  const note = document.getElementById('idp-issuer-note');
+  if (note) {
+    note.textContent = c.issuer
+      ? 'Issuer override is set; discovery and endpoints use this value.'
+      : 'Uses the request origin (location.origin).';
+  }
+  const setHref = (id, href) => { const el = document.getElementById(id); if (el) el.href = href; };
+  setHref('idp-login-link', origin + '/login');
+  setHref('idp-register-link', origin + '/register');
+  setHref('idp-discovery-link', origin + '/.well-known/openid-configuration');
+}
+function fillProviderConfigForm(cfg) {
+  const c = cfg && typeof cfg === 'object' ? cfg : {};
+  const enabledEl = document.getElementById('idp-cfg-enabled');
+  if (enabledEl) enabledEl.checked = c.enabled !== false;
+  const issuerEl = document.getElementById('idp-cfg-issuer');
+  if (issuerEl) {
+    issuerEl.value = c.issuer || '';
+    issuerEl.placeholder = location.origin;
+  }
+  for (const field of IDENTITY_TTL_FIELDS) {
+    const el = document.getElementById(IDENTITY_TTL_INPUTS[field]);
+    if (el) el.value = c[field] == null ? '' : String(c[field]);
+  }
+  renderProviderOverview();
+}
+async function loadIdentityProviderConfig(seq) {
+  try {
+    const data = await api('/admin/oidc-provider/config');
+    if (seq !== identitySeq) return;
+    identityState.config = (data && data.config) || null;
+    identityState.errors.config = '';
+    fillProviderConfigForm(identityState.config || {});
+  } catch (e) {
+    if (e && e.silent) return;
+    if (seq !== identitySeq) return;
+    const msg = (e && e.message) || 'Failed to load provider config';
+    identityState.errors.config = msg;
+    identityErr('idp-cfg-error', msg);
+    const badge = document.getElementById('idp-status-badge');
+    if (badge) { badge.textContent = 'Unavailable'; badge.className = 'badge'; }
+  }
+}
+
+/* ---------------------------- Registration policy ---------------------------- */
+function renderPolicyRoleSelect(selectedId) {
+  const sel = document.getElementById('rp-default-role');
+  if (!sel) return;
+  let html = '<option value="">Default (member role)</option>';
+  const roles = identityState.roles || [];
+  html += roles.map((r) =>
+    '<option value="' + esc(r.id) + '"' + (r.id === selectedId ? ' selected' : '') + '>' + esc(r.name) + ' (' + esc(r.slug) + ')' + (r.admin ? ' · admin' : '') + '</option>'
+  ).join('');
+  if (selectedId && !roles.some((r) => r.id === selectedId)) {
+    html += '<option value="' + esc(selectedId) + '" selected>' + esc(selectedId) + '</option>';
+  }
+  sel.innerHTML = html;
+  sel.value = selectedId || '';
+}
+function renderPolicyGroups(selectedIds) {
+  const wrap = document.getElementById('rp-groups');
+  if (!wrap) return;
+  wrap.innerHTML = identityGroupChecksHtml(selectedIds);
+}
+function fillRegistrationPolicyForm(policy) {
+  const p = policy && typeof policy === 'object' ? policy : {};
+  const modeEl = document.getElementById('rp-mode');
+  if (modeEl) modeEl.value = p.mode || 'invite_only';
+  const allowed = document.getElementById('rp-allowed');
+  if (allowed) allowed.value = (Array.isArray(p.allowed_email_domains) ? p.allowed_email_domains : []).join('\n');
+  const blocked = document.getElementById('rp-blocked');
+  if (blocked) blocked.value = (Array.isArray(p.blocked_email_domains) ? p.blocked_email_domains : []).join('\n');
+  renderPolicyRoleSelect(p.default_role_id || '');
+  renderPolicyGroups(Array.isArray(p.default_group_ids) ? p.default_group_ids : []);
+  const allowW = document.getElementById('rp-allow-waitlist');
+  if (allowW) allowW.checked = p.allow_public_waitlist !== false;
+  const autoA = document.getElementById('rp-auto-approve');
+  if (autoA) autoA.checked = !!p.auto_approve_waitlist;
+}
+function syncPolicyDependentInputs() {
+  const roleSel = document.getElementById('rp-default-role');
+  if (roleSel) renderPolicyRoleSelect(roleSel.value || '');
+  const groupWrap = document.getElementById('rp-groups');
+  if (groupWrap) {
+    const checked = $$('[data-group-id]', groupWrap).filter((i) => i.checked).map((i) => i.dataset.groupId);
+    renderPolicyGroups(checked);
+  }
+}
+async function loadIdentityRegistrationPolicy(seq) {
+  try {
+    const data = await api('/admin/registration-policy');
+    if (seq !== identitySeq) return;
+    identityState.policy = (data && data.policy) || null;
+    identityPolicyError('');
+    fillRegistrationPolicyForm(identityState.policy || {});
+  } catch (e) {
+    if (e && e.silent) return;
+    if (seq !== identitySeq) return;
+    const msg = (e && e.message) || 'Failed to load registration policy';
+    identityPolicyError(msg);
+  }
+}
+function identityPolicyError(msg) {
+  identityState.errors.policy = msg || '';
+  identityErr('rp-error', msg || '');
+}
+
+/* ------------------------------ Data fetching ------------------------------ */
+async function fetchIdentityUsers(seq) {
+  try {
+    const data = await api('/admin/users');
+    if (seq !== identityDataSeq) return;
+    identityState.users = Array.isArray(data && data.users) ? data.users : [];
+    identityState.errors.users = '';
+  } catch (e) {
+    if (e && e.silent) return;
+    if (seq !== identityDataSeq) return;
+    identityState.users = [];
+    identityState.errors.users = (e && e.message) || 'Failed to load users';
+  }
+}
+async function fetchIdentityGroups(seq) {
+  try {
+    const data = await api('/admin/groups');
+    if (seq !== identityDataSeq) return;
+    identityState.groups = Array.isArray(data && data.groups) ? data.groups : [];
+    identityState.errors.groups = '';
+  } catch (e) {
+    if (e && e.silent) return;
+    if (seq !== identityDataSeq) return;
+    identityState.groups = [];
+    identityState.errors.groups = (e && e.message) || 'Failed to load groups';
+  }
+}
+async function fetchIdentityRoles(seq) {
+  try {
+    const data = await api('/admin/roles');
+    if (seq !== identityDataSeq) return;
+    identityState.roles = Array.isArray(data && data.roles) ? data.roles : [];
+    identityState.errors.roles = '';
+  } catch (e) {
+    if (e && e.silent) return;
+    if (seq !== identityDataSeq) return;
+    identityState.roles = [];
+    identityState.errors.roles = (e && e.message) || 'Failed to load roles';
+  }
+}
+async function fetchIdentityInvites(seq) {
+  try {
+    const data = await api('/admin/invites');
+    if (seq !== identityDataSeq) return;
+    identityState.invites = Array.isArray(data && data.invites) ? data.invites : [];
+    identityState.errors.invites = '';
+  } catch (e) {
+    if (e && e.silent) return;
+    if (seq !== identityDataSeq) return;
+    identityState.invites = [];
+    identityState.errors.invites = (e && e.message) || 'Failed to load invites';
+  }
+}
+async function fetchIdentityClients(seq) {
+  try {
+    const data = await api('/admin/oidc-clients');
+    if (seq !== identityDataSeq) return;
+    identityState.clients = Array.isArray(data && data.clients) ? data.clients : [];
+    identityState.errors.clients = '';
+  } catch (e) {
+    if (e && e.silent) return;
+    if (seq !== identityDataSeq) return;
+    identityState.clients = [];
+    identityState.errors.clients = (e && e.message) || 'Failed to load OIDC clients';
+  }
+}
+async function loadIdentityWaitlist() {
+  const seq = ++identityWaitlistSeq;
+  const filterEl = document.getElementById('identity-waitlist-filter');
+  const filter = filterEl ? filterEl.value : '';
+  try {
+    const data = await api('/admin/waitlist' + (filter ? '?status=' + encodeURIComponent(filter) : ''));
+    if (seq !== identityWaitlistSeq) return;
+    identityState.waitlist = Array.isArray(data && data.entries) ? data.entries : [];
+    identityState.errors.waitlist = '';
+  } catch (e) {
+    if (e && e.silent) return;
+    if (seq !== identityWaitlistSeq) return;
+    identityState.waitlist = [];
+    identityState.errors.waitlist = (e && e.message) || 'Failed to load waitlist';
+  }
+  if (seq !== identityWaitlistSeq) return;
+  renderWaitlistTable();
+}
+async function refreshIdentityData() {
+  const seq = ++identityDataSeq;
+  await Promise.all([
+    fetchIdentityUsers(seq),
+    fetchIdentityGroups(seq),
+    fetchIdentityRoles(seq),
+    fetchIdentityInvites(seq),
+    fetchIdentityClients(seq),
+  ]);
+  if (seq !== identityDataSeq) return;
+  renderIdentityData();
+  syncPolicyDependentInputs();
+  await loadIdentityWaitlist();
+}
+async function loadIdentity() {
+  const seq = ++identitySeq;
+  identityErr('idp-cfg-error', '');
+  identityErr('rp-error', '');
+  await Promise.all([
+    loadIdentityProviderConfig(seq),
+    loadIdentityRegistrationPolicy(seq),
+  ]);
+  if (seq !== identitySeq) return;
+  await refreshIdentityData();
+  if (seq !== identitySeq) return;
+  identityState.loaded = true;
+}
+
+function renderIdentityData() {
+  renderUsersTable();
+  renderGroupsTable();
+  renderRolesTable();
+  renderInvitesTable();
+  renderClientsTable();
+}
+
+/* ------------------------------- Table render ------------------------------- */
+function renderUsersTable() {
+  identityErr('identity-users-error', identityState.errors.users || '');
+  const body = document.getElementById('identity-users-body');
+  if (!body) return;
+  const searchEl = document.getElementById('identity-users-search');
+  const q = (searchEl ? searchEl.value : '').trim().toLowerCase();
+  const all = identityState.users || [];
+  const users = all.filter((u) => {
+    if (!q) return true;
+    const hay = [u.email, u.username, u.display_name, u.role_name, u.role_slug, u.status, (u.groups || []).join(' ')].join(' ').toLowerCase();
+    return hay.includes(q);
+  });
+  if (!users.length) {
+    body.innerHTML = '<tr><td colspan="6"><div class="empty">' + (all.length ? 'No users match your search.' : 'No users yet. Create one to let someone sign in.') + '</div></td></tr>';
+    return;
+  }
+  body.innerHTML = users.map((u) =>
+    '<tr>' +
+      '<td><div style="font-weight:500">' + esc(u.display_name || u.username || u.email) + '</div>' +
+        '<div class="faint mono" style="font-size:11.5px">' + esc(u.email) + (u.username ? ' · @' + esc(u.username) : '') + '</div></td>' +
+      '<td>' + esc(u.role_name || u.role_slug || u.role_id || '—') + (u.admin ? ' <span class="badge live">admin</span>' : '') + '</td>' +
+      '<td>' + ((u.groups || []).length ? esc((u.groups || []).join(', ')) : '<span class="faint">none</span>') + '</td>' +
+      '<td>' + identityBadge(u.status) + '</td>' +
+      '<td class="mono" style="font-size:11.5px">' + (u.last_login_at ? esc(new Date(u.last_login_at).toLocaleString()) : '<span class="faint">never</span>') + '</td>' +
+      '<td><div class="row-actions">' +
+        '<button class="btn sm" type="button" data-user-edit="' + esc(u.id) + '" aria-label="Edit user ' + esc(u.email) + '">Edit</button>' +
+        (u.status === 'active'
+          ? '<button class="btn sm" type="button" data-user-status="disabled" data-user-id="' + esc(u.id) + '" aria-label="Disable user ' + esc(u.email) + '">Disable</button>'
+          : '<button class="btn sm" type="button" data-user-status="active" data-user-id="' + esc(u.id) + '" aria-label="Enable user ' + esc(u.email) + '">Enable</button>') +
+        '<button class="btn sm danger" type="button" data-user-delete="' + esc(u.id) + '" aria-label="Delete user ' + esc(u.email) + '">Delete</button>' +
+      '</div></td>' +
+    '</tr>'
+  ).join('');
+}
+function renderGroupsTable() {
+  identityErr('identity-groups-error', identityState.errors.groups || '');
+  const body = document.getElementById('identity-groups-body');
+  if (!body) return;
+  const groups = identityState.groups || [];
+  if (!groups.length) {
+    body.innerHTML = '<tr><td colspan="4"><div class="empty">No groups yet. Create groups to assign to users, invites and registrations.</div></td></tr>';
+    return;
+  }
+  body.innerHTML = groups.map((g) => {
+    const memberNames = (g.member_ids || []).map(identityUserLabel);
+    const count = g.member_count != null ? g.member_count : memberNames.length;
+    const members = memberNames.length
+      ? '<span style="font-size:12px">' + esc(memberNames.join(', ')) + '</span>'
+      : '<span class="faint">none</span>';
+    return '<tr>' +
+      '<td><div style="font-weight:500">' + esc(g.name) + '</div></td>' +
+      '<td style="font-size:12.5px;color:var(--muted)">' + (g.description ? esc(g.description) : '<span class="faint">—</span>') + '</td>' +
+      '<td><div class="inline-flex" style="gap:8px;flex-wrap:wrap;align-items:center">' +
+        '<span class="badge">' + esc(String(count)) + ' member' + (Number(count) === 1 ? '' : 's') + '</span>' + members +
+      '</div></td>' +
+      '<td><div class="row-actions">' +
+        '<button class="btn sm" type="button" data-group-edit="' + esc(g.id) + '" aria-label="Edit group ' + esc(g.name) + '">Edit</button>' +
+        '<button class="btn sm danger" type="button" data-group-delete="' + esc(g.id) + '" aria-label="Delete group ' + esc(g.name) + '">Delete</button>' +
+      '</div></td>' +
+    '</tr>';
+  }).join('');
+}
+function renderRolesTable() {
+  identityErr('identity-roles-error', identityState.errors.roles || '');
+  const body = document.getElementById('identity-roles-body');
+  if (!body) return;
+  const roles = identityState.roles || [];
+  if (!roles.length) {
+    body.innerHTML = '<tr><td colspan="6"><div class="empty">No roles yet.</div></td></tr>';
+    return;
+  }
+  body.innerHTML = roles.map((r) => {
+    const system = r.slug === 'admin' || r.slug === 'member';
+    const perms = Array.isArray(r.permissions) ? r.permissions : [];
+    const permHtml = perms.length
+      ? '<span class="mono" style="font-size:11.5px">' + esc(perms.join(', ')) + '</span>'
+      : '<span class="faint">none</span>';
+    return '<tr>' +
+      '<td><span class="mono" style="font-size:12px">' + esc(r.slug) + '</span>' + (system ? ' <span class="badge">system</span>' : '') + '</td>' +
+      '<td style="font-weight:500">' + esc(r.name) + '</td>' +
+      '<td style="font-size:12.5px;color:var(--muted)">' + (r.description ? esc(r.description) : '<span class="faint">—</span>') + '</td>' +
+      '<td>' + (r.admin ? '<span class="badge live">admin</span>' : '<span class="faint">no</span>') + '</td>' +
+      '<td class="truncate" style="max-width:220px" title="' + esc(perms.join(', ')) + '">' + permHtml + '</td>' +
+      '<td><div class="row-actions">' +
+        '<button class="btn sm" type="button" data-role-edit="' + esc(r.id) + '" aria-label="Edit role ' + esc(r.name) + '">Edit</button>' +
+        (system
+          ? '<button class="btn sm danger" type="button" disabled title="System roles cannot be deleted" aria-label="Delete role ' + esc(r.name) + ' (system role, protected)">Delete</button>'
+          : '<button class="btn sm danger" type="button" data-role-delete="' + esc(r.id) + '" aria-label="Delete role ' + esc(r.name) + '">Delete</button>') +
+      '</div></td>' +
+    '</tr>';
+  }).join('');
+}
+function renderInvitesTable() {
+  identityErr('identity-invites-error', identityState.errors.invites || '');
+  const body = document.getElementById('identity-invites-body');
+  if (!body) return;
+  const invites = identityState.invites || [];
+  if (!invites.length) {
+    body.innerHTML = '<tr><td colspan="8"><div class="empty">No invites yet. Create one for a specific email or share an invite link.</div></td></tr>';
+    return;
+  }
+  body.innerHTML = invites.map((inv) => {
+    const role = inv.role_id ? identityRoleName(inv.role_id) : 'Default';
+    const groupNames = identityGroupNames(inv.group_ids);
+    const status = inv.status || (inv.revoked_at ? 'revoked' : 'active');
+    const live = status === 'active';
+    return '<tr>' +
+      '<td>' + (inv.email ? esc(inv.email) : '<span class="faint">any email</span>') + '</td>' +
+      '<td style="font-size:12.5px">' + esc(role) + '</td>' +
+      '<td style="font-size:12px">' + (groupNames.length ? esc(groupNames.join(', ')) : '<span class="faint">none</span>') + '</td>' +
+      '<td class="num">' + esc(String(inv.used_count == null ? 0 : inv.used_count)) + ' / ' + esc(String(inv.max_uses == null ? 1 : inv.max_uses)) + '</td>' +
+      '<td style="font-size:12px">' + (inv.expires_at ? esc(new Date(inv.expires_at).toLocaleString()) : 'never') + '</td>' +
+      '<td><span class="badge' + (live ? ' live' : '') + '">' + esc(status) + '</span></td>' +
+      '<td class="mono" style="font-size:11.5px">' + (inv.created_at ? esc(new Date(inv.created_at).toLocaleString()) : '—') + '</td>' +
+      '<td><div class="row-actions">' +
+        (!inv.revoked_at
+          ? '<button class="btn sm danger" type="button" data-invite-revoke="' + esc(inv.id) + '" aria-label="Revoke invite ' + esc(inv.email || inv.id) + '">Revoke</button>'
+          : '<span class="faint" style="font-size:12px">—</span>') +
+      '</div></td>' +
+    '</tr>';
+  }).join('');
+}
+function renderWaitlistTable() {
+  identityErr('identity-waitlist-error', identityState.errors.waitlist || '');
+  const body = document.getElementById('identity-waitlist-body');
+  if (!body) return;
+  const entries = identityState.waitlist || [];
+  if (!entries.length) {
+    body.innerHTML = '<tr><td colspan="6"><div class="empty">No waitlist entries for this filter.</div></td></tr>';
+    return;
+  }
+  body.innerHTML = entries.map((e) => {
+    const pending = e.status === 'pending';
+    return '<tr>' +
+      '<td><div style="font-weight:500">' + esc(e.email) + '</div></td>' +
+      '<td>' + (e.name ? esc(e.name) : '<span class="faint">—</span>') + '</td>' +
+      '<td class="truncate" style="max-width:260px" title="' + esc(e.reason || '') + '">' + (e.reason ? esc(e.reason) : '<span class="faint">—</span>') + '</td>' +
+      '<td>' + identityBadge(e.status) + '</td>' +
+      '<td class="mono" style="font-size:11.5px">' + (e.created_at ? esc(new Date(e.created_at).toLocaleString()) : '—') + '</td>' +
+      '<td><div class="row-actions">' +
+        (pending
+          ? '<button class="btn sm" type="button" data-waitlist-approve="' + esc(e.id) + '" aria-label="Approve waitlist entry ' + esc(e.email) + '">Approve</button>' +
+            '<button class="btn sm" type="button" data-waitlist-reject="' + esc(e.id) + '" aria-label="Reject waitlist entry ' + esc(e.email) + '">Reject</button>' +
+            '<button class="btn sm danger" type="button" data-waitlist-delete="' + esc(e.id) + '" aria-label="Delete pending waitlist entry ' + esc(e.email) + '">Delete</button>'
+          : '<span class="faint" style="font-size:12px">decided</span>') +
+      '</div></td>' +
+    '</tr>';
+  }).join('');
+}
+function renderClientsTable() {
+  identityErr('identity-clients-error', identityState.errors.clients || '');
+  const body = document.getElementById('identity-clients-body');
+  if (!body) return;
+  const clients = identityState.clients || [];
+  if (!clients.length) {
+    body.innerHTML = '<tr><td colspan="7"><div class="empty">No OIDC clients yet. Create one to let an application sign users in with Relay.</div></td></tr>';
+    return;
+  }
+  body.innerHTML = clients.map((c) => {
+    const redirects = Array.isArray(c.redirect_uris) ? c.redirect_uris : [];
+    const scopes = Array.isArray(c.scopes) ? c.scopes : [];
+    const redirectHtml = redirects.length ? esc(redirects.join(', ')) : '<span class="faint">none</span>';
+    return '<tr>' +
+      '<td><div style="font-weight:500">' + esc(c.name) + '</div></td>' +
+      '<td><div class="inline-flex" style="gap:6px;flex-wrap:wrap;align-items:center">' +
+        '<span class="mono" style="font-size:11.5px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block" title="' + esc(c.client_id) + '">' + esc(c.client_id) + '</span>' +
+        '<button class="btn sm" type="button" data-copy-value="' + esc(c.client_id) + '" aria-label="Copy client ID ' + esc(c.client_id) + '">Copy</button>' +
+      '</div></td>' +
+      '<td>' + (c.confidential ? '<span class="badge live">confidential</span>' : '<span class="badge">public</span>') +
+        (c.confidential && c.has_secret ? '<div class="faint" style="font-size:11px;margin-top:4px">secret stored</div>' : '') + '</td>' +
+      '<td class="truncate" style="max-width:220px" title="' + esc(redirects.join('\n')) + '">' + redirectHtml + '</td>' +
+      '<td class="truncate" style="max-width:200px" title="' + esc(scopes.join(' ')) + '"><span class="mono" style="font-size:11.5px">' + esc(scopes.join(' ')) + '</span></td>' +
+      '<td>' + (c.enabled ? '<span class="badge live">enabled</span>' : '<span class="badge">disabled</span>') + '</td>' +
+      '<td><div class="row-actions">' +
+        '<button class="btn sm" type="button" data-client-edit="' + esc(c.id) + '" aria-label="Edit OIDC client ' + esc(c.name) + '">Edit</button>' +
+        '<button class="btn sm" type="button" data-client-rotate="' + esc(c.id) + '" aria-label="Rotate secret for OIDC client ' + esc(c.name) + '">Rotate secret</button>' +
+        '<button class="btn sm danger" type="button" data-client-delete="' + esc(c.id) + '" aria-label="Delete OIDC client ' + esc(c.name) + '">Delete</button>' +
+      '</div></td>' +
+    '</tr>';
+  }).join('');
+}
+
+/* ------------------------------- One-time callouts ------------------------------- */
+function showInviteCallout(res) {
+  const callout = document.getElementById('identity-invite-callout');
+  if (!callout) return;
+  const inv = (res && res.invite) || {};
+  const token = res && typeof res.token === 'string' ? res.token : '';
+  const url = (res && (res.accept_url || res.invite_url)) || '';
+  identitySetError('invites', 'identity-invites-error', '');
+  document.getElementById('identity-invite-meta').textContent =
+    (inv.email ? 'For ' + inv.email + ' — ' : '') + 'copy now; this token and link will not be shown again.';
+  document.getElementById('identity-invite-token').value = token;
+  document.getElementById('identity-invite-url').value = url;
+  callout.classList.remove('hidden');
+}
+function showWaitlistCallout(res) {
+  const callout = document.getElementById('identity-waitlist-callout');
+  if (!callout) return;
+  const entry = (res && res.entry) || {};
+  const token = res && typeof res.token === 'string' ? res.token : '';
+  const url = (res && (res.accept_url || res.invite_url)) || '';
+  identitySetError('waitlist', 'identity-waitlist-error', '');
+  document.getElementById('identity-waitlist-meta').textContent =
+    (entry.email ? 'For ' + entry.email + ' — ' : '') + 'copy now; this token and link will not be shown again.';
+  document.getElementById('identity-waitlist-token').value = token;
+  document.getElementById('identity-waitlist-url').value = url;
+  callout.classList.remove('hidden');
+}
+function showClientSecretCallout(client, secret) {
+  const callout = document.getElementById('identity-client-secret-callout');
+  if (!callout) return;
+  const c = client || {};
+  const redirects = Array.isArray(c.redirect_uris) ? c.redirect_uris : [];
+  const meta = 'Client ID ' + (c.client_id || '—') + (redirects.length ? ' · redirect URI ' + redirects[0] : '') + ' — shown only once.';
+  document.getElementById('identity-client-secret-meta').textContent = meta;
+  document.getElementById('identity-client-secret').value = secret || '';
+  callout.classList.remove('hidden');
+}
+
+/* --------------------------------- Form modals --------------------------------- */
+function openIdentityFormModal({ title, sub, bodyHtml, submitLabel, onSubmit, width }) {
+  document.getElementById('modal-root').innerHTML =
+    '<div class="modal-overlay" id="modal-overlay"><div class="modal" style="max-width:' + (width || 560) + 'px">' +
+      '<h2>' + esc(title) + '</h2>' +
+      (sub ? '<div class="modal-sub">' + esc(sub) + '</div>' : '') +
+      '<form id="if-form" novalidate>' +
+        bodyHtml +
+        '<div class="error-text" id="if-error" role="alert" aria-live="polite"></div>' +
+        '<div class="modal-actions">' +
+          '<button type="button" class="btn" id="if-cancel">Cancel</button>' +
+          '<button type="submit" class="btn primary" id="if-submit">' + esc(submitLabel || 'Save') + '</button>' +
+        '</div>' +
+      '</form>' +
+    '</div></div>';
+  document.getElementById('if-cancel').addEventListener('click', closeModal);
+  document.getElementById('modal-overlay').addEventListener('click', (e) => {
+    if (e.target.id === 'modal-overlay') closeModal();
+  });
+  document.getElementById('if-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('if-error');
+    if (errEl) errEl.textContent = '';
+    withBusy(document.getElementById('if-submit'), async () => {
+      try {
+        await onSubmit({ errEl });
+      } catch (ex) {
+        if (ex && ex.silent) return;
+        const msg = (ex && ex.message) || 'Request failed';
+        if (errEl && errEl.isConnected) errEl.textContent = msg;
+        toast(msg, true);
+      }
+    }, 'Saving…');
+  });
+}
+
+function openUserModal(user) {
+  const isEdit = !!user;
+  const body =
+    '<div class="grid-2">' +
+      '<div class="field"><label for="if-email">Email</label><input id="if-email" type="email" autocomplete="off" value="' + esc(isEdit ? user.email : '') + '" /></div>' +
+      '<div class="field"><label for="if-username">Username (optional)</label><input id="if-username" type="text" autocomplete="off" placeholder="derived from email" value="' + esc(isEdit && user.username ? user.username : '') + '" /></div>' +
+    '</div>' +
+    '<div class="field"><label for="if-display">Display name (optional)</label><input id="if-display" type="text" autocomplete="off" value="' + esc(isEdit && user.display_name ? user.display_name : '') + '" /></div>' +
+    '<div class="grid-2">' +
+      '<div class="field"><label for="if-role">Role</label><select id="if-role">' + identityRoleOptionsHtml(isEdit ? user.role_id : '', !isEdit) + '</select></div>' +
+      '<div class="field"><label for="if-status">Status</label><select id="if-status">' +
+        '<option value="active"' + (!isEdit || user.status === 'active' ? ' selected' : '') + '>active</option>' +
+        '<option value="disabled"' + (isEdit && user.status === 'disabled' ? ' selected' : '') + '>disabled</option>' +
+      '</select></div>' +
+    '</div>' +
+    '<div class="field"><label for="if-password">' + (isEdit ? 'New password (optional)' : 'Password') + '</label>' +
+      '<input id="if-password" type="password" autocomplete="new-password" placeholder="' + (isEdit ? 'leave blank to keep current password' : 'at least 8 characters') + '" /></div>' +
+    '<div class="field"><label>Groups</label><div class="member-grid" id="if-groups">' +
+      identityGroupChecksHtml(isEdit ? user.group_ids : []) +
+    '</div></div>';
+  openIdentityFormModal({
+    title: isEdit ? 'Edit user' : 'New user',
+    sub: isEdit ? user.email : 'Create a local account and assign a role and groups.',
+    bodyHtml: body,
+    submitLabel: isEdit ? 'Save changes' : 'Create user',
+    onSubmit: async () => {
+      const email = document.getElementById('if-email').value.trim();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email address');
+      const password = document.getElementById('if-password').value;
+      if (!isEdit) {
+        if (password.length < 8) throw new Error('Password must be at least 8 characters');
+      } else if (password && password.length < 8) {
+        throw new Error('Password must be at least 8 characters');
+      }
+      const username = document.getElementById('if-username').value.trim();
+      if (username.length > 64) throw new Error('Username must be at most 64 characters');
+      if (username && !/^[A-Za-z0-9._-]+$/.test(username)) throw new Error("Username may only contain letters, digits, '.', '_' and '-'");
+      const displayName = document.getElementById('if-display').value.trim();
+      if (displayName.length > 120) throw new Error('Display name must be at most 120 characters');
+      const roleId = document.getElementById('if-role').value;
+      const status = document.getElementById('if-status').value;
+      const groupIds = identityCheckedGroupIds(document.getElementById('if-groups'));
+      if (isEdit) {
+        const payload = { email, username: username || null, display_name: displayName || null, role_id: roleId, group_ids: groupIds, status };
+        if (password) payload.password = password;
+        await api('/admin/users/' + encodeURIComponent(user.id), { method: 'PATCH', body: payload });
+        toast('User updated');
+      } else {
+        const payload = { email, password, username: username || null, display_name: displayName || null, role_id: roleId || null, group_ids: groupIds, status };
+        await api('/admin/users', { method: 'POST', body: payload });
+        toast('User created');
+      }
+      closeModal();
+      await refreshIdentityData();
+    },
+  });
+}
+
+function openGroupModal(group) {
+  const isEdit = !!group;
+  const body =
+    '<div class="field"><label for="if-name">Name</label><input id="if-name" type="text" autocomplete="off" value="' + esc(isEdit ? group.name : '') + '" /></div>' +
+    '<div class="field"><label for="if-description">Description (optional)</label><input id="if-description" type="text" autocomplete="off" value="' + esc(isEdit ? group.description || '' : '') + '" /></div>' +
+    '<div class="field"><label>Members</label><div class="member-grid" id="if-groups">' +
+      identityGroupChecksHtml(isEdit ? group.member_ids : []) +
+    '</div></div>';
+  openIdentityFormModal({
+    title: isEdit ? 'Edit group' : 'New group',
+    sub: isEdit ? group.name : 'Create a group and optionally pick its members.',
+    bodyHtml: body,
+    submitLabel: isEdit ? 'Save changes' : 'Create group',
+    onSubmit: async () => {
+      const name = document.getElementById('if-name').value.trim();
+      if (!name) throw new Error('Name is required');
+      const description = document.getElementById('if-description').value.trim();
+      const memberIds = identityCheckedGroupIds(document.getElementById('if-groups'));
+      if (isEdit) {
+        await api('/admin/groups/' + encodeURIComponent(group.id), {
+          method: 'PATCH',
+          body: { name, description, member_ids: memberIds },
+        });
+        toast('Group updated');
+      } else {
+        const res = await api('/admin/groups', { method: 'POST', body: { name, description } });
+        const newId = res && res.group && res.group.id;
+        if (newId && memberIds.length) {
+          await api('/admin/groups/' + encodeURIComponent(newId), { method: 'PATCH', body: { member_ids: memberIds } });
+        }
+        toast('Group created');
+      }
+      closeModal();
+      await refreshIdentityData();
+    },
+  });
+}
+
+function openRoleModal(role) {
+  const isEdit = !!role;
+  const isAdminSlug = isEdit && role.slug === 'admin';
+  const perms = isEdit && Array.isArray(role.permissions) ? role.permissions : [];
+  const body =
+    '<div class="grid-2">' +
+      '<div class="field"><label for="if-slug">Slug</label>' +
+        (isEdit
+          ? '<input id="if-slug" type="text" class="mono" readonly value="' + esc(role.slug) + '" aria-describedby="if-slug-note" />' +
+            '<p class="muted" id="if-slug-note" style="font-size:11px;margin:6px 0 0">Slug is immutable on edit.</p>'
+          : '<input id="if-slug" type="text" class="mono" placeholder="e.g. engineer" autocomplete="off" spellcheck="false" />' +
+            '<p class="muted" style="font-size:11px;margin:6px 0 0">1-50 lowercase letters, digits, \'-\' or \'_\'.</p>') +
+      '</div>' +
+      '<div class="field"><label for="if-name">Name</label><input id="if-name" type="text" autocomplete="off" value="' + esc(isEdit ? role.name : '') + '" /></div>' +
+    '</div>' +
+    '<div class="field"><label for="if-description">Description (optional)</label><input id="if-description" type="text" autocomplete="off" value="' + esc(isEdit ? role.description || '' : '') + '" /></div>' +
+    '<div class="field"><label for="if-permissions">Permissions (comma/newline separated, or JSON array of strings)</label>' +
+      '<textarea id="if-permissions" rows="3" class="mono" spellcheck="false" placeholder="models.read, models.write">' + esc(perms.join(', ')) + '</textarea></div>' +
+    '<div class="check-row">' +
+      '<label class="inline-flex" style="font-size:13px;gap:8px"><input id="if-admin" type="checkbox" style="width:auto"' + (isEdit && role.admin ? ' checked' : '') + (isAdminSlug ? ' disabled' : '') + ' /> Admin role</label>' +
+    '</div>' +
+    (isAdminSlug ? '<p class="muted" style="font-size:11px;margin:6px 0 0">System admin role must remain an admin role.</p>' : '');
+  openIdentityFormModal({
+    title: isEdit ? 'Edit role' : 'New role',
+    sub: isEdit ? (role.slug === 'admin' || role.slug === 'member' ? 'System role — deletion is protected.' : role.slug) : 'Create a custom role.',
+    bodyHtml: body,
+    submitLabel: isEdit ? 'Save changes' : 'Create role',
+    onSubmit: async () => {
+      const name = document.getElementById('if-name').value.trim();
+      if (!name) throw new Error('Name is required');
+      const slug = document.getElementById('if-slug').value.trim().toLowerCase();
+      if (!isEdit && !/^[a-z0-9][a-z0-9_-]{0,49}$/.test(slug)) {
+        throw new Error("Slug must be 1-50 lowercase letters, digits, '-' or '_'");
+      }
+      const description = document.getElementById('if-description').value.trim();
+      const permissions = identityParsePermissions(document.getElementById('if-permissions').value);
+      const admin = !!document.getElementById('if-admin').checked;
+      if (isEdit) {
+        await api('/admin/roles/' + encodeURIComponent(role.id), {
+          method: 'PATCH',
+          body: { name, description, admin, permissions },
+        });
+        toast('Role updated');
+      } else {
+        await api('/admin/roles', { method: 'POST', body: { slug, name, description, admin, permissions } });
+        toast('Role created');
+      }
+      closeModal();
+      await refreshIdentityData();
+    },
+  });
+}
+
+function openInviteModal() {
+  const body =
+    '<div class="grid-2">' +
+      '<div class="field"><label for="if-invite-email">Email (optional)</label><input id="if-invite-email" type="email" placeholder="leave blank for any email" autocomplete="off" /></div>' +
+      '<div class="field"><label for="if-invite-role">Role</label><select id="if-invite-role">' + identityRoleOptionsHtml('', true) + '</select></div>' +
+    '</div>' +
+    '<div class="grid-2">' +
+      '<div class="field"><label for="if-invite-days">Expires in days</label><input id="if-invite-days" type="number" min="1" max="365" step="1" value="7" /></div>' +
+      '<div class="field"><label for="if-invite-max">Max uses</label><input id="if-invite-max" type="number" min="1" max="100" step="1" value="1" /></div>' +
+    '</div>' +
+    '<div class="field"><label>Groups</label><div class="member-grid" id="if-invite-groups">' +
+      identityGroupChecksHtml([]) +
+    '</div></div>';
+  openIdentityFormModal({
+    title: 'New invite',
+    sub: 'The invite token and accept link are shown once after creation.',
+    bodyHtml: body,
+    submitLabel: 'Create invite',
+    onSubmit: async () => {
+      const email = document.getElementById('if-invite-email').value.trim();
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email address or leave blank');
+      const expires = identityParseInt(document.getElementById('if-invite-days').value, 'Expires in days', 1, 365);
+      const maxUses = identityParseInt(document.getElementById('if-invite-max').value, 'Max uses', 1, 100);
+      const payload = {
+        email: email || null,
+        role_id: document.getElementById('if-invite-role').value || null,
+        group_ids: identityCheckedGroupIds(document.getElementById('if-invite-groups')),
+        expires_in_days: expires,
+        max_uses: maxUses,
+      };
+      const res = await api('/admin/invites', { method: 'POST', body: payload });
+      closeModal();
+      showInviteCallout(res);
+      toast('Invite created — copy the token now');
+      await refreshIdentityData();
+    },
+  });
+}
+
+function openClientModal(client) {
+  const isEdit = !!client;
+  const redirects = isEdit && Array.isArray(client.redirect_uris) ? client.redirect_uris.join('\n') : '';
+  const postLogout = isEdit && Array.isArray(client.post_logout_redirect_uris) ? client.post_logout_redirect_uris.join('\n') : '';
+  const scopes = isEdit && Array.isArray(client.scopes) && client.scopes.length
+    ? client.scopes.join(' ')
+    : IDENTITY_SUPPORTED_SCOPES.join(' ');
+  const body =
+    '<div class="grid-2">' +
+      '<div class="field"><label for="if-client-name">Name</label><input id="if-client-name" type="text" autocomplete="off" value="' + esc(isEdit ? client.name : '') + '" /></div>' +
+      (isEdit
+        ? '<div class="field"><label>Client ID</label><input class="mono" type="text" readonly value="' + esc(client.client_id) + '" aria-label="Client ID (read-only)" /><p class="muted" style="font-size:11px;margin:6px 0 0">Client ID cannot be changed. Confidentiality (' + (client.confidential ? 'confidential' : 'public') + ') is fixed at creation; use Rotate secret to issue a secret.</p></div>'
+        : '<div class="field"><label for="if-client-id">Client ID (optional)</label><input id="if-client-id" class="mono" type="text" placeholder="auto-generated if blank" autocomplete="off" spellcheck="false" /><p class="muted" style="font-size:11px;margin:6px 0 0">3-64 characters: letters, digits, \'.\', \'_\' or \'-\'.</p></div>') +
+    '</div>' +
+    '<div class="field"><label for="if-client-redirects">Redirect URIs (one per line)</label>' +
+      '<textarea id="if-client-redirects" rows="3" class="mono" spellcheck="false" placeholder="https://app.example.com/callback">' + esc(redirects) + '</textarea></div>' +
+    '<div class="field"><label for="if-client-postlogout">Post-logout redirect URIs (optional, one per line)</label>' +
+      '<textarea id="if-client-postlogout" rows="2" class="mono" spellcheck="false" placeholder="https://app.example.com/">' + esc(postLogout) + '</textarea></div>' +
+    '<div class="field"><label for="if-client-scopes">Scopes (space or comma separated)</label>' +
+      '<input id="if-client-scopes" class="mono" type="text" autocomplete="off" spellcheck="false" value="' + esc(scopes) + '" />' +
+      '<p class="muted" style="font-size:11px;margin:6px 0 0">Supported: <span class="mono">openid profile email groups offline_access</span> (must include <span class="mono">openid</span>).</p></div>' +
+    (isEdit
+      ? '<div class="check-row"><label class="inline-flex" style="font-size:13px;gap:8px"><input id="if-client-enabled" type="checkbox" style="width:auto"' + (client.enabled ? ' checked' : '') + ' /> Enabled</label></div>'
+      : '<div class="check-row"><label class="inline-flex" style="font-size:13px;gap:8px"><input id="if-client-confidential" type="checkbox" style="width:auto" checked /> Confidential client (issues a client secret)</label></div>');
+  openIdentityFormModal({
+    title: isEdit ? 'Edit OIDC client' : 'New OIDC client',
+    sub: isEdit ? client.client_id : 'Redirect URIs must match exactly what the application sends.',
+    bodyHtml: body,
+    submitLabel: isEdit ? 'Save changes' : 'Create client',
+    onSubmit: async () => {
+      const name = document.getElementById('if-client-name').value.trim();
+      if (!name) throw new Error('Name is required');
+      const redirectUris = identityValidateRedirectUris(identityParseLines(document.getElementById('if-client-redirects').value), 'redirect_uris', 1);
+      const postLogoutUris = identityValidateRedirectUris(identityParseLines(document.getElementById('if-client-postlogout').value), 'post_logout_redirect_uris', 0);
+      const scopeList = identityParseList(document.getElementById('if-client-scopes').value);
+      if (!scopeList.length) throw new Error('Scopes are required');
+      for (const s of scopeList) {
+        if (!IDENTITY_SUPPORTED_SCOPES.includes(s)) throw new Error('Unsupported scope: ' + s);
+      }
+      if (!scopeList.includes('openid')) throw new Error('Scopes must include openid');
+      if (isEdit) {
+        await api('/admin/oidc-clients/' + encodeURIComponent(client.id), {
+          method: 'PATCH',
+          body: {
+            name,
+            redirect_uris: redirectUris,
+            post_logout_redirect_uris: postLogoutUris,
+            scopes: scopeList,
+            enabled: !!document.getElementById('if-client-enabled').checked,
+          },
+        });
+        toast('OIDC client updated');
+        closeModal();
+        await refreshIdentityData();
+        return;
+      }
+      const clientId = document.getElementById('if-client-id').value.trim();
+      if (clientId && !/^[A-Za-z0-9._-]{3,64}$/.test(clientId)) {
+        throw new Error("Client ID must be 3-64 characters: letters, digits, '.', '_' or '-'");
+      }
+      const payload = {
+        name,
+        redirect_uris: redirectUris,
+        post_logout_redirect_uris: postLogoutUris,
+        scopes: scopeList,
+        confidential: !!document.getElementById('if-client-confidential').checked,
+      };
+      if (clientId) payload.client_id = clientId;
+      const res = await api('/admin/oidc-clients', { method: 'POST', body: payload });
+      closeModal();
+      if (res && res.client_secret) showClientSecretCallout(res.client || {}, res.client_secret);
+      toast(res && res.client_secret ? 'OIDC client created — copy the secret now' : 'OIDC client created');
+      await refreshIdentityData();
+    },
+  });
+}
+
+/* --------------------------------- Handlers --------------------------------- */
+function identityFindUser(id) { return (identityState.users || []).find((u) => u.id === id); }
+function identityFindGroup(id) { return (identityState.groups || []).find((g) => g.id === id); }
+function identityFindRole(id) { return (identityState.roles || []).find((r) => r.id === id); }
+function identityFindInvite(id) { return (identityState.invites || []).find((i) => i.id === id); }
+function identityFindWaitlist(id) { return (identityState.waitlist || []).find((e) => e.id === id); }
+function identityFindClient(id) { return (identityState.clients || []).find((c) => c.id === id); }
+
+async function identityHandleError(key, elId, ex) {
+  if (ex && ex.silent) return;
+  const msg = (ex && ex.message) || 'Request failed';
+  identitySetError(key, elId, msg);
+  toast(msg, true);
+}
+
+function bindIdentityActions() {
+  const view = document.getElementById('view-identity');
+  if (!view) return;
+
+  /* static buttons / forms */
+  const reloadBtn = document.getElementById('identity-reload-btn');
+  if (reloadBtn) reloadBtn.addEventListener('click', () => withBusy(reloadBtn, async () => {
+    await loadIdentity();
+    toast('Identity data reloaded');
+  }, 'Loading…'));
+  const refreshMap = [
+    ['identity-users-refresh', 'users', 'identity-users-error'],
+    ['identity-groups-refresh', 'groups', 'identity-groups-error'],
+    ['identity-roles-refresh', 'roles', 'identity-roles-error'],
+    ['identity-invites-refresh', 'invites', 'identity-invites-error'],
+    ['identity-clients-refresh', 'clients', 'identity-clients-error'],
+  ];
+  for (const [btnId, key, errId] of refreshMap) {
+    const btn = document.getElementById(btnId);
+    if (btn) btn.addEventListener('click', () => withBusy(btn, async () => {
+      identitySetError(key, errId, '');
+      await refreshIdentityData();
+    }, 'Loading…'));
+  }
+  const waitlistRefresh = document.getElementById('identity-waitlist-refresh');
+  if (waitlistRefresh) waitlistRefresh.addEventListener('click', () => withBusy(waitlistRefresh, async () => {
+    identitySetError('waitlist', 'identity-waitlist-error', '');
+    await loadIdentityWaitlist();
+  }, 'Loading…'));
+
+  const addUserBtn = document.getElementById('identity-add-user-btn');
+  if (addUserBtn) addUserBtn.addEventListener('click', () => openUserModal(null));
+  const addGroupBtn = document.getElementById('identity-add-group-btn');
+  if (addGroupBtn) addGroupBtn.addEventListener('click', () => openGroupModal(null));
+  const addRoleBtn = document.getElementById('identity-add-role-btn');
+  if (addRoleBtn) addRoleBtn.addEventListener('click', () => openRoleModal(null));
+  const addInviteBtn = document.getElementById('identity-add-invite-btn');
+  if (addInviteBtn) addInviteBtn.addEventListener('click', () => openInviteModal(null));
+  const addClientBtn = document.getElementById('identity-add-client-btn');
+  if (addClientBtn) addClientBtn.addEventListener('click', () => openClientModal(null));
+
+  const search = document.getElementById('identity-users-search');
+  if (search) search.addEventListener('input', () => renderUsersTable());
+  const waitFilter = document.getElementById('identity-waitlist-filter');
+  if (waitFilter) waitFilter.addEventListener('change', () => loadIdentityWaitlist());
+
+  const nav = document.getElementById('identity-nav');
+  if (nav) nav.addEventListener('click', (e) => {
+    const a = e.target.closest('a[href^="#"]');
+    if (!a) return;
+    e.preventDefault();
+    navigateToTarget(a.getAttribute('href'));
+  });
+
+  const dismiss = (calloutId, btnId, inputIds) => {
+    const btn = document.getElementById(btnId);
+    if (!btn) return;
+    btn.addEventListener('click', () => {
+      const callout = document.getElementById(calloutId);
+      if (callout) callout.classList.add('hidden');
+      for (const id of inputIds) {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+      }
+    });
+  };
+  dismiss('identity-invite-callout', 'identity-invite-dismiss', ['identity-invite-token', 'identity-invite-url']);
+  dismiss('identity-waitlist-callout', 'identity-waitlist-dismiss', ['identity-waitlist-token', 'identity-waitlist-url']);
+  dismiss('identity-client-secret-callout', 'identity-client-secret-dismiss', ['identity-client-secret']);
+
+  /* provider config save */
+  const idpForm = document.getElementById('idp-config-form');
+  if (idpForm) idpForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    withBusy(document.getElementById('idp-cfg-save'), async () => {
+      const errEl = document.getElementById('idp-cfg-error');
+      const statusEl = document.getElementById('idp-cfg-status');
+      if (errEl) errEl.textContent = '';
+      if (statusEl) statusEl.textContent = '';
+      let payload;
+      try {
+        const issuer = identityNormalizeIssuer(document.getElementById('idp-cfg-issuer').value);
+        payload = { enabled: !!document.getElementById('idp-cfg-enabled').checked, issuer };
+        for (const field of IDENTITY_TTL_FIELDS) {
+          const input = document.getElementById(IDENTITY_TTL_INPUTS[field]);
+          payload[field] = identityParseInt(input ? input.value : '', IDENTITY_TTL_LABELS[field], 1, 315360000);
+        }
+      } catch (ex) {
+        if (errEl) errEl.textContent = (ex && ex.message) || 'Invalid config';
+        if (statusEl) statusEl.textContent = 'Fix validation errors';
+        return;
+      }
+      if (statusEl) statusEl.textContent = 'Saving…';
+      try {
+        const res = await api('/admin/oidc-provider/config', { method: 'POST', body: payload });
+        identityState.config = (res && res.config) || payload;
+        fillProviderConfigForm(identityState.config);
+        if (statusEl && statusEl.isConnected) statusEl.textContent = 'Saved';
+        toast('Provider settings saved');
+      } catch (ex) {
+        if (ex && ex.silent) return;
+        const msg = (ex && ex.message) || 'Save failed';
+        if (errEl && errEl.isConnected) errEl.textContent = msg;
+        if (statusEl && statusEl.isConnected) statusEl.textContent = 'Save failed';
+        toast(msg, true);
+      }
+    }, 'Saving…');
+  });
+
+  /* registration policy save */
+  const rpForm = document.getElementById('rp-form');
+  if (rpForm) rpForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    withBusy(document.getElementById('rp-save'), async () => {
+      const errEl = document.getElementById('rp-error');
+      const statusEl = document.getElementById('rp-status');
+      if (errEl) errEl.textContent = '';
+      if (statusEl) statusEl.textContent = '';
+      let payload;
+      try {
+        const mode = document.getElementById('rp-mode').value;
+        if (!['open', 'invite_only', 'waitlist', 'closed'].includes(mode)) throw new Error('Choose a valid registration mode');
+        const allowed = identityParseDomains(document.getElementById('rp-allowed').value);
+        const blocked = identityParseDomains(document.getElementById('rp-blocked').value);
+        const groupWrap = document.getElementById('rp-groups');
+        payload = {
+          mode,
+          allowed_email_domains: allowed,
+          blocked_email_domains: blocked,
+          default_role_id: document.getElementById('rp-default-role').value || null,
+          default_group_ids: groupWrap ? $$('[data-group-id]', groupWrap).filter((i) => i.checked).map((i) => i.dataset.groupId) : [],
+          allow_public_waitlist: !!document.getElementById('rp-allow-waitlist').checked,
+          auto_approve_waitlist: !!document.getElementById('rp-auto-approve').checked,
+        };
+      } catch (ex) {
+        if (errEl) errEl.textContent = (ex && ex.message) || 'Invalid policy';
+        if (statusEl) statusEl.textContent = 'Fix validation errors';
+        return;
+      }
+      if (statusEl) statusEl.textContent = 'Saving…';
+      try {
+        const res = await api('/admin/registration-policy', { method: 'POST', body: payload });
+        identityState.policy = (res && res.policy) || payload;
+        fillRegistrationPolicyForm(identityState.policy);
+        if (statusEl && statusEl.isConnected) statusEl.textContent = 'Saved';
+        toast('Registration policy saved');
+      } catch (ex) {
+        if (ex && ex.silent) return;
+        const msg = (ex && ex.message) || 'Save failed';
+        if (errEl && errEl.isConnected) errEl.textContent = msg;
+        if (statusEl && statusEl.isConnected) statusEl.textContent = 'Save failed';
+        toast(msg, true);
+      }
+    }, 'Saving…');
+  });
+
+  /* delegated table actions */
+  view.addEventListener('click', (e) => {
+    const editUserBtn = e.target.closest('[data-user-edit]');
+    if (editUserBtn) {
+      const u = identityFindUser(editUserBtn.dataset.userEdit);
+      if (u) openUserModal(u);
+      return;
+    }
+    const userStatusBtn = e.target.closest('[data-user-status]');
+    if (userStatusBtn) {
+      const id = userStatusBtn.dataset.userId;
+      const nextStatus = userStatusBtn.dataset.userStatus;
+      const u = identityFindUser(id);
+      if (!u) return;
+      withBusy(userStatusBtn, async () => {
+        if (nextStatus === 'disabled') {
+          const ok = await confirmDialog({
+            title: 'Disable user?',
+            body: 'Disable ' + u.email + '? Their active sessions will be signed out.',
+            confirmLabel: 'Disable',
+            danger: true,
+          });
+          if (!ok) return;
+        }
+        try {
+          identitySetError('users', 'identity-users-error', '');
+          await api('/admin/users/' + encodeURIComponent(id), { method: 'PATCH', body: { status: nextStatus } });
+          toast(nextStatus === 'active' ? 'User enabled' : 'User disabled');
+          await refreshIdentityData();
+        } catch (ex) {
+          await identityHandleError('users', 'identity-users-error', ex);
+        }
+      });
+      return;
+    }
+    const userDeleteBtn = e.target.closest('[data-user-delete]');
+    if (userDeleteBtn) {
+      const id = userDeleteBtn.dataset.userDelete;
+      const u = identityFindUser(id);
+      if (!u) return;
+      withBusy(userDeleteBtn, async () => {
+        const ok = await confirmDialog({
+          title: 'Delete user?',
+          body: 'Delete ' + u.email + '? This also removes their sessions and group memberships.',
+          confirmLabel: 'Delete user',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          identitySetError('users', 'identity-users-error', '');
+          await api('/admin/users/' + encodeURIComponent(id), { method: 'DELETE' });
+          toast('User deleted');
+          await refreshIdentityData();
+        } catch (ex) {
+          await identityHandleError('users', 'identity-users-error', ex);
+        }
+      });
+      return;
+    }
+    const groupEditBtn = e.target.closest('[data-group-edit]');
+    if (groupEditBtn) {
+      const g = identityFindGroup(groupEditBtn.dataset.groupEdit);
+      if (g) openGroupModal(g);
+      return;
+    }
+    const groupDeleteBtn = e.target.closest('[data-group-delete]');
+    if (groupDeleteBtn) {
+      const id = groupDeleteBtn.dataset.groupDelete;
+      const g = identityFindGroup(id);
+      if (!g) return;
+      withBusy(groupDeleteBtn, async () => {
+        const ok = await confirmDialog({
+          title: 'Delete group?',
+          body: 'Delete group "' + g.name + '"? Its member links are removed; users are not deleted.',
+          confirmLabel: 'Delete group',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          identitySetError('groups', 'identity-groups-error', '');
+          await api('/admin/groups/' + encodeURIComponent(id), { method: 'DELETE' });
+          toast('Group deleted');
+          await refreshIdentityData();
+        } catch (ex) {
+          await identityHandleError('groups', 'identity-groups-error', ex);
+        }
+      });
+      return;
+    }
+    const roleEditBtn = e.target.closest('[data-role-edit]');
+    if (roleEditBtn) {
+      const r = identityFindRole(roleEditBtn.dataset.roleEdit);
+      if (r) openRoleModal(r);
+      return;
+    }
+    const roleDeleteBtn = e.target.closest('[data-role-delete]');
+    if (roleDeleteBtn) {
+      const id = roleDeleteBtn.dataset.roleDelete;
+      const r = identityFindRole(id);
+      if (!r) return;
+      withBusy(roleDeleteBtn, async () => {
+        const ok = await confirmDialog({
+          title: 'Delete role?',
+          body: 'Delete role "' + r.name + '"? Roles assigned to users cannot be deleted.',
+          confirmLabel: 'Delete role',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          identitySetError('roles', 'identity-roles-error', '');
+          await api('/admin/roles/' + encodeURIComponent(id), { method: 'DELETE' });
+          toast('Role deleted');
+          await refreshIdentityData();
+        } catch (ex) {
+          await identityHandleError('roles', 'identity-roles-error', ex);
+        }
+      });
+      return;
+    }
+    const inviteRevokeBtn = e.target.closest('[data-invite-revoke]');
+    if (inviteRevokeBtn) {
+      const id = inviteRevokeBtn.dataset.inviteRevoke;
+      const inv = identityFindInvite(id);
+      if (!inv) return;
+      withBusy(inviteRevokeBtn, async () => {
+        const ok = await confirmDialog({
+          title: 'Revoke invite?',
+          body: 'Revoke this invite' + (inv.email ? ' for ' + inv.email : '') + '? Existing accepted accounts are unaffected.',
+          confirmLabel: 'Revoke invite',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          identitySetError('invites', 'identity-invites-error', '');
+          await api('/admin/invites/' + encodeURIComponent(id), { method: 'DELETE' });
+          toast('Invite revoked');
+          await refreshIdentityData();
+        } catch (ex) {
+          await identityHandleError('invites', 'identity-invites-error', ex);
+        }
+      });
+      return;
+    }
+    const waitApproveBtn = e.target.closest('[data-waitlist-approve]');
+    if (waitApproveBtn) {
+      const id = waitApproveBtn.dataset.waitlistApprove;
+      withBusy(waitApproveBtn, async () => {
+        try {
+          identitySetError('waitlist', 'identity-waitlist-error', '');
+          const res = await api('/admin/waitlist/' + encodeURIComponent(id), { method: 'PATCH', body: { decision: 'approve' } });
+          showWaitlistCallout(res);
+          toast('Waitlist entry approved — invite issued');
+          await refreshIdentityData();
+        } catch (ex) {
+          await identityHandleError('waitlist', 'identity-waitlist-error', ex);
+        }
+      });
+      return;
+    }
+    const waitRejectBtn = e.target.closest('[data-waitlist-reject]');
+    if (waitRejectBtn) {
+      const id = waitRejectBtn.dataset.waitlistReject;
+      withBusy(waitRejectBtn, async () => {
+        try {
+          identitySetError('waitlist', 'identity-waitlist-error', '');
+          await api('/admin/waitlist/' + encodeURIComponent(id), { method: 'PATCH', body: { decision: 'reject' } });
+          toast('Waitlist entry rejected');
+          await loadIdentityWaitlist();
+        } catch (ex) {
+          await identityHandleError('waitlist', 'identity-waitlist-error', ex);
+        }
+      });
+      return;
+    }
+    const waitDeleteBtn = e.target.closest('[data-waitlist-delete]');
+    if (waitDeleteBtn) {
+      const id = waitDeleteBtn.dataset.waitlistDelete;
+      const entry = identityFindWaitlist(id);
+      if (!entry) return;
+      withBusy(waitDeleteBtn, async () => {
+        const ok = await confirmDialog({
+          title: 'Delete waitlist entry?',
+          body: 'Remove pending waitlist request from ' + entry.email + '?',
+          confirmLabel: 'Delete entry',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          identitySetError('waitlist', 'identity-waitlist-error', '');
+          await api('/admin/waitlist/' + encodeURIComponent(id), { method: 'DELETE' });
+          toast('Waitlist entry deleted');
+          await loadIdentityWaitlist();
+        } catch (ex) {
+          await identityHandleError('waitlist', 'identity-waitlist-error', ex);
+        }
+      });
+      return;
+    }
+    const clientEditBtn = e.target.closest('[data-client-edit]');
+    if (clientEditBtn) {
+      const c = identityFindClient(clientEditBtn.dataset.clientEdit);
+      if (c) openClientModal(c);
+      return;
+    }
+    const clientRotateBtn = e.target.closest('[data-client-rotate]');
+    if (clientRotateBtn) {
+      const id = clientRotateBtn.dataset.clientRotate;
+      const c = identityFindClient(id);
+      if (!c) return;
+      withBusy(clientRotateBtn, async () => {
+        const ok = await confirmDialog({
+          title: 'Rotate client secret?',
+          body: 'Rotate the secret for "' + c.name + '"? The previous secret stops working immediately and the new secret is shown once.',
+          confirmLabel: 'Rotate secret',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          identitySetError('clients', 'identity-clients-error', '');
+          const res = await api('/admin/oidc-clients/' + encodeURIComponent(id) + '/rotate-secret', { method: 'POST' });
+          if (res && res.client_secret) showClientSecretCallout(res.client || c, res.client_secret);
+          toast('Client secret rotated — copy it now');
+          await refreshIdentityData();
+        } catch (ex) {
+          await identityHandleError('clients', 'identity-clients-error', ex);
+        }
+      });
+      return;
+    }
+    const clientDeleteBtn = e.target.closest('[data-client-delete]');
+    if (clientDeleteBtn) {
+      const id = clientDeleteBtn.dataset.clientDelete;
+      const c = identityFindClient(id);
+      if (!c) return;
+      withBusy(clientDeleteBtn, async () => {
+        const ok = await confirmDialog({
+          title: 'Delete OIDC client?',
+          body: 'Delete client "' + c.name + '" (' + c.client_id + ')? Its authorization codes and refresh tokens are removed.',
+          confirmLabel: 'Delete client',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          identitySetError('clients', 'identity-clients-error', '');
+          await api('/admin/oidc-clients/' + encodeURIComponent(id), { method: 'DELETE' });
+          toast('OIDC client deleted');
+          await refreshIdentityData();
+        } catch (ex) {
+          await identityHandleError('clients', 'identity-clients-error', ex);
+        }
+      });
+      return;
+    }
+  });
+}
+
+/* generic copy delegation for data-copy (input id) and data-copy-value */
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-copy], [data-copy-value]');
+  if (!btn) return;
+  e.preventDefault();
+  let value = '';
+  let sourceEl = null;
+  if (btn.dataset.copy) {
+    sourceEl = document.getElementById(btn.dataset.copy);
+    if (!sourceEl) return;
+    value = typeof sourceEl.value === 'string' ? sourceEl.value : (sourceEl.textContent || '');
+  } else if (typeof btn.dataset.copyValue === 'string') {
+    value = btn.dataset.copyValue;
+  } else {
+    return;
+  }
+  const ok = await copyToClipboard(value, sourceEl);
+  toast(ok ? 'Copied' : 'Copy failed — select and copy manually', !ok);
+});
+
+bindIdentityActions();
 
 /* =========================================================================
    Docs modal

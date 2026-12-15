@@ -9,7 +9,9 @@ The guides below go deeper.
 | [reference.md](./reference.md) | Full environment/API reference, admin endpoints, Claude Desktop details, Docker, backups, notes, tests. |
 | [getting-started.md](./getting-started.md) | First run end to end: install → provider → catalog → model exposure → client key → delivery choice → first request → access explainer. |
 | [claude-desktop-mdm.md](./claude-desktop-mdm.md) | Claude Desktop 3P managed deployment: credential kinds (static, helper script, OIDC, interactive), MDM profile keys, central Desktop bootstrap server, enterprise policy delivery, Test connection, rollout checklist. |
-| [troubleshooting.md](./troubleshooting.md) | Symptom → cause → fix matrix: 401/403/404/402, empty `/v1/models`, Claude Desktop config warnings, bootstrap 401, stream truncation/timeout, `/readyz` 503, backup restore, redirect errors, OAuth rate limits. |
+| [oidc-provider.md](./oidc-provider.md) | Built-in OIDC Provider and local accounts: discovery/JWKS, authorize/consent/token/userinfo, ES256 signing keys, local users/roles/groups, registration policy, invites, waitlist, admin API, OIDC clients, setup walkthrough, security notes. |
+| [postgres.md](./postgres.md) | Optional PostgreSQL datastore: `DATABASE_URL`, `docker-compose.postgres.yml`, the synchronous worker bridge, limited backups (`pg_dump`), readiness, operational caveats, gated integration test, troubleshooting. |
+| [troubleshooting.md](./troubleshooting.md) | Symptom → cause → fix matrix: 401/403/404/402, empty `/v1/models`, Claude Desktop config warnings, bootstrap 401, stream truncation/timeout, `/readyz` 503, backup restore, redirect errors, OAuth rate limits, PostgreSQL connection/backup issues, OIDC Provider errors. |
 | [planned-features.md](./planned-features.md) | Research-backed roadmap with implementation status (Done / Planned / Not planned) and explicit non-goals. |
 
 ## Suggested reading order
@@ -18,6 +20,10 @@ The guides below go deeper.
   [Reference → Environment](./reference.md#environment) for tuning.
 - **Rolling out to Claude Desktop:** [claude-desktop-mdm.md](./claude-desktop-mdm.md)
   → [troubleshooting.md](./troubleshooting.md) if a device misbehaves.
+- **Running PostgreSQL:** [postgres.md](./postgres.md) →
+  [Reference → Backups and readiness](./reference.md#backups-and-readiness).
+- **Signing users in with local accounts / built-in IdP:** [oidc-provider.md](./oidc-provider.md)
+  → [Reference → Built-in OIDC Provider](./reference.md#built-in-oidc-provider).
 - **Auditing capabilities:** [planned-features.md](./planned-features.md).
 
 ## Key concepts
@@ -40,3 +46,8 @@ The guides below go deeper.
   [Security notes](../README.md#security-notes), plus the
   [reference](./reference.md) for spend accounting, online backups, and
   readiness checks.
+- **Datastore and identity are pluggable.** SQLite is the default; set
+  `DATABASE_URL` to run on PostgreSQL ([postgres.md](./postgres.md)). The
+  built-in OIDC Provider ([oidc-provider.md](./oidc-provider.md)) manages local
+  accounts as an IdP for OIDC clients and is separate from the external-IdP
+  OIDC relying-party feature (`OIDC_ISSUER` / **Settings → Enterprise SSO**).
