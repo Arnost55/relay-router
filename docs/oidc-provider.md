@@ -527,11 +527,12 @@ never returned.
 ## Dashboard
 
 The dashboard exposes the local account system and provider under **Identity**.
-The view includes cards for **Users**, **Groups**, **Roles**, **Invites**,
-**Waitlist**, **Registration & OIDC settings**, and **OIDC clients**, plus
-links to the public `/login`, `/register`, `/waitlist`, and `/account` pages.
-All cards call the admin endpoints above; the admin API is the contract if a
-card does not surface a field.
+The view includes cards for **OIDC Provider** (enable/issuer/TTLs + discovery
+links), **Registration restrictions**, **Users**, **Groups**, **Roles**,
+**Invites**, **Waitlist**, and **OIDC clients**, plus links to the public
+`/login`, `/register`, `/waitlist`, and `/account` pages. All cards call the
+admin endpoints above; the admin API is the contract if a card does not
+surface a field.
 
 ## Setup walkthrough
 

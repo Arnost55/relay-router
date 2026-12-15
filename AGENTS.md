@@ -1,0 +1,143 @@
+# AGENTS.md — Guide for AI coding agents
+
+Relay is a self-hosted **LLM router & gateway** built with **Bun + TypeScript + Hono**. It exposes Anthropic Messages (`/v1/messages`), OpenAI Chat Completions (`/v1/chat/completions`), Claude Desktop 3P managed configuration/bootstrap, OIDC relying-party auth, a built-in OIDC Provider for local accounts, enterprise policy delivery, a single-file dashboard, and SQLite/PostgreSQL persistence.
+
+This file is the canonical guide for agents working in this repository. Read it before changing code. Human-facing docs start at [README.md](README.md) and [docs/README.md](docs/README.md).
+
+## First steps
+
+```bash
+bun install
+bun run typecheck                                  # src/**/*.ts
+bunx tsc --noEmit -p tsconfig.tests.json           # scoped tests + scripts
+bun test --parallel=1                              # full suite (always use --parallel=1)
+```
+
+Requirements: **Bun >= 1.2** (Docker image uses `oven/bun:1.4-slim`; local dev verified on 1.4.x). Only runtime dependency is `hono`. Do not add frameworks, a dashboard build step, or new runtime dependencies without a strong reason.
+
+## Repository map
+
+| Path | Responsibility |
+| --- | --- |
+| `src/index.ts` | Bun.serve + Hono wiring, route mounting, `/health`, `/livez`, `/readyz`, `/metrics`, maintenance, graceful shutdown. |
+| `src/config.ts` | Environment parsing; `DATABASE_URL`, `ROUTER_MASTER_KEY`, limits, timeouts, shared-state URL. |
+| `src/db.ts` | Synchronous `db` facade: native `bun:sqlite` by default, or PostgreSQL via `PgSyncBridge` when `DATABASE_URL` is set. Schema/migrations/indexes for both dialects. |
+| `src/sql-dialect.ts` · `src/pg-sync-bridge.ts` · `src/pg-worker.ts` | PostgreSQL SQL translation, PG schema/migrations, synchronous worker bridge using `Bun.SQL` (`max: 1`). |
+| `src/store.ts` | Providers, settings cache, logs, rollups, spend ledger, audit events, dashboard sessions, backup/secret-encryption warnings. |
+| `src/keys.ts` · `src/auth.ts` | Hashed client keys (allow/deny/rpm/budget/config_delivery), master/OIDC auth, admin auth, local-admin cookie check. |
+| `src/core.ts` · `src/stream.ts` · `src/translate.ts` · `src/openai-translate.ts` | Request routing/fallback/retries/cache/logging, SSE transforms and passthrough, Anthropic ⇄ OpenAI translation. |
+| `src/catalog.ts` · `src/pricing.ts` · `src/limits.ts` · `src/concurrency.ts` · `src/breaker.ts` · `src/state.ts` | Discovery, cost estimates, rate limits, in-flight cap, circuit breakers, optional Redis/Valkey state. |
+| `src/oidc.ts` · `src/oidc-login.ts` · `src/routes/oauth.ts` · `src/device-flow.ts` | OIDC **relying-party** verification/dashboard SSO, device-flow authorization server, shared `/oauth/token` & `/oauth/revoke`. |
+| `src/oidc-provider*.ts` · `src/routes/oidc-provider.ts` · `src/routes/admin-oidc.ts` | Built-in **OIDC Provider** (local users, groups, roles, invites, waitlist, registration policy, clients, discovery/JWKS, authorize/token/userinfo, login/register pages, admin API). |
+| `src/routes/v1.ts` · `src/routes/openai.ts` | Public inference APIs. |
+| `src/routes/admin*.ts` | Admin APIs: providers/models/keys/logs/settings (`admin.ts`), model map/access explainer (`admin-access.ts`), onboarding/breakdown (`admin-insights.ts`), backups (`admin-ops.ts`), identity (`admin-oidc.ts`). |
+| `src/routes/managed.ts` · `src/desktop-config.ts` · `src/desktop-bootstrap.ts` · `src/enterprise-policy.ts` | Claude Code `/managed/settings`, Desktop profile, 3P bootstrap config server, base64 setup bundles, enterprise policy. |
+| `src/routes/dashboard.ts` · `src/dashboard.html` | Single-file dashboard SPA (vanilla JS/CSS, inline, no build). |
+| `scripts/backup.ts` · `scripts/load-test.ts` · `scripts/credential-helper.*` | Backup CLI, load tester, Desktop helper-script wrappers. |
+| `test/` | Bun tests with mock upstream servers; `test/setup.ts` preloads isolated test config. |
+
+Human docs: [README](README.md), [getting started](docs/getting-started.md), [Claude Desktop MDM](docs/claude-desktop-mdm.md), [OIDC Provider](docs/oidc-provider.md), [PostgreSQL](docs/postgres.md), [troubleshooting](docs/troubleshooting.md), [full reference](docs/reference.md), [roadmap](docs/planned-features.md).
+
+## Verification commands
+
+| Task | Command |
+| --- | --- |
+| Full tests | `bun test --parallel=1` |
+| Targeted tests | `bun test --parallel=1 test/<file>.test.ts` |
+| Source typecheck | `bun run typecheck` (`tsconfig.json` includes only `src/**/*.ts`) |
+| Scoped test/script typecheck | `bunx tsc --noEmit -p tsconfig.tests.json` (backup/perf/PG tests and `scripts/backup.ts`) |
+| Dashboard syntax check | extract `<script>` block(s) from `src/dashboard.html` and run `new Function(src)` |
+| Load test | `bun scripts/load-test.ts --key="$ROUTER_MASTER_KEY" --model=<slug>` |
+| Docs internal links | verify relative `.md` links and `#anchors` resolve |
+| Optional live PostgreSQL test | `TEST_DATABASE_URL=postgres://… bun test --parallel=1 test/pg-sync-bridge.test.ts` |
+
+### Test environment invariants
+
+- `bunfig.toml` preloads `test/setup.ts`, which creates a temp `DATA_DIR`, sets `ROUTER_MASTER_KEY=test-key`, `ROUTER_ENCRYPTION_KEY=integration-encryption-key`, `MODEL_CACHE_TTL_MS=1`, disables cache/rate limit, and clears provider env keys.
+- Tests share one SQLite DB within a run. **Always run with `--parallel=1`**; parallel files can delete each other's providers/settings/logs.
+- Admin requests in tests normally use `{ "x-api-key": "test-key" }` (master = `config.masterKey`). Route tests can mount sub-routers directly (e.g. `app.route("/admin", adminOidc)`) or use shared helpers.
+- Tests must clean up DB rows and settings they create, and restore global config/state (`config` fields, settings, caches, model maps, policies, hidden models, pricing, fallback chain).
+- `tsconfig.tests.json` is deliberately minimal (pre-existing type errors exist in some older test files). If you add a test that must be typechecked, add it there only if it typechecks cleanly.
+
+## Critical invariants
+
+### 1. Database compatibility (SQLite + PostgreSQL)
+
+- **All data access is synchronous** through `import { db } from "./db"`: `db.query(sql).get/all/run(...)`, `db.run(sql, params?)`, `db.exec(sql)`, `db.transaction(fn)`, `db.close()`. Never make store/key/query functions `async`; the PostgreSQL support uses a synchronous worker bridge (`src/pg-sync-bridge.ts`).
+- SQLite is the default. `DATABASE_URL` switches to PostgreSQL and runs the PostgreSQL schema/migrations in `src/sql-dialect.ts`. Keep everything working on both:
+  - Use `?` placeholders (translated to `$1…` in PG). Do not write `$1` inline.
+  - Use portable `ON CONFLICT (...) DO UPDATE/DO NOTHING`, `RETURNING`, `COALESCE`, standard `CASE`, `substr`, `||`.
+  - Avoid SQLite-only constructs: `INSERT OR REPLACE`, `INSERT OR IGNORE`, scalar `MAX(0, …)` (use `GREATEST` in PG or a portable expression), `PRAGMA` in shared paths, `AUTOINCREMENT` (use TEXT UUID PKs for new tables, or add corresponding PG `BIGSERIAL` DDL).
+  - New tables need **both** SQLite and PostgreSQL DDL (add to `src/db.ts` + `src/sql-dialect.ts`, or branch on `(db as any).dialect === "postgres"` in module-specific schema init like `src/oidc-provider-db.ts`). Add indexes in both dialect blocks.
+  - `db.transaction(fn)` callbacks must be synchronous and non-nested (no `await`, no Promises).
+  - Guard SQLite-only operations (WAL checkpoints, `PRAGMA`, `VACUUM INTO`) behind `db.dialect === "sqlite"`. PostgreSQL backups are external (`pg_dump`/PITR); `POST /admin/backups` returns `501 unsupported`.
+  - `checkDatabaseWritable()` uses SQLite `BEGIN IMMEDIATE` or PostgreSQL `BEGIN READ WRITE` + rollback.
+- **Log writes** (`insertLog`) must atomically insert the log, update `log_rollups`/`key_usage_rollups`, and update `key_spend_ledger` (`total`, `daily:YYYY-MM-DD`, `monthly:YYYY-MM`) in one transaction. Budgets read the durable ledger, so **pruning/clearing logs must not reset spend**.
+- Rollups are maintained incrementally during insert/prune (no full rebuild on normal maintenance); `rebuildRollups()` is only for migration/repair.
+- In-process caches: settings cache, providers cache (5 s), key prefix cache (30 s TTL, local invalidation), budget cache (5 s), pricing/glob caches. Invalidate on local mutations; remember multi-instance processes do not share these caches. `settingsCache` does not poll external DB writes.
+
+### 2. Auth, scopes, and secrets
+
+- `auth.ts` resolves master key (`ROUTER_MASTER_KEY`), Relay client keys, OIDC **relying-party** JWTs, dashboard sessions (`rc_session`), and also local provider admin sessions (`relay_user_session` where role has `admin=1`).
+- Client keys: secret shown once, stored SHA-256 hash + prefix; scopes `inference` (default) / `admin`; optional `allowed_models` + `denied_models` globs (deny wins), expiry, per-key `rpm`, budgets (`daily`/`monthly`/`total`), and `config_delivery`.
+- **Managed config authorization:** `/managed/settings` and `/managed/desktop-profile` require master/admin-scope/OIDC-admin or an inference key with `config_delivery: true`; plain inference keys get `403 permission_error`. `/desktop/bootstrap` accepts the bootstrap token or an admin credential only when `require_token` is true — never an inference key. Do not relax these checks.
+- `/oauth/token` is shared: device-flow grants (`urn:ietf:params:oauth:grant-type:device_code`), device refresh tokens, and built-in Provider `authorization_code` / OIDC `refresh_token` grant dispatch. Preserve device-flow behavior/tests.
+- Device flow: hashed codes/tokens, refresh rotation, family reuse detection, absolute family lifetime; in-process state (single instance).
+- Built-in OIDC Provider:
+  - PKCE `S256` mandatory, exact registered `redirect_uri` match, consent bound to session user, single-use hashed codes, ES256 JWTs (`token_use` separates ID/access tokens), configured `issuer` used for discovery, minting, and userinfo.
+  - Public vs confidential clients; confidential secrets hashed and shown once; Basic or `client_secret_post`.
+  - Refresh rotation; reuse revokes the family; `family_expires_at` caps lifetime.
+  - Local users use Argon2id (`Bun.password`); sessions are hashed in `user_sessions`; cookie `relay_user_session` is HttpOnly/SameSite=Lax/Secure-aware.
+  - Password change, disable, or delete must revoke user sessions, refresh tokens, authorization codes, and pending authorization requests.
+  - Registration policy (`settings` key `registration_policy`): default `invite_only`; modes `open`/`invite_only`/`waitlist`/`closed`; domain allow/block lists; default role/groups; public waitlist + auto-approve (auto-approve only when allowlist empty/matching; blocked domains always rejected). Invites bypass mode/domain restrictions by design and consume `max_uses`; duplicates are `409 email_taken`.
+  - Admin safety: last active admin protected (`409 last_admin`), seeded roles protected, role slugs immutable, confidential client flag not flipped via PATCH, no hashes/passwords/secrets in API responses or audit details. No email verification/delivery exists.
+  - OIDC **relying party** (`OIDC_ISSUER` etc., external IdP) is separate from the built-in **OIDC Provider** (local accounts). Keep naming clear.
+- Secrets: use `encryptSecret`/`decryptSecret` (AES-256-GCM when `ROUTER_ENCRYPTION_KEY` is set; plaintext fallback otherwise). Decrypt failures return `""`, never ciphertext as a credential. Warn about stored secrets via `warnAboutSecretEncryption`/`secretEncryptionStatus` using counts/names only. Never log or return secrets, passwords, invite tokens, client secrets, bootstrap tokens, or password hashes.
+- Invites, refresh tokens, auth codes, client secrets, bootstrap tokens, and sessions are stored hashed and plaintext is returned once. Static bootstrap keys/providers/OIDC client secrets/signing private JWK are encrypted at rest when encryption is configured.
+- Outbound provider/OIDC fetches use `redirect: "manual"` and reject 3xx (credentials must never follow redirects). OIDC endpoints must be HTTPS (loopback HTTP only for dev/test).
+
+### 3. Streaming & HTTP contracts
+
+- SSE streams must terminate cleanly: Anthropic passthrough requires `message_stop`; translated OpenAI requires `finish_reason` or `[DONE]`; OpenAI ingress requires `message_stop` or upstream error. **Clean EOF without a terminal marker is an error** (SSE `error` event, no synthetic `message_stop`/finish; log `ok=0`, increment stream-error metrics).
+- Enforce `MAX_SSE_BUFFER_BYTES` residual buffer cap, `STREAM_IDLE_TIMEOUT_MS` upstream idle timeout (reset on received bytes, not client backpressure waits), pull-based backpressure, and client-abort propagation across all SSE pumps (`src/stream.ts`, `src/core.ts`, `src/routes/openai.ts`, server-tools paths).
+- Logs: try-level failures are attributed per attempt; client request vs upstream attempt metrics are distinct. Budget check returns `402 billing_error`; policy/key denials `403 permission_error`; hidden/unknown model `404`.
+- Request limits (`MAX_BODY_BYTES`, `MAX_MESSAGES`), rate limits (per-key RPM fallback to global), concurrency cap, retry-backoff only before stream starts, circuit breaker, key pools quarantine. Do not change error shapes clients rely on.
+
+### 4. Claude Desktop compatibility
+
+- Gateway/Desktop model IDs must contain `claude`/`anthropic` and **must not** contain competitor brand tokens (`glm`, `qwen`, `deepseek`, `gpt`, `gemini`, `kimi`, `minimax`, …). Generated aliases are `claude-<tier>--<8hex>`; real Claude IDs unchanged; original slugs remain routable; response echoes requested ID. `claude-*` globs continue matching.
+- 3P bootstrap config response is the **flat** managed config object (not wrapped), ETag/304 + `no-store`. Local snippet uses `bootstrapEnabled`, `bootstrapUrl`, `bootstrapHeaders` (`X-Relay-Bootstrap-Token`), `trustBootstrapDelivery`.
+- `/managed/settings` shape is Claude Code `.mcp.json`-style keyed by server name; Desktop `/managed/desktop-profile` uses array form. Enterprise policy derivation lives in `enterprise-policy.ts`; don't duplicate.
+- Gateway type `anthropic` / `commandcode` with upstream ID containing `claude` → native `/messages` passthrough; everything else translated to OpenAI chat completions.
+
+### 5. Dashboard (`src/dashboard.html`)
+
+- Single HTML file, vanilla JS/CSS, no bundler/imports/CDN. Keep it self-contained and style-consistent (dark monochrome, system/Geist/Space Grotesk, inline SVG icons).
+- Preserve existing helpers/patterns: `api`, `withBusy`, `toast`, `confirmDialog`, `esc`, `showSecret`, existing view routing (`setView`), focus traps/aria labels/live regions.
+- Escape all API/user data before inserting HTML; never put secrets into persistent state/localStorage; show one-time secrets only in ephemeral callouts.
+- After edits, extract `<script>` blocks and parse with `new Function`; check element IDs/actions referenced exist. No dashboard unit test suite currently exists (backend contract tests cover APIs).
+
+### 6. Docs
+
+- Keep docs in sync with behavior: `README.md` (landing), `docs/reference.md` (full env/API/admin), `docs/getting-started.md`, `docs/claude-desktop-mdm.md`, `docs/oidc-provider.md`, `docs/postgres.md`, `docs/troubleshooting.md`, `docs/planned-features.md`, `docs/README.md` (index).
+- Update docs for changed API shapes/error codes/env vars/defaults. Fix internal `#anchors` and relative paths; validate links.
+- Do not claim unsupported behavior (e.g., no email verification, no SQLite→PostgreSQL importer, SQLite-only backups, no live PostgreSQL CI unless added).
+
+## Common change recipes
+
+- **Add an admin endpoint:** add/handle route in the right `src/routes/admin*.ts` router (mounted in `src/index.ts`), reuse `adminAuth`, return `{ok:false,error:{code,message}}` or existing error shape, audit mutations where appropriate, add route tests, add dashboard card/action if user-facing.
+- **Add a DB column/table:** update SQLite schema + `ensureColumn` migration in `src/db.ts`; add matching PG column/table + `ALTER TABLE … ADD COLUMN IF NOT EXISTS` in `src/sql-dialect.ts` (or module DDL branch); use TEXT/PG-safe types; update queries/keys/store; add tests under SQLite and keep SQL portable.
+- **Add a client key/access rule:** change validation + storage in `keys.ts`/`db.ts`, surface in admin API (`routes/admin.ts`) and dashboard Clients, enforce at request path (`auth.ts`/`core.ts`/`routes/v1.ts`), add denial tests.
+- **Touch streaming:** update all pumps (Anthropic passthrough, OpenAI translation, OpenAI ingress, server-tools) consistently; add truncation/idle/buffer/backpressure tests (`test/stream-fixes.test.ts`, `test/stream.test.ts`).
+- **Touch OIDC Provider:** update `oidc-provider-db.ts` schema/queries, `oidc-provider.ts` grants/JWTs/sessions, `routes/oidc-provider.ts` public/HTML, `routes/admin-oidc.ts` admin API, `dashboard.html` Identity view, and `test/oidc-provider.test.ts`. Keep provider issuer/JWKS/userinfo/token consistent.
+- **PostgreSQL changes:** run `bun test --parallel=1 test/postgres-dialect.test.ts test/pg-sync-bridge.test.ts test/backup-readyz.test.ts`. Live PG is gated on `TEST_DATABASE_URL`.
+
+## Definition of done
+
+- [ ] Behavior implemented with minimal scope; existing contracts preserved.
+- [ ] `bun run typecheck` and `bunx tsc --noEmit -p tsconfig.tests.json` pass (or updated test typecheck scope if applicable).
+- [ ] `bun test --parallel=1` passes; new/updated tests cover changed behavior and denial paths.
+- [ ] Dashboard script parses if `src/dashboard.html` changed; inputs labelled, errors surfaced, secrets one-time.
+- [ ] No secrets logged/returned; SQL remains SQLite+PostgreSQL portable; SQLite-specific operations guarded.
+- [ ] Docs updated (README/reference/guides/troubleshooting/planned-features) and links/anchors valid.
+- [ ] Do not commit/push unless the user asks; if committing, follow the repository/user commit conventions.

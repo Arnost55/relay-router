@@ -13,6 +13,7 @@ The guides below go deeper.
 | [postgres.md](./postgres.md) | Optional PostgreSQL datastore: `DATABASE_URL`, `docker-compose.postgres.yml`, the synchronous worker bridge, limited backups (`pg_dump`), readiness, operational caveats, gated integration test, troubleshooting. |
 | [troubleshooting.md](./troubleshooting.md) | Symptom → cause → fix matrix: 401/403/404/402, empty `/v1/models`, Claude Desktop config warnings, bootstrap 401, stream truncation/timeout, `/readyz` 503, backup restore, redirect errors, OAuth rate limits, PostgreSQL connection/backup issues, OIDC Provider errors. |
 | [planned-features.md](./planned-features.md) | Research-backed roadmap with implementation status (Done / Planned / Not planned) and explicit non-goals. |
+| [AGENTS.md](../AGENTS.md) · [llms.txt](../llms.txt) | AI/agent guide: repo map, invariants, verification commands, pitfalls; LLM-friendly documentation index. |
 
 ## Suggested reading order
 
@@ -25,6 +26,9 @@ The guides below go deeper.
 - **Signing users in with local accounts / built-in IdP:** [oidc-provider.md](./oidc-provider.md)
   → [Reference → Built-in OIDC Provider](./reference.md#built-in-oidc-provider).
 - **Auditing capabilities:** [planned-features.md](./planned-features.md).
+- **Working with an AI coding agent:** [AGENTS.md](../AGENTS.md) (rules and
+  invariants), [CLAUDE.md](../CLAUDE.md), and [llms.txt](../llms.txt)
+  (machine-friendly docs index).
 
 ## Key concepts
 

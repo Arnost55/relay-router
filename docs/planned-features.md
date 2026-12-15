@@ -506,8 +506,9 @@ Both features were added after the §1–§7 roadmap items. Detailed guides:
   `/admin/oidc-clients` (+ `/:id`, `/:id/rotate-secret`) with validation and
   safety rules (last-admin protection `409 last_admin`, seeded roles protected
   `409 system_role`, hashes never returned, client secrets/invite tokens shown
-  once). Dashboard **Identity** view exposes Users, Groups, Roles, Invites,
-  Waitlist, Registration & OIDC settings, and OIDC clients cards plus links to
+  once). Dashboard **Identity** view exposes OIDC Provider, Registration
+  restrictions, Users, Groups, Roles, Invites, Waitlist, and OIDC clients
+  cards plus links to
   the public pages.
 - **Naming / coexistence:** this is the **OP** side (Relay issues tokens for
   local users). The existing OIDC **relying party** (`OIDC_ISSUER`, … for

@@ -1,0 +1,56 @@
+# Relay
+
+> Relay is a self-hosted LLM router and gateway built with Bun, TypeScript, and Hono. It serves Anthropic Messages and OpenAI Chat Completions APIs, routes across multiple providers with fallbacks/policies/budgets, manages Claude Desktop 3P configuration and enterprise policy, supports OIDC relying-party auth and a built-in OIDC Provider for local accounts, and optionally runs on PostgreSQL.
+
+## Core docs
+
+- [README](https://github.com/Arnost55/relay-router/blob/main/README.md): Overview, architecture, highlights, quick start (Bun/Docker/PostgreSQL), API and config at a glance, dashboard, security, project layout.
+- [docs index](https://github.com/Arnost55/relay-router/blob/main/docs/README.md): Map of all guides and suggested reading order.
+- [Getting started](https://github.com/Arnost55/relay-router/blob/main/docs/getting-started.md): First run end to end — provider, catalog, exposure, client key, Claude Desktop delivery, first request, OIDC Provider.
+- [Claude Desktop deployment](https://github.com/Arnost55/relay-router/blob/main/docs/claude-desktop-mdm.md): 3P credential kinds (static, helper script, external-idp OIDC, interactive device flow), MDM profile keys, central `/desktop/bootstrap` server, enterprise policy, Test connection, rollout checklist.
+- [Built-in OIDC Provider](https://github.com/Arnost55/relay-router/blob/main/docs/oidc-provider.md): Discovery/JWKS, authorization-code + PKCE, consent, refresh rotation, local users/roles/groups, invites, waitlist, registration restrictions, OIDC clients, admin API, login/register pages, security notes.
+- [PostgreSQL](https://github.com/Arnost55/relay-router/blob/main/docs/postgres.md): `DATABASE_URL` selection, synchronous `Bun.SQL` worker bridge, schema/migration behavior, Docker Compose, `pg_dump` backups, readiness, multi-instance caveats, gated live test.
+- [Troubleshooting](https://github.com/Arnost55/relay-router/blob/main/docs/troubleshooting.md): Symptom → cause → fix for 401/403/404/402, Claude Desktop/config warnings, bootstrap 401, stream truncation/timeout, `/readyz` 503, backups, redirect errors, OAuth limits, PostgreSQL, OIDC Provider.
+- [Reference](https://github.com/Arnost55/relay-router/blob/main/docs/reference.md): Complete environment variables, public/admin API tables, Claude Desktop details, OIDC Provider internals, PostgreSQL, Docker, backups, operational notes, project layout, tests.
+- [Planned features](https://github.com/Arnost55/relay-router/blob/main/docs/planned-features.md): Implemented roadmap, design decisions, and explicit non-goals/deferred items.
+
+## AI / agent docs
+
+- [AGENTS.md](https://github.com/Arnost55/relay-router/blob/main/AGENTS.md): Canonical guide for AI coding agents — repository map, invariants, SQLite/PostgreSQL rules, auth/secret rules, streaming contract, Claude Desktop constraints, dashboard rules, change recipes, definition of done.
+- [CLAUDE.md](https://github.com/Arnost55/relay-router/blob/main/CLAUDE.md): Claude Code entry point summarizing critical rules and pointing to AGENTS.md.
+
+## Source map
+
+- [src/index.ts](https://github.com/Arnost55/relay-router/blob/main/src/index.ts): Bun.serve/Hono wiring, route mounting, health/ready/metrics, graceful shutdown.
+- [src/db.ts](https://github.com/Arnost55/relay-router/blob/main/src/db.ts): Synchronous SQLite/PostgreSQL facade + schema/migrations.
+- [src/sql-dialect.ts](https://github.com/Arnost55/relay-router/blob/main/src/sql-dialect.ts): SQLite→PostgreSQL SQL translation and PG schema/indexes.
+- [src/pg-sync-bridge.ts](https://github.com/Arnost55/relay-router/blob/main/src/pg-sync-bridge.ts): Shared-memory/Worker synchronous bridge over Bun.SQL.
+- [src/store.ts](https://github.com/Arnost55/relay-router/blob/main/src/store.ts): Providers, settings, logs, rollups, durable spend ledger, audit, sessions.
+- [src/keys.ts](https://github.com/Arnost55/relay-router/blob/main/src/keys.ts): Hashed client keys, scopes, model allow/deny, RPM, budgets, config delivery, rotation.
+- [src/core.ts](https://github.com/Arnost55/relay-router/blob/main/src/core.ts): Routing, fallbacks, retries, budgets, cache, logging, metrics/OTel hooks.
+- [src/stream.ts](https://github.com/Arnost55/relay-router/blob/main/src/stream.ts): SSE transforms, passthrough, truncation detection, idle timeout, backpressure.
+- [src/enterprise-policy.ts](https://github.com/Arnost55/relay-router/blob/main/src/enterprise-policy.ts): Managed MCP/skills/plugins/Claude Code settings derivation and delivery.
+- [src/desktop-bootstrap.ts](https://github.com/Arnost55/relay-router/blob/main/src/desktop-bootstrap.ts): Claude Desktop 3P central bootstrap config/token.
+- [src/oidc-provider.ts](https://github.com/Arnost55/relay-router/blob/main/src/oidc-provider.ts): Built-in OIDC Provider core (ES256 keys/JWTs, sessions, grants, userinfo).
+- [src/oidc-provider-db.ts](https://github.com/Arnost55/relay-router/blob/main/src/oidc-provider-db.ts): Provider schemas/config/CRUD for users, roles, groups, invites, waitlist, clients.
+- [src/routes/oidc-provider.ts](https://github.com/Arnost55/relay-router/blob/main/src/routes/oidc-provider.ts) and [src/routes/admin-oidc.ts](https://github.com/Arnost55/relay-router/blob/main/src/routes/admin-oidc.ts): Public OIDC pages/endpoints and admin identity API.
+- [src/dashboard.html](https://github.com/Arnost55/relay-router/blob/main/src/dashboard.html): Single-file dashboard SPA (vanilla JS/CSS, no build step).
+- [test/](https://github.com/Arnost55/relay-router/tree/main/test): Bun test suite (mock upstreams). Run with `bun test --parallel=1`.
+
+## Commands
+
+- Install: `bun install`
+- Dev: `bun run dev`
+- Start: `bun start`
+- Typecheck: `bun run typecheck`
+- Scoped test/script typecheck: `bunx tsc --noEmit -p tsconfig.tests.json`
+- Tests: `bun test --parallel=1`
+- Optional live PostgreSQL test: `TEST_DATABASE_URL=postgres://… bun test --parallel=1 test/pg-sync-bridge.test.ts`
+- Backups CLI: `bun run scripts/backup.ts --label before-upgrade`
+- Load test: `bun scripts/load-test.ts --key="$ROUTER_MASTER_KEY" --model=<slug>`
+
+## Optional
+
+- [Dockerfile](https://github.com/Arnost55/relay-router/blob/main/Dockerfile) and [docker-compose.yml](https://github.com/Arnost55/relay-router/blob/main/docker-compose.yml): Hardened SQLite container.
+- [docker-compose.postgres.yml](https://github.com/Arnost55/relay-router/blob/main/docker-compose.postgres.yml): Relay + PostgreSQL 16 example.
+- [.env.example](https://github.com/Arnost55/relay-router/blob/main/.env.example): Environment variables with defaults/comments.

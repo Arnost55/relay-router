@@ -221,6 +221,7 @@ A single dependency-free dashboard at `/` includes:
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Symptom → cause → fix for 401/403/404/402, bootstrap, streams, readiness, backups, OAuth limits, PostgreSQL, and the OIDC Provider. |
 | [docs/reference.md](docs/reference.md) | Full API, environment, admin endpoints, OIDC provider, PostgreSQL, Docker, backups, notes, and test instructions. |
 | [docs/planned-features.md](docs/planned-features.md) | Implemented roadmap, design decisions, and explicit non-goals. |
+| [AGENTS.md](AGENTS.md) · [CLAUDE.md](CLAUDE.md) · [llms.txt](llms.txt) | AI/agent guide, repo invariants, verification commands, and LLM-friendly docs index. |
 
 ## Development
 
@@ -232,6 +233,8 @@ bun scripts/load-test.ts --key="$ROUTER_MASTER_KEY" --model=glm-4.6
 ```
 
 Tests use a temporary `DATA_DIR` via `bunfig.toml` and never touch your real `data/`. `--parallel=1` keeps suites that share SQLite deterministic. CI runs typecheck, test/scripts typecheck, the full suite, a Docker build, and a hardened-container readiness + graceful-stop smoke test.
+
+**For AI coding agents:** start with [AGENTS.md](AGENTS.md) for repository invariants, verification commands, and common pitfalls; [CLAUDE.md](CLAUDE.md) is the Claude Code entry point and [llms.txt](llms.txt) is a compact documentation index.
 
 The PostgreSQL bridge mechanics are tested in-process against Bun's in-memory SQLite adapter; a live PostgreSQL integration test is **gated** behind `TEST_DATABASE_URL` (skipped by default and not run in CI):
 
