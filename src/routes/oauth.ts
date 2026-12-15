@@ -314,20 +314,29 @@ function page(body: string): string {
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet" />
   <style>
+    :root { color-scheme: dark; }
     * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0b0b0d; color: #e8e8ea; font-family: Geist, system-ui, sans-serif; }
-    .card { width: min(420px, calc(100vw - 32px)); padding: 28px; border: 1px solid #26262c; border-radius: 14px; background: #121215; }
-    .mark { width: 34px; height: 34px; border-radius: 9px; background: #e8e8ea; color: #0b0b0d; display: grid; place-items: center; font-family: "Space Grotesk", sans-serif; font-weight: 600; margin-bottom: 16px; }
-    h1 { font-family: "Space Grotesk", sans-serif; font-size: 22px; margin: 0 0 6px; }
-    p { color: #9a9aa3; font-size: 13px; line-height: 1.5; margin: 0 0 18px; }
-    label { display: block; font-size: 12px; color: #9a9aa3; margin-bottom: 6px; }
-    input { width: 100%; padding: 10px 12px; border-radius: 9px; border: 1px solid #2c2c34; background: #0e0e11; color: #e8e8ea; font: inherit; letter-spacing: 0.08em; }
+    :focus-visible { outline: 2px solid #8b8b94; outline-offset: 2px; }
+    body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 20px 16px; background: #08080a; color: #ececee; font-family: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    .card { width: min(420px, calc(100vw - 32px)); padding: 28px; border: 1px solid #1e1e23; border-radius: 14px; background: #0f0f12; box-shadow: 0 40px 120px -40px rgba(0,0,0,.9); }
+    .mark { width: 34px; height: 34px; border-radius: 9px; background: linear-gradient(180deg, #202024, #131316); border: 1px solid #2a2a31; color: #fff; display: grid; place-items: center; font-family: "Space Grotesk", sans-serif; font-weight: 700; margin-bottom: 16px; }
+    h1 { font-family: "Space Grotesk", sans-serif; font-weight: 600; font-size: 22px; letter-spacing: -0.02em; margin: 0 0 6px; }
+    p { color: #8b8b94; font-size: 13px; line-height: 1.5; margin: 0 0 18px; }
+    label { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #8b8b94; margin-bottom: 6px; font-weight: 500; }
+    input { width: 100%; padding: 11px 13px; border-radius: 10px; border: 1px solid #2a2a31; background: #0d0d10; color: #ececee; font: inherit; letter-spacing: 0.08em; }
+    input::placeholder { color: #8b8b94; opacity: 1; }
+    input:focus { border-color: #55555f; box-shadow: 0 0 0 3px rgba(139,139,148,.32); }
     .row { display: flex; gap: 8px; margin-top: 14px; }
-    button, a.btn { flex: 1; padding: 10px 12px; border-radius: 9px; border: 1px solid #2c2c34; background: #1a1a1f; color: #e8e8ea; font: inherit; cursor: pointer; text-align: center; text-decoration: none; }
-    button.primary { background: #e8e8ea; color: #0b0b0d; border-color: #e8e8ea; font-weight: 500; }
-    a.link { color: #e8e8ea; font-size: 13px; display: inline-block; margin-top: 14px; }
-    #status { font-size: 13px; color: #9a9aa3; margin-top: 14px; min-height: 18px; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    button, a.btn { flex: 1; padding: 10px 12px; border-radius: 10px; border: 1px solid #2a2a31; background: #141417; color: #ececee; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; text-align: center; text-decoration: none; transition: background .15s, border-color .15s, opacity .15s; }
+    button:hover:not(:disabled), a.btn:hover { background: #1b1b20; border-color: #35353d; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    button.primary { background: #f4f4f5; color: #0a0a0b; border-color: #f4f4f5; font-weight: 600; }
+    button.primary:hover:not(:disabled) { background: #fff; }
+    button.danger { color: #f0a3a3; border-color: #4a2a2e; background: #1a1012; }
+    a.link { color: #ececee; font-size: 13px; display: inline-block; margin-top: 14px; }
+    #status { font-size: 13px; color: #8b8b94; margin-top: 14px; min-height: 18px; }
+    #status[role="alert"] { color: #f0a3a3; }
+    .mono { font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
   </style>
 </head>
 <body>
@@ -346,20 +355,28 @@ function unauthorizedPage(oidcLoginEnabled: boolean): string {
     <form id="login-form">
       <label for="key">Master key</label>
       <input id="key" type="password" placeholder="sk-router-…" autocomplete="current-password" />
-      <div class="row"><button class="primary" type="submit">Sign in</button></div>
+      <div class="row"><button class="primary" id="login-submit" type="submit">Sign in</button></div>
     </form>
     ${
       oidcLoginEnabled
         ? '<a class="link" href="/admin/oidc/login?next=%2Fdevice">Sign in with SSO</a>'
         : ""
     }
-    <div id="status"></div>
+    <div id="status" role="status" aria-live="polite"></div>
     <script>
-      document.getElementById('login-form').addEventListener('submit', async (event) => {
+      const loginForm = document.getElementById('login-form');
+      const loginSubmit = document.getElementById('login-submit');
+      const loginStatus = document.getElementById('status');
+      let loginBusy = false;
+      loginForm.addEventListener('submit', async (event) => {
         event.preventDefault();
+        if (loginBusy) return;
+        loginBusy = true;
         const key = document.getElementById('key').value.trim();
-        const status = document.getElementById('status');
-        status.textContent = 'Signing in…';
+        loginSubmit.disabled = true;
+        loginSubmit.textContent = 'Signing in…';
+        loginStatus.removeAttribute('role');
+        loginStatus.textContent = 'Signing in…';
         try {
           const res = await fetch('/admin/login', {
             method: 'POST',
@@ -368,12 +385,20 @@ function unauthorizedPage(oidcLoginEnabled: boolean): string {
           });
           if (!res.ok) {
             const data = await res.json().catch(() => null);
-            status.textContent = (data && data.error && data.error.message) || 'Sign-in failed';
+            loginStatus.setAttribute('role', 'alert');
+            loginStatus.textContent = (data && data.error && data.error.message) || 'Sign-in failed';
+            loginSubmit.disabled = false;
+            loginSubmit.textContent = 'Sign in';
+            loginBusy = false;
             return;
           }
           location.reload();
         } catch {
-          status.textContent = 'Sign-in failed';
+          loginStatus.setAttribute('role', 'alert');
+          loginStatus.textContent = 'Sign-in failed';
+          loginSubmit.disabled = false;
+          loginSubmit.textContent = 'Sign in';
+          loginBusy = false;
         }
       });
     </script>
@@ -396,15 +421,26 @@ function approvePage(
     <input id="code" value="${escaped}" placeholder="ABCD-EFGH" autocomplete="off" />
     <div class="row">
       <button class="primary" id="approve">Approve</button>
-      <button id="deny">Deny</button>
+      <button class="danger" id="deny">Deny</button>
     </div>
-    <div id="status"></div>
+    <div id="status" role="status" aria-live="polite"></div>
     <a class="link" href="/">Open dashboard</a>
     <script>
       const code = document.getElementById('code');
       const status = document.getElementById('status');
+      const approveBtn = document.getElementById('approve');
+      const denyBtn = document.getElementById('deny');
+      let busy = false;
       async function decide(decision) {
-        status.textContent = decision === 'approve' ? 'Approving…' : 'Denying…';
+        if (busy) return;
+        busy = true;
+        const label = decision === 'approve' ? 'Approving…' : 'Denying…';
+        approveBtn.disabled = true;
+        denyBtn.disabled = true;
+        if (decision === 'approve') approveBtn.textContent = label; else denyBtn.textContent = label;
+        status.removeAttribute('role');
+        status.textContent = label;
+        let ok = false;
         try {
           const res = await fetch('/oauth/device/approve', {
             method: 'POST',
@@ -412,15 +448,32 @@ function approvePage(
             body: JSON.stringify({ user_code: code.value.trim(), decision }),
           });
           const data = await res.json().catch(() => null);
-          status.textContent = res.ok
-            ? (decision === 'approve' ? 'Approved. You can close this window.' : 'Denied.')
-            : ((data && data.error_description) || (data && data.error) || 'Request failed');
+          ok = res.ok;
+          if (ok) {
+            status.textContent = decision === 'approve' ? 'Approved. You can close this window.' : 'Denied.';
+          } else {
+            status.setAttribute('role', 'alert');
+            status.textContent = (data && data.error_description) || (data && data.error) || 'Request failed';
+          }
         } catch {
+          status.setAttribute('role', 'alert');
           status.textContent = 'Request failed';
         }
+        busy = false;
+        if (!ok) {
+          approveBtn.disabled = false;
+          denyBtn.disabled = false;
+          approveBtn.textContent = 'Approve';
+          denyBtn.textContent = 'Deny';
+        } else {
+          approveBtn.textContent = 'Approve';
+          denyBtn.textContent = 'Deny';
+        }
       }
-      document.getElementById('approve').addEventListener('click', () => decide('approve'));
-      document.getElementById('deny').addEventListener('click', () => decide('deny'));
+      approveBtn.addEventListener('click', () => decide('approve'));
+      denyBtn.addEventListener('click', () => decide('deny'));
+      code.focus();
+      if (code.value.trim()) code.select();
     </script>
   `);
 }

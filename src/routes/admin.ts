@@ -93,7 +93,7 @@ import {
   recordLoginFailure,
   recordLoginSuccess,
 } from "../middleware";
-import type { Provider } from "../types";
+import type { Provider, RequestLog } from "../types";
 
 export const admin = new Hono();
 
@@ -1114,18 +1114,92 @@ admin.get("/logs/export.csv", (c) => {
 });
 
 const MAX_LOG_STREAMS = 50;
+const LOG_STREAM_POLL_MS = 1500;
+const LOG_STREAM_BATCH = 500;
+
 interface LogStreamHandle {
   closed: boolean;
-  wake: (() => void) | null;
+  ready: boolean;
+  lastId: number;
+  send: ((rows: RequestLog[]) => Promise<void>) | null;
   abort: (() => void) | null;
+  onClose: (() => void) | null;
 }
 const logStreamHandles = new Set<LogStreamHandle>();
+let logPollerTimer: ReturnType<typeof setInterval> | null = null;
+let logPollerInFlight = false;
+
+function stopLogPollerIfIdle(): void {
+  if (logStreamHandles.size > 0 || !logPollerTimer) return;
+  clearInterval(logPollerTimer);
+  logPollerTimer = null;
+}
+
+/** Start the single shared log poller (unref'd) if it isn't running. */
+function ensureLogPoller(): void {
+  if (logPollerTimer) return;
+  logPollerTimer = setInterval(() => {
+    void pollLogStreams();
+  }, LOG_STREAM_POLL_MS);
+  (logPollerTimer as { unref?: () => void }).unref?.();
+}
+
+/** One DB query per interval, fanned out to every active log stream. */
+async function pollLogStreams(): Promise<void> {
+  if (logPollerInFlight) return;
+  const clients = [...logStreamHandles].filter(
+    (handle) => !handle.closed && handle.ready && handle.send,
+  );
+  if (!clients.length) {
+    stopLogPollerIfIdle();
+    return;
+  }
+  logPollerInFlight = true;
+  try {
+    let minLastId = clients[0]!.lastId;
+    for (const client of clients) {
+      if (client.lastId < minLastId) minLastId = client.lastId;
+    }
+    const rows = logsAfter(minLastId, LOG_STREAM_BATCH);
+    if (!rows.length) return;
+    await Promise.all(
+      clients.map(async (client) => {
+        if (client.closed || !client.send) return;
+        const fresh = rows.filter((row) => row.id > client.lastId);
+        if (!fresh.length) return;
+        try {
+          await client.send(fresh);
+          const maxId = fresh[fresh.length - 1]!.id;
+          if (maxId > client.lastId) client.lastId = maxId;
+        } catch (err) {
+          // DB may be closing during shutdown; don't crash the poller.
+          console.error(
+            "[router] log stream write failed:",
+            err instanceof Error ? err.message : err,
+          );
+        }
+      }),
+    );
+  } catch (err) {
+    // DB may be closing during shutdown; keep the stream from crashing.
+    console.error(
+      "[router] log stream poll failed:",
+      err instanceof Error ? err.message : err,
+    );
+  } finally {
+    logPollerInFlight = false;
+  }
+}
 
 /** Terminate every active `/admin/logs/stream` SSE connection (graceful shutdown). */
 export function closeLogStreams(): void {
   for (const handle of [...logStreamHandles]) {
     handle.closed = true;
-    handle.wake?.();
+    try {
+      handle.onClose?.();
+    } catch {
+      /* ignore */
+    }
     try {
       handle.abort?.();
     } catch {
@@ -1133,6 +1207,10 @@ export function closeLogStreams(): void {
     }
   }
   logStreamHandles.clear();
+  if (logPollerTimer) {
+    clearInterval(logPollerTimer);
+    logPollerTimer = null;
+  }
 }
 
 export function activeLogStreamCount(): number {
@@ -1144,19 +1222,28 @@ admin.get("/logs/stream", (c) => {
     return c.json({ error: { message: "too many open log streams" } }, 503);
   }
   const afterParam = Number(c.req.query("after"));
-  let lastId =
+  const initialLastId =
     Number.isFinite(afterParam) && afterParam > 0 ? afterParam : maxLogId();
 
   // Register synchronously so a shutdown that races the stream callback still
-  // closes this connection.
-  const handle: LogStreamHandle = { closed: false, wake: null, abort: null };
+  // closes this connection and the shared poller accounts for its cursor.
+  const handle: LogStreamHandle = {
+    closed: false,
+    ready: false,
+    lastId: initialLastId,
+    send: null,
+    abort: null,
+    onClose: null,
+  };
   logStreamHandles.add(handle);
+  ensureLogPoller();
 
   c.header("cache-control", "no-store");
   const response = streamSSE(c, async (stream) => {
     handle.abort = () => stream.abort();
     if (handle.closed) {
       logStreamHandles.delete(handle);
+      stopLogPollerIfIdle();
       try {
         stream.abort();
       } catch {
@@ -1164,56 +1251,42 @@ admin.get("/logs/stream", (c) => {
       }
       return;
     }
+    let resolveClosed!: () => void;
+    const closed = new Promise<void>((resolve) => {
+      resolveClosed = resolve;
+    });
     const stop = () => {
       handle.closed = true;
-      handle.wake?.();
+      resolveClosed();
     };
+    handle.onClose = stop;
     stream.onAbort(stop);
+    handle.send = async (rows) => {
+      for (const row of rows) {
+        if (handle.closed) break;
+        await stream.writeSSE({
+          event: "log",
+          id: String(row.id),
+          data: JSON.stringify(row),
+        });
+      }
+    };
 
     try {
       // Keep-alive comment so proxies don't cut the connection.
-      await stream.writeSSE({ event: "ready", data: JSON.stringify({ lastId }) });
-
-      while (!handle.closed) {
-        try {
-          const rows = logsAfter(lastId, 100);
-          for (const row of rows) {
-            if (handle.closed) break;
-            lastId = Math.max(lastId, row.id);
-            await stream.writeSSE({
-              event: "log",
-              id: String(row.id),
-              data: JSON.stringify(row),
-            });
-          }
-        } catch (err) {
-          // DB may be closing during shutdown; keep the stream from crashing.
-          console.error(
-            "[router] log stream poll failed:",
-            err instanceof Error ? err.message : err,
-          );
-          handle.closed = true;
-          break;
-        }
-        if (handle.closed) break;
-        await new Promise<void>((resolve) => {
-          if (handle.closed) {
-            resolve();
-            return;
-          }
-          const timer = setTimeout(() => {
-            handle.wake = null;
-            resolve();
-          }, 1500);
-          handle.wake = () => {
-            clearTimeout(timer);
-            handle.wake = null;
-            resolve();
-          };
-        });
-      }
+      await stream.writeSSE({
+        event: "ready",
+        data: JSON.stringify({ lastId: handle.lastId }),
+      });
+      handle.ready = true;
+      ensureLogPoller();
+      await closed;
     } finally {
+      handle.closed = true;
+      handle.ready = false;
+      handle.send = null;
       logStreamHandles.delete(handle);
+      stopLogPollerIfIdle();
     }
   });
   // streamSSE sets Cache-Control: no-cache; enforce no-store for log data.

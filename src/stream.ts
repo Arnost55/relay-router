@@ -18,6 +18,88 @@ export interface StreamOutcome {
 
 const encoder = new TextEncoder();
 
+/** Per-stream byte ceiling; stops a hostile/runaway upstream from buffering forever. */
+export const MAX_STREAM_BYTES = 32 * 1024 * 1024;
+
+export interface BackpressureControl {
+  readonly cancelled: boolean;
+  waitForCapacity(): Promise<void>;
+  onPull(): void;
+  cancel(): void;
+}
+
+/**
+ * Flow control for a ReadableStream pumped from `start()`. `waitForCapacity`
+ * resolves as soon as the consumer has room (the stream's `pull()` callback)
+ * or the stream is cancelled, so a slow client never causes unbounded reads.
+ */
+export function createBackpressure(
+  controller: ReadableStreamDefaultController<Uint8Array>,
+): BackpressureControl {
+  let pending: (() => void) | null = null;
+  let cancelled = false;
+  return {
+    get cancelled() {
+      return cancelled;
+    },
+    waitForCapacity() {
+      if (cancelled) return Promise.resolve();
+      let desired: number | null = null;
+      try {
+        desired = controller.desiredSize;
+      } catch {
+        desired = 0;
+      }
+      if (desired !== null && desired > 0) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        pending = resolve;
+      });
+    },
+    onPull() {
+      if (!pending) return;
+      const resolve = pending;
+      pending = null;
+      resolve();
+    },
+    cancel() {
+      cancelled = true;
+      if (pending) {
+        const resolve = pending;
+        pending = null;
+        resolve();
+      }
+    },
+  };
+}
+
+export interface ChunkNormalizer {
+  /** Normalize CRLF for one decoded chunk without copying prior chunks. */
+  push(chunk: string): string;
+  /** Flush a trailing CR held across chunks at end of stream. */
+  flush(): string;
+}
+
+export function createSseNormalizer(): ChunkNormalizer {
+  let pendingCR = false;
+  return {
+    push(chunk: string): string {
+      if (!chunk) return chunk;
+      let text = pendingCR ? "\r" + chunk : chunk;
+      pendingCR = false;
+      if (text.endsWith("\r")) {
+        pendingCR = true;
+        text = text.slice(0, -1);
+      }
+      return text.replace(/\r\n/g, "\n");
+    },
+    flush(): string {
+      if (!pendingCR) return "";
+      pendingCR = false;
+      return "\r";
+    },
+  };
+}
+
 function sseFrame(event: string, data: unknown): Uint8Array {
   return encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
@@ -45,10 +127,17 @@ export function transformOpenAIStream(
   const reader = upstream.getReader();
   const decoder = new TextDecoder();
   const messageId = `msg_${crypto.randomUUID().replace(/-/g, "")}`;
+  let bpRef: BackpressureControl | null = null;
 
   return new ReadableStream<Uint8Array>({
-    async start(controller) {
+    start(controller) {
+      const bp = createBackpressure(controller);
+      bpRef = bp;
+      void (async () => {
+      const normalizer = createSseNormalizer();
       let buffer = "";
+      let emittedBytes = 0;
+      let capExceeded = false;
       let started = false;
       let nextIndex = 0;
       let finishReason: string | null = null;
@@ -65,12 +154,25 @@ export function transformOpenAIStream(
       let anonOrder = -1;
       let lastAnonTool: { order: number; id: string | null } | null = null;
 
-      const emit = (event: string, data: unknown) => {
+      const emitRaw = (frame: Uint8Array) => {
         try {
-          controller.enqueue(sseFrame(event, data));
+          controller.enqueue(frame);
         } catch {
           /* stream was cancelled */
         }
+      };
+
+      const emit = (event: string, data: unknown) => {
+        if (capExceeded) return;
+        const frame = sseFrame(event, data);
+        if (emittedBytes + frame.byteLength > MAX_STREAM_BYTES) {
+          capExceeded = true;
+          throw new Error(
+            `stream exceeded maximum size of ${MAX_STREAM_BYTES} bytes`,
+          );
+        }
+        emittedBytes += frame.byteLength;
+        emitRaw(frame);
       };
 
       const ensureStart = () => {
@@ -293,43 +395,64 @@ export function transformOpenAIStream(
           }
           try {
             handleChunk(JSON.parse(data));
-          } catch {
-            // Ignore malformed keep-alive / vendor noise.
+          } catch (err) {
+            // Surface the byte-cap error; ignore malformed keep-alive/vendor noise.
+            if (capExceeded) throw err;
           }
         }
       };
 
       const drain = () => {
+        let start = 0;
         let idx: number;
-        while ((idx = buffer.indexOf("\n\n")) >= 0) {
-          const raw = buffer.slice(0, idx);
-          buffer = buffer.slice(idx + 2);
-          processEvent(raw);
+        while ((idx = buffer.indexOf("\n\n", start)) >= 0) {
+          processEvent(buffer.slice(start, idx));
+          start = idx + 2;
         }
+        if (start > 0) buffer = buffer.slice(start);
       };
 
       try {
-        while (!sawDone) {
+        while (!sawDone && !bp.cancelled) {
           const { done, value } = await reader.read();
           if (done) break;
-          buffer = (buffer + decoder.decode(value, { stream: true })).replace(
-            /\r\n/g,
-            "\n",
-          );
-          drain();
+          if (value && value.byteLength > 0) {
+            const normalized = normalizer.push(decoder.decode(value, { stream: true }));
+            if (normalized) {
+              buffer += normalized;
+              drain();
+            }
+          }
+          await bp.waitForCapacity();
         }
-        buffer = (buffer + decoder.decode()).replace(/\r\n/g, "\n");
-        if (buffer.trim()) processEvent(buffer);
+        if (!bp.cancelled) {
+          const tail = decoder.decode();
+          if (tail) {
+            buffer += normalizer.push(tail);
+          }
+          const trailing = normalizer.flush();
+          if (trailing) buffer += trailing;
+          if (buffer.trim()) processEvent(buffer);
+        }
       } catch (err) {
         errored = true;
         if (outcome) outcome.errored = true;
-        emit("error", {
-          type: "error",
-          error: {
-            type: "api_error",
-            message: err instanceof Error ? err.message : String(err),
-          },
-        });
+        try {
+          await reader.cancel();
+        } catch {
+          /* ignore */
+        }
+        // Emit the error directly (bypassing the byte cap) so the client still
+        // sees a protocol error when the cap itself was what tripped.
+        emitRaw(
+          sseFrame("error", {
+            type: "error",
+            error: {
+              type: "api_error",
+              message: err instanceof Error ? err.message : String(err),
+            },
+          }),
+        );
       } finally {
         try {
           if (!errored) {
@@ -378,8 +501,13 @@ export function transformOpenAIStream(
           }
         }
       }
+      })();
+    },
+    pull() {
+      bpRef?.onPull();
     },
     cancel(reason) {
+      bpRef?.cancel();
       return reader.cancel(reason);
     },
   });
@@ -396,10 +524,16 @@ export function passthroughAnthropicStream(
 ): ReadableStream<Uint8Array> {
   const reader = upstream.getReader();
   const decoder = new TextDecoder();
+  let bpRef: BackpressureControl | null = null;
 
   return new ReadableStream<Uint8Array>({
-    async start(controller) {
+    start(controller) {
+      const bp = createBackpressure(controller);
+      bpRef = bp;
+      void (async () => {
+      const normalizer = createSseNormalizer();
       let buffer = "";
+      let streamedBytes = 0;
 
       const process = (raw: string) => {
         // Only message_start/message_delta carry usage; skip parsing deltas.
@@ -424,29 +558,56 @@ export function passthroughAnthropicStream(
         }
       };
 
+      const drain = () => {
+        let start = 0;
+        let idx: number;
+        while ((idx = buffer.indexOf("\n\n", start)) >= 0) {
+          process(buffer.slice(start, idx));
+          start = idx + 2;
+        }
+        if (start > 0) buffer = buffer.slice(start);
+      };
+
       try {
-        while (true) {
+        while (!bp.cancelled) {
           const { done, value } = await reader.read();
           if (done) break;
-          try {
-            controller.enqueue(value);
-          } catch {
-            /* stream was cancelled */
+          if (value && value.byteLength > 0) {
+            streamedBytes += value.byteLength;
+            if (streamedBytes > MAX_STREAM_BYTES) {
+              throw new Error(
+                `stream exceeded maximum size of ${MAX_STREAM_BYTES} bytes`,
+              );
+            }
+            try {
+              controller.enqueue(value);
+            } catch {
+              /* stream was cancelled */
+            }
+            const normalized = normalizer.push(
+              decoder.decode(value, { stream: true }),
+            );
+            if (normalized) {
+              buffer += normalized;
+              drain();
+            }
           }
-          buffer = (buffer + decoder.decode(value, { stream: true })).replace(
-            /\r\n/g,
-            "\n",
-          );
-          let idx: number;
-          while ((idx = buffer.indexOf("\n\n")) >= 0) {
-            process(buffer.slice(0, idx));
-            buffer = buffer.slice(idx + 2);
-          }
+          await bp.waitForCapacity();
         }
-        buffer = (buffer + decoder.decode()).replace(/\r\n/g, "\n");
-        if (buffer.trim()) process(buffer);
+        if (!bp.cancelled) {
+          const tail = decoder.decode();
+          if (tail) buffer += normalizer.push(tail);
+          const trailing = normalizer.flush();
+          if (trailing) buffer += trailing;
+          if (buffer.trim()) process(buffer);
+        }
       } catch (err) {
         if (outcome) outcome.errored = true;
+        try {
+          await reader.cancel();
+        } catch {
+          /* ignore */
+        }
         try {
           controller.enqueue(
             sseFrame("error", {
@@ -472,8 +633,13 @@ export function passthroughAnthropicStream(
           /* already closed or cancelled */
         }
       }
+      })();
+    },
+    pull() {
+      bpRef?.onPull();
     },
     cancel(reason) {
+      bpRef?.cancel();
       return reader.cancel(reason);
     },
   });

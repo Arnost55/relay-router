@@ -1,6 +1,8 @@
 import { db } from "./db";
 import { config } from "./config";
 import { decryptSecret, encryptSecret, encryptionEnabled } from "./secrets";
+import { invalidateBudgetCache, recordKeySpend } from "./keys";
+import { invalidateProviderKeyCache } from "./provider-keys";
 import type { Provider, ProviderType, RequestLog } from "./types";
 
 /* Process-local settings cache: avoids a SQLite read + JSON.parse on every
@@ -143,6 +145,7 @@ export function deleteProvider(id: string): boolean {
   });
   const changes = remove();
   invalidateProviderCache();
+  invalidateProviderKeyCache(id);
   return changes > 0;
 }
 
@@ -239,23 +242,33 @@ export function setSetting(key: string, value: unknown): void {
   settingsCache.set(key, value);
 }
 
+let hiddenModelsSource: string[] | null = null;
+let hiddenModelsSet: Set<string> = new Set();
+
 export function getHiddenModels(): Set<string> {
-  return new Set(getSetting<string[]>("hidden_models", []));
+  const list = getSetting<string[]>("hidden_models", []);
+  if (list === hiddenModelsSource) return hiddenModelsSet;
+  hiddenModelsSource = list;
+  hiddenModelsSet = new Set(Array.isArray(list) ? list : []);
+  return hiddenModelsSet;
 }
 
 export function setHiddenModels(models: string[]): void {
-  setSetting("hidden_models", Array.from(new Set(models)));
+  const list = Array.from(new Set(models));
+  setSetting("hidden_models", list);
+  hiddenModelsSource = list;
+  hiddenModelsSet = new Set(list);
 }
 
 export function setModelVisibility(slug: string, visible: boolean): void {
-  const hidden = getHiddenModels();
+  const hidden = new Set(getHiddenModels());
   if (visible) hidden.delete(slug);
   else hidden.add(slug);
   setHiddenModels([...hidden]);
 }
 
 export function setModelsVisibility(slugs: string[], visible: boolean): void {
-  const hidden = getHiddenModels();
+  const hidden = new Set(getHiddenModels());
   for (const slug of slugs) {
     if (visible) hidden.delete(slug);
     else hidden.add(slug);
@@ -320,30 +333,75 @@ export interface LogInput {
   policyName?: string | null;
 }
 
+const INSERT_LOG_SQL = `INSERT INTO logs
+  (ts, method, path, model, upstream_model, provider, status, ok, latency_ms, stream, input_tokens, output_tokens, error, attempt, key_id, key_name, error_body, cost_usd, cached, request_id, principal_sub, principal_email, principal_groups, policy_name)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+
+const UPSERT_LOG_ROLLUP_SQL = `INSERT INTO log_rollups
+  (hour, is_test, model, provider, status, ok, count, streamed, latency_sum, input_tokens, output_tokens, cost_usd)
+  VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+  ON CONFLICT(hour, is_test, model, provider, status, ok) DO UPDATE SET
+    count = count + 1,
+    streamed = streamed + excluded.streamed,
+    latency_sum = latency_sum + excluded.latency_sum,
+    input_tokens = input_tokens + excluded.input_tokens,
+    output_tokens = output_tokens + excluded.output_tokens,
+    cost_usd = cost_usd + excluded.cost_usd`;
+
+const UPSERT_KEY_USAGE_SQL = `INSERT INTO key_usage_rollups
+  (key_id, requests, cost_usd, input_tokens, output_tokens)
+  VALUES (?, 1, ?, ?, ?)
+  ON CONFLICT(key_id) DO UPDATE SET
+    requests = requests + 1,
+    cost_usd = cost_usd + excluded.cost_usd,
+    input_tokens = input_tokens + excluded.input_tokens,
+    output_tokens = output_tokens + excluded.output_tokens`;
+
+const insertLogTx = db.transaction(
+  (entry: {
+    logParams: (string | number | null)[];
+    rollupParams: (string | number)[];
+    keyParams: (string | number)[] | null;
+  }): number => {
+    const result = db.run(INSERT_LOG_SQL, entry.logParams);
+    db.run(UPSERT_LOG_ROLLUP_SQL, entry.rollupParams);
+    if (entry.keyParams) db.run(UPSERT_KEY_USAGE_SQL, entry.keyParams);
+    return Number(result.lastInsertRowid);
+  },
+);
+
 export function insertLog(input: LogInput): number {
-  const result = db.run(
-    `INSERT INTO logs
-       (ts, method, path, model, upstream_model, provider, status, ok, latency_ms, stream, input_tokens, output_tokens, error, attempt, key_id, key_name, error_body, cost_usd, cached, request_id, principal_sub, principal_email, principal_groups, policy_name)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      new Date().toISOString(),
+  const ts = new Date().toISOString();
+  const ok = input.ok ? 1 : 0;
+  const latencyMs = Math.max(0, Math.round(input.latencyMs));
+  const stream = input.stream ? 1 : 0;
+  const inputTokens = Math.max(0, Math.round(input.inputTokens || 0));
+  const outputTokens = Math.max(0, Math.round(input.outputTokens || 0));
+  const costUsd = input.costUsd ?? 0;
+  const keyId = input.keyId ?? null;
+  const isTest = input.path === "/admin/test" ? 1 : 0;
+  const hour = `${ts.slice(0, 13)}:00:00.000Z`;
+
+  const rowId = insertLogTx({
+    logParams: [
+      ts,
       input.method,
       input.path,
       input.model,
       input.upstreamModel,
       input.provider,
       input.status,
-      input.ok ? 1 : 0,
-      Math.max(0, Math.round(input.latencyMs)),
-      input.stream ? 1 : 0,
-      Math.max(0, Math.round(input.inputTokens || 0)),
-      Math.max(0, Math.round(input.outputTokens || 0)),
+      ok,
+      latencyMs,
+      stream,
+      inputTokens,
+      outputTokens,
       input.error ?? null,
       input.attempt ?? 0,
-      input.keyId ?? null,
+      keyId,
       input.keyName ?? null,
       input.errorBody ?? null,
-      input.costUsd ?? 0,
+      costUsd,
       input.cached ? 1 : 0,
       input.requestId ?? null,
       input.principalSub ?? null,
@@ -351,10 +409,27 @@ export function insertLog(input: LogInput): number {
       input.principalGroups ?? null,
       input.policyName ?? null,
     ],
-  );
-  // Aggregate caches refresh on AGG_TTL_MS; do not clear them on every insert
-  // or a busy dashboard poll triggers a full stats scan per log line.
-  return Number(result.lastInsertRowid);
+    rollupParams: [
+      hour,
+      isTest,
+      input.model,
+      input.provider,
+      input.status,
+      ok,
+      stream,
+      latencyMs,
+      inputTokens,
+      outputTokens,
+      costUsd,
+    ],
+    keyParams: keyId ? [keyId, costUsd, inputTokens, outputTokens] : null,
+  });
+
+  recordKeySpend(keyId, costUsd);
+  // Rollup tables make these aggregates cheap, so invalidate to keep reads
+  // immediately consistent with just-inserted logs.
+  invalidateAggregates();
+  return rowId;
 }
 
 /**
@@ -397,8 +472,62 @@ export function warnAboutSecretEncryption(): void {
   }
 }
 
-/** Delete old/overflow logs according to LOG_RETENTION_DAYS / LOG_MAX_ROWS. */
-export function pruneLogs(): number {
+function isoHourOf(iso: string): string {
+  return `${iso.slice(0, 13)}:00:00.000Z`;
+}
+
+/** Recompute both rollup tables from the logs table (prune / upgrade). */
+export function rebuildRollups(): void {
+  const rebuild = db.transaction(() => {
+    db.run("DELETE FROM log_rollups");
+    db.run("DELETE FROM key_usage_rollups");
+    db.run(
+      `INSERT INTO log_rollups
+         (hour, is_test, model, provider, status, ok, count, streamed, latency_sum, input_tokens, output_tokens, cost_usd)
+       SELECT substr(ts, 1, 13) || ':00:00.000Z',
+              CASE WHEN path = '/admin/test' THEN 1 ELSE 0 END,
+              model, provider, status, ok,
+              COUNT(*), COALESCE(SUM(stream), 0), COALESCE(SUM(latency_ms), 0),
+              COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+              COALESCE(SUM(cost_usd), 0)
+       FROM logs
+       GROUP BY 1, 2, 3, 4, 5, 6`,
+    );
+    db.run(
+      `INSERT INTO key_usage_rollups (key_id, requests, cost_usd, input_tokens, output_tokens)
+       SELECT key_id, COUNT(*), COALESCE(SUM(cost_usd), 0),
+              COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0)
+       FROM logs
+       WHERE key_id IS NOT NULL
+       GROUP BY key_id`,
+    );
+  });
+  rebuild();
+}
+
+const ROLLUPS_MARKER_KEY = "rollups_v1_initialized";
+
+function ensureRollupsInitialized(): void {
+  try {
+    const row = db
+      .query<{ value: string }, [string]>(
+        "SELECT value FROM settings WHERE key = ?",
+      )
+      .get(ROLLUPS_MARKER_KEY);
+    if (row) return;
+    const count =
+      db.query<{ c: number }, []>("SELECT COUNT(*) AS c FROM logs").get()?.c ?? 0;
+    if (count > 0) rebuildRollups();
+    db.run(
+      "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+      [ROLLUPS_MARKER_KEY, "true"],
+    );
+  } catch {
+    /* never block startup on rollup backfill */
+  }
+}
+
+function* pruneLogsSteps(): Generator<number, number, void> {
   let deleted = 0;
 
   if (config.logRetentionDays > 0) {
@@ -412,6 +541,7 @@ export function pruneLogs(): number {
         [cutoff],
       ).changes;
       deleted += n;
+      if (n > 0) yield deleted;
       if (n < 5000) break;
     }
     try {
@@ -420,6 +550,7 @@ export function pruneLogs(): number {
           "DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events WHERE ts < ? LIMIT 5000)",
           [cutoff],
         ).changes;
+        if (n > 0) yield deleted;
         if (n < 5000) break;
       }
     } catch {
@@ -437,7 +568,15 @@ export function pruneLogs(): number {
       )
       .get(maxRows - 1);
     if (cutoff) {
-      deleted += db.run("DELETE FROM logs WHERE id < ?", [cutoff.id]).changes;
+      for (let guard = 0; guard < 200; guard++) {
+        const n = db.run(
+          "DELETE FROM logs WHERE id IN (SELECT id FROM logs WHERE id < ? LIMIT 5000)",
+          [cutoff.id],
+        ).changes;
+        deleted += n;
+        if (n > 0) yield deleted;
+        if (n < 5000) break;
+      }
     }
   }
 
@@ -454,8 +593,34 @@ export function pruneLogs(): number {
   }
 
   pruneExpiredDashboardSessions();
-  if (deleted > 0) invalidateAggregates();
+  if (deleted > 0) {
+    invalidateAggregates();
+    rebuildRollups();
+    invalidateBudgetCache();
+  }
   return deleted;
+}
+
+/** Delete old/overflow logs according to LOG_RETENTION_DAYS / LOG_MAX_ROWS. */
+export function pruneLogs(): number {
+  const steps = pruneLogsSteps();
+  let result = steps.next();
+  while (!result.done) result = steps.next();
+  return result.value;
+}
+
+/**
+ * Async variant that yields to the event loop between delete chunks so
+ * maintenance never stalls request handling on a large prune.
+ */
+export async function pruneLogsChunked(): Promise<number> {
+  const steps = pruneLogsSteps();
+  let result = steps.next();
+  while (!result.done) {
+    await Bun.sleep(0);
+    result = steps.next();
+  }
+  return result.value;
 }
 
 /** List views omit the (potentially large) error_body; fetch it via getLog(id). */
@@ -574,14 +739,14 @@ export function getStats(options: { includeTest?: boolean } = {}): Stats {
   ) {
     return statsCache.value;
   }
-  const test = includeTest ? "" : " AND path <> '/admin/test'";
+  const test = includeTest ? "" : " AND is_test = 0";
 
   const base = db
     .query<
       {
         total: number;
         success: number;
-        avgLatency: number | null;
+        latencySum: number | null;
         inputTokens: number | null;
         outputTokens: number | null;
         streamed: number | null;
@@ -590,46 +755,63 @@ export function getStats(options: { includeTest?: boolean } = {}): Stats {
       []
     >(
       `SELECT
-         COUNT(*) AS total,
-         COALESCE(SUM(ok), 0) AS success,
-         AVG(latency_ms) AS avgLatency,
+         COALESCE(SUM(count), 0) AS total,
+         COALESCE(SUM(ok * count), 0) AS success,
+         COALESCE(SUM(latency_sum), 0) AS latencySum,
          COALESCE(SUM(input_tokens), 0) AS inputTokens,
          COALESCE(SUM(output_tokens), 0) AS outputTokens,
-         COALESCE(SUM(stream), 0) AS streamed,
+         COALESCE(SUM(streamed), 0) AS streamed,
          COALESCE(SUM(cost_usd), 0) AS costUsd
-       FROM logs WHERE 1=1${test}`,
+       FROM log_rollups WHERE 1=1${test}`,
     )
     .get();
 
-  const last24h =
+  // last24h is exact: rollup buckets cover full hours after the boundary hour;
+  // only the partial boundary hour is read directly from the indexed logs.
+  const cutoff = new Date(Date.now() - 86_400_000).toISOString();
+  const boundaryEnd = new Date(
+    Date.parse(isoHourOf(cutoff)) + 3_600_000,
+  ).toISOString();
+  const recentRollup =
     db
       .query<{ c: number }, [string]>(
-        `SELECT COUNT(*) AS c FROM logs WHERE ts >= ?${test}`,
+        `SELECT COALESCE(SUM(count), 0) AS c FROM log_rollups WHERE hour >= ?${test}`,
       )
-      .get(new Date(Date.now() - 86_400_000).toISOString())?.c ?? 0;
+      .get(boundaryEnd)?.c ?? 0;
+  const recentBoundary =
+    db
+      .query<{ c: number }, [string, string]>(
+        `SELECT COUNT(*) AS c FROM logs WHERE ts >= ? AND ts < ?${
+          includeTest ? "" : " AND path <> '/admin/test'"
+        }`,
+      )
+      .get(cutoff, boundaryEnd)?.c ?? 0;
+  const last24h = recentRollup + recentBoundary;
 
   const topModels = db
     .query<{ model: string; count: number }, [number]>(
-      `SELECT model, COUNT(*) AS count FROM logs
+      `SELECT model, COALESCE(SUM(count), 0) AS count FROM log_rollups
        WHERE model <> ''${test} GROUP BY model ORDER BY count DESC LIMIT ?`,
     )
     .all(6);
 
   const recentStatus = db
     .query<{ status: number; count: number }, []>(
-      `SELECT status, COUNT(*) AS count FROM logs WHERE 1=1${test} GROUP BY status ORDER BY count DESC LIMIT 6`,
+      `SELECT status, COALESCE(SUM(count), 0) AS count FROM log_rollups
+       WHERE 1=1${test} GROUP BY status ORDER BY count DESC LIMIT 6`,
     )
     .all();
 
   const total = base?.total ?? 0;
   const success = base?.success ?? 0;
+  const latencySum = base?.latencySum ?? 0;
 
   const result: Stats = {
     total,
     success,
     failed: total - success,
     successRate: total ? success / total : 0,
-    avgLatency: Math.round(base?.avgLatency ?? 0),
+    avgLatency: total ? Math.round(latencySum / total) : 0,
     inputTokens: base?.inputTokens ?? 0,
     outputTokens: base?.outputTokens ?? 0,
     streamed: base?.streamed ?? 0,
@@ -666,13 +848,12 @@ export function getKeyUsageMap(): Map<string, KeyUsage> {
       []
     >(
       `SELECT key_id,
-              COUNT(*) AS requests,
-              COALESCE(SUM(cost_usd), 0) AS costUsd,
-              COALESCE(SUM(input_tokens), 0) AS inputTokens,
-              COALESCE(SUM(output_tokens), 0) AS outputTokens
-       FROM logs
-       WHERE key_id IS NOT NULL
-       GROUP BY key_id`,
+              requests,
+              cost_usd AS costUsd,
+              input_tokens AS inputTokens,
+              output_tokens AS outputTokens
+       FROM key_usage_rollups
+       WHERE key_id IS NOT NULL`,
     )
     .all();
 
@@ -706,42 +887,94 @@ export function getTimeseries(hours = 24): TimeseriesPoint[] {
   const cached = timeseriesCache.get(cacheKey);
   if (cached && Date.now() - cached.at < AGG_TTL_MS) return cached.value;
   const cutoff = new Date(Date.now() - window * 3_600_000).toISOString();
-  const rows = db
+  const boundaryHour = isoHourOf(cutoff);
+  const boundaryEnd = new Date(
+    Date.parse(boundaryHour) + 3_600_000,
+  ).toISOString();
+
+  const rollupRows = db
     .query<
       {
-        bucket: string;
+        hour: string;
         requests: number;
         errors: number;
-        avgLatency: number | null;
+        latencySum: number | null;
         inputTokens: number;
         outputTokens: number;
         costUsd: number;
       },
       [string]
     >(
-      `SELECT substr(ts, 1, 13) AS bucket,
-              COUNT(*) AS requests,
+      `SELECT hour,
+              COALESCE(SUM(count), 0) AS requests,
+              COALESCE(SUM(CASE WHEN ok = 0 THEN count ELSE 0 END), 0) AS errors,
+              COALESCE(SUM(latency_sum), 0) AS latencySum,
+              COALESCE(SUM(input_tokens), 0) AS inputTokens,
+              COALESCE(SUM(output_tokens), 0) AS outputTokens,
+              COALESCE(SUM(cost_usd), 0) AS costUsd
+       FROM log_rollups
+       WHERE hour >= ? AND is_test = 0
+       GROUP BY hour
+       ORDER BY hour ASC`,
+    )
+    .all(boundaryEnd);
+
+  const byBucket = new Map<string, TimeseriesPoint>();
+  for (const row of rollupRows) {
+    const requests = row.requests;
+    if (!requests) continue;
+    byBucket.set(row.hour.slice(0, 13), {
+      bucket: row.hour.slice(0, 13),
+      requests,
+      errors: row.errors,
+      avgLatency: requests
+        ? Math.round((row.latencySum ?? 0) / requests)
+        : 0,
+      inputTokens: row.inputTokens,
+      outputTokens: row.outputTokens,
+      costUsd: row.costUsd ?? 0,
+    });
+  }
+
+  // Partial boundary hour is read directly from the indexed logs range.
+  const boundary = db
+    .query<
+      {
+        requests: number;
+        errors: number;
+        latencySum: number | null;
+        inputTokens: number;
+        outputTokens: number;
+        costUsd: number;
+      },
+      [string, string]
+    >(
+      `SELECT COUNT(*) AS requests,
               COALESCE(SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END), 0) AS errors,
-              AVG(latency_ms) AS avgLatency,
+              COALESCE(SUM(latency_ms), 0) AS latencySum,
               COALESCE(SUM(input_tokens), 0) AS inputTokens,
               COALESCE(SUM(output_tokens), 0) AS outputTokens,
               COALESCE(SUM(cost_usd), 0) AS costUsd
        FROM logs
-       WHERE ts >= ? AND path <> '/admin/test'
-       GROUP BY bucket
-       ORDER BY bucket ASC`,
+       WHERE ts >= ? AND ts < ? AND path <> '/admin/test'`,
     )
-    .all(cutoff);
+    .get(cutoff, boundaryEnd);
+  if (boundary && boundary.requests > 0) {
+    const bucket = cutoff.slice(0, 13);
+    byBucket.set(bucket, {
+      bucket,
+      requests: boundary.requests,
+      errors: boundary.errors,
+      avgLatency: Math.round((boundary.latencySum ?? 0) / boundary.requests),
+      inputTokens: boundary.inputTokens,
+      outputTokens: boundary.outputTokens,
+      costUsd: boundary.costUsd ?? 0,
+    });
+  }
 
-  const points = rows.map((r) => ({
-    bucket: r.bucket,
-    requests: r.requests,
-    errors: r.errors,
-    avgLatency: Math.round(r.avgLatency ?? 0),
-    inputTokens: r.inputTokens,
-    outputTokens: r.outputTokens,
-    costUsd: r.costUsd ?? 0,
-  }));
+  const points = [...byBucket.values()].sort((a, b) =>
+    a.bucket.localeCompare(b.bucket),
+  );
   timeseriesCache.set(cacheKey, { at: Date.now(), value: points });
   return points;
 }
@@ -800,7 +1033,10 @@ export function getProviderHealth(minutes = 60): ProviderHealth[] {
 
 export function clearLogs(): void {
   db.run("DELETE FROM logs");
+  db.run("DELETE FROM log_rollups");
+  db.run("DELETE FROM key_usage_rollups");
   invalidateAggregates();
+  invalidateBudgetCache();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1057,3 +1293,6 @@ export function pruneExpiredDashboardSessions(): void {
     /* ignore */
   }
 }
+
+/* Backfill rollups once when upgrading a database that already has logs. */
+ensureRollupsInitialized();

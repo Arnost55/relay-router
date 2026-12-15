@@ -9,6 +9,12 @@ import {
   createOpenAIStreamState,
   openaiToAnthropicRequest,
 } from "../openai-translate";
+import {
+  createBackpressure,
+  createSseNormalizer,
+  MAX_STREAM_BYTES,
+  type BackpressureControl,
+} from "../stream";
 
 type Dict = Record<string, any>;
 
@@ -90,13 +96,36 @@ function openAIStream(
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const state = createOpenAIStreamState(model);
+  let bpRef: BackpressureControl | null = null;
 
   return new ReadableStream<Uint8Array>({
-    async start(controller) {
+    start(controller) {
+      const bp = createBackpressure(controller);
+      bpRef = bp;
+      void (async () => {
+      const normalizer = createSseNormalizer();
       let buffer = "";
-      const emit = (frame: string) => {
+      let emittedBytes = 0;
+      let capExceeded = false;
+      const emitRaw = (frame: string) => {
         try {
           controller.enqueue(encoder.encode(frame));
+        } catch {
+          /* stream was cancelled */
+        }
+      };
+      const emit = (frame: string) => {
+        if (capExceeded) return;
+        const bytes = encoder.encode(frame);
+        if (emittedBytes + bytes.byteLength > MAX_STREAM_BYTES) {
+          capExceeded = true;
+          throw new Error(
+            `stream exceeded maximum size of ${MAX_STREAM_BYTES} bytes`,
+          );
+        }
+        emittedBytes += bytes.byteLength;
+        try {
+          controller.enqueue(bytes);
         } catch {
           /* stream was cancelled */
         }
@@ -122,24 +151,40 @@ function openAIStream(
         for (const frame of anthropicSseToOpenAIChunks(event, parsed, state)) emit(frame);
       };
 
+      const drain = () => {
+        let start = 0;
+        let idx: number;
+        while ((idx = buffer.indexOf("\n\n", start)) >= 0) {
+          process(buffer.slice(start, idx));
+          start = idx + 2;
+        }
+        if (start > 0) buffer = buffer.slice(start);
+      };
+
       try {
-        while (true) {
+        while (!bp.cancelled) {
           const { done, value } = await reader.read();
           if (done) break;
-          buffer = (buffer + decoder.decode(value, { stream: true })).replace(
-            /\r\n/g,
-            "\n",
-          );
-          let idx: number;
-          while ((idx = buffer.indexOf("\n\n")) >= 0) {
-            process(buffer.slice(0, idx));
-            buffer = buffer.slice(idx + 2);
+          if (value && value.byteLength > 0) {
+            const normalized = normalizer.push(
+              decoder.decode(value, { stream: true }),
+            );
+            if (normalized) {
+              buffer += normalized;
+              drain();
+            }
           }
+          await bp.waitForCapacity();
         }
-        buffer = (buffer + decoder.decode()).replace(/\r\n/g, "\n");
-        if (buffer.trim()) process(buffer);
+        if (!bp.cancelled) {
+          const tail = decoder.decode();
+          if (tail) buffer += normalizer.push(tail);
+          const trailing = normalizer.flush();
+          if (trailing) buffer += trailing;
+          if (buffer.trim()) process(buffer);
+        }
       } catch (err) {
-        emit(
+        emitRaw(
           `data: ${JSON.stringify({
             error: {
               message: err instanceof Error ? err.message : String(err),
@@ -154,15 +199,20 @@ function openAIStream(
         } catch {
           /* already released */
         }
-        emit("data: [DONE]\n\n");
+        emitRaw("data: [DONE]\n\n");
         try {
           controller.close();
         } catch {
           /* already closed */
         }
       }
+      })();
+    },
+    pull() {
+      bpRef?.onPull();
     },
     cancel(reason) {
+      bpRef?.cancel();
       return reader.cancel(reason);
     },
   });

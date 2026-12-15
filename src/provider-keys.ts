@@ -18,6 +18,33 @@ interface ProviderKeyRow {
 const cursor = new Map<string, number>();
 const lastUsedWrite = new Map<string, number>();
 
+const KEY_CACHE_TTL_MS = 5000;
+const keyRowsCache = new Map<
+  string,
+  { at: number; rows: ProviderKeyRow[] }
+>();
+
+/** Drop cached provider-key rows (all providers, or one provider). */
+export function invalidateProviderKeyCache(providerId?: string): void {
+  if (providerId === undefined) keyRowsCache.clear();
+  else keyRowsCache.delete(providerId);
+}
+
+function providerKeyRows(providerId: string): ProviderKeyRow[] {
+  const cached = keyRowsCache.get(providerId);
+  if (cached && Date.now() - cached.at < KEY_CACHE_TTL_MS) {
+    return cached.rows;
+  }
+  const rows = db
+    .query<ProviderKeyRow, [string]>(
+      "SELECT * FROM provider_keys WHERE provider_id = ? AND enabled = 1 ORDER BY created_at ASC, id ASC",
+    )
+    .all(providerId);
+  if (keyRowsCache.size >= 500) keyRowsCache.clear();
+  keyRowsCache.set(providerId, { at: Date.now(), rows });
+  return rows;
+}
+
 function toPublic(row: ProviderKeyRow): ProviderKey {
   return {
     id: row.id,
@@ -54,6 +81,7 @@ export function addProviderKey(
     [id, providerId, cleanLabel, encryptSecret(apiKey.trim()), createdAt],
   );
   cursor.delete(providerId);
+  invalidateProviderKeyCache(providerId);
   const row = db
     .query<ProviderKeyRow, [string]>("SELECT * FROM provider_keys WHERE id = ?")
     .get(id);
@@ -63,6 +91,7 @@ export function addProviderKey(
 export function deleteProviderKey(id: string): boolean {
   const result = db.run("DELETE FROM provider_keys WHERE id = ?", [id]);
   lastUsedWrite.delete(id);
+  if (result.changes > 0) invalidateProviderKeyCache();
   return result.changes > 0;
 }
 
@@ -75,11 +104,7 @@ function cooldownActive(row: ProviderKeyRow, now: number): boolean {
 export function pickProviderKey(
   providerId: string,
 ): { id: string; apiKey: string } | null {
-  const rows = db
-    .query<ProviderKeyRow, [string]>(
-      "SELECT * FROM provider_keys WHERE provider_id = ? AND enabled = 1 ORDER BY created_at ASC, id ASC",
-    )
-    .all(providerId);
+  const rows = providerKeyRows(providerId);
   const now = Date.now();
   const usable = rows.filter((row) => !cooldownActive(row, now));
   if (!usable.length) return null;
@@ -104,9 +129,11 @@ export function pickProviderKey(
 export function markProviderKeyCooldown(id: string, ms: number): void {
   const until = new Date(Date.now() + Math.max(0, ms)).toISOString();
   db.run("UPDATE provider_keys SET cooldown_until = ? WHERE id = ?", [until, id]);
+  invalidateProviderKeyCache();
 }
 
 export function resetProviderKeyCursors(): void {
   cursor.clear();
   lastUsedWrite.clear();
+  invalidateProviderKeyCache();
 }

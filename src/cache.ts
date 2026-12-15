@@ -2,7 +2,8 @@ import { config } from "./config";
 
 interface Entry {
   expires: number;
-  payload: unknown;
+  /** Pre-serialized JSON body so hits never re-serialize. */
+  body: string;
   bytes: number;
 }
 
@@ -31,7 +32,8 @@ function remove(key: string): void {
   store.delete(key);
 }
 
-export function cacheGet(key: string): unknown | null {
+/** Returns the cached JSON body string, or null on miss/expiry. */
+export function cacheGet(key: string): string | null {
   const entry = store.get(key);
   if (!entry) return null;
   if (Date.now() > entry.expires) {
@@ -41,22 +43,25 @@ export function cacheGet(key: string): unknown | null {
   // Refresh insertion order for simple LRU-ish eviction.
   store.delete(key);
   store.set(key, entry);
-  return entry.payload;
+  return entry.body;
 }
 
 export function cacheSet(key: string, payload: unknown): void {
   if (!cacheEnabled()) return;
 
-  let bytes: number;
+  let body: string;
   try {
-    bytes = JSON.stringify(payload).length;
+    const serialized = JSON.stringify(payload);
+    if (typeof serialized !== "string") return;
+    body = serialized;
   } catch {
     return;
   }
+  const bytes = body.length;
   if (bytes > MAX_ENTRY_BYTES || bytes > config.responseCacheMaxBytes) return;
 
   // Sweep expired entries periodically (avoids scanning on every insert).
-  if (++sets % 64 === 0) {
+  if (++sets % 256 === 0) {
     const now = Date.now();
     for (const [k, entry] of store) {
       if (now > entry.expires) remove(k);
@@ -66,7 +71,7 @@ export function cacheSet(key: string, payload: unknown): void {
   if (store.has(key)) remove(key);
   store.set(key, {
     expires: Date.now() + config.responseCacheTtlMs,
-    payload,
+    body,
     bytes,
   });
   totalBytes += bytes;

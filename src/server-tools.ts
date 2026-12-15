@@ -90,7 +90,12 @@ export function extractWebSearchTools(body: Dict): WebSearchToolConfig[] {
 }
 
 export function hasWebSearchTools(body: Dict): boolean {
-  return extractWebSearchTools(body).length > 0;
+  const tools = body?.tools;
+  if (!Array.isArray(tools)) return false;
+  for (const tool of tools) {
+    if (isWebSearchTool(tool)) return true;
+  }
+  return false;
 }
 
 export function openAIFunctionName(tool: WebSearchToolConfig): string {
@@ -364,9 +369,23 @@ function cleanText(html: string): string {
   return normalizeWhitespace(decodeHtmlEntities(stripHtmlTags(html)));
 }
 
+const attrRegexCache = new Map<string, RegExp>();
+
+function attrRegex(name: string): RegExp {
+  let re = attrRegexCache.get(name);
+  if (!re) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    re = new RegExp(
+      `\\b${escaped}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`,
+      "i",
+    );
+    attrRegexCache.set(name, re);
+  }
+  return re;
+}
+
 function attrValue(attrs: string, name: string): string | undefined {
-  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i");
-  const match = attrs.match(re);
+  const match = attrs.match(attrRegex(name));
   if (!match) return undefined;
   return match[1] ?? match[2] ?? match[3] ?? "";
 }
@@ -423,10 +442,12 @@ interface AnchorMatch {
   inner: string;
 }
 
+const ANCHOR_RE = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+
 function collectAnchors(html: string, className: string): AnchorMatch[] {
   const out: AnchorMatch[] = [];
-  const re = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
-  for (const match of html.matchAll(re)) {
+  ANCHOR_RE.lastIndex = 0;
+  for (const match of html.matchAll(ANCHOR_RE)) {
     const attrs = match[1] ?? "";
     if (!hasClassToken(attrs, className)) continue;
     const start = match.index ?? 0;
@@ -440,6 +461,18 @@ function collectAnchors(html: string, className: string): AnchorMatch[] {
   return out;
 }
 
+const closeTagRegexCache = new Map<string, RegExp>();
+
+function closeTagRegex(tag: string): RegExp {
+  const key = tag.toLowerCase();
+  let re = closeTagRegexCache.get(key);
+  if (!re) {
+    re = new RegExp(`</${key}\\s*>`, "gi");
+    closeTagRegexCache.set(key, re);
+  }
+  return re;
+}
+
 function extractElementByClass(region: string, className: string): string | undefined {
   const openRe = /<([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g;
   for (const match of region.matchAll(openRe)) {
@@ -447,10 +480,12 @@ function extractElementByClass(region: string, className: string): string | unde
     const attrs = match[2] ?? "";
     if (!hasClassToken(attrs, className)) continue;
     const contentStart = (match.index ?? 0) + match[0].length;
-    const rest = region.slice(contentStart);
-    const closeMatch = new RegExp(`</${tag}\\s*>`, "i").exec(rest);
-    const inner = closeMatch ? rest.slice(0, closeMatch.index) : rest;
-    const text = cleanText(inner);
+    const closeRe = closeTagRegex(tag);
+    closeRe.lastIndex = contentStart;
+    const closeMatch = closeRe.exec(region);
+    closeRe.lastIndex = 0;
+    const innerEnd = closeMatch ? closeMatch.index : region.length;
+    const text = cleanText(region.slice(contentStart, innerEnd));
     if (text) return text;
   }
   return undefined;
@@ -774,6 +809,33 @@ async function fetchTavily(
   return { results: mapSearchItems(items) };
 }
 
+const WEB_SEARCH_CACHE_MAX = 200;
+const DEFAULT_WEB_SEARCH_CACHE_TTL_MS = 300_000;
+
+interface SearchCacheEntry {
+  expires: number;
+  outcome: WebSearchOutcome;
+}
+
+const searchCache = new Map<string, SearchCacheEntry>();
+
+/** Clear cached web-search results (tests, or configuration changes). */
+export function resetWebSearchCache(): void {
+  searchCache.clear();
+}
+
+function webSearchCacheTtlMs(): number {
+  const raw = process.env.WEB_SEARCH_CACHE_TTL_MS;
+  if (raw === undefined || raw === "") return DEFAULT_WEB_SEARCH_CACHE_TTL_MS;
+  const value = Number.parseInt(raw, 10);
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return value;
+}
+
+function normalizeSearchQuery(query: string): string {
+  return query.trim().replace(/\s+/g, " ");
+}
+
 export async function executeWebSearch(
   query: string,
   config: WebSearchToolConfig,
@@ -788,6 +850,25 @@ export async function executeWebSearch(
   if (signal?.aborted) return { results: [], error: "unavailable" };
   const provider = resolveWebSearchProvider();
   if (provider === "none") return { results: [], error: "unavailable" };
+
+  const ttlMs = webSearchCacheTtlMs();
+  const cacheKey =
+    ttlMs > 0
+      ? `${provider}\0${normalizeSearchQuery(query)}`
+      : "";
+  if (cacheKey) {
+    const cached = searchCache.get(cacheKey);
+    if (cached) {
+      if (Date.now() < cached.expires) {
+        // Refresh LRU order.
+        searchCache.delete(cacheKey);
+        searchCache.set(cacheKey, cached);
+        return { results: filterResults(cached.outcome.results, config) };
+      }
+      searchCache.delete(cacheKey);
+    }
+  }
+
   let outcome: WebSearchOutcome;
   if (provider === "custom") {
     outcome = await fetchCustom(query, DEFAULT_MAX_RESULTS, signal);
@@ -801,6 +882,20 @@ export async function executeWebSearch(
     outcome = await fetchBuiltin(query, DEFAULT_MAX_RESULTS, signal);
   }
   if (outcome.error) return outcome;
+
+  // Cache successful (including empty) results, not transient provider errors.
+  if (cacheKey) {
+    searchCache.delete(cacheKey);
+    searchCache.set(cacheKey, {
+      expires: Date.now() + ttlMs,
+      outcome,
+    });
+    while (searchCache.size > WEB_SEARCH_CACHE_MAX) {
+      const oldest = searchCache.keys().next().value;
+      if (oldest === undefined) break;
+      searchCache.delete(oldest);
+    }
+  }
   return { results: filterResults(outcome.results, config) };
 }
 

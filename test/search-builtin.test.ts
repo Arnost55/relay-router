@@ -5,6 +5,7 @@ import {
   executeWebSearch,
   parseDuckDuckGoHtml,
   parseDuckDuckGoLite,
+  resetWebSearchCache,
   resolveWebSearchProvider,
   type WebSearchToolConfig,
 } from "../src/server-tools";
@@ -181,6 +182,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  resetWebSearchCache();
   clearSearchEnv();
   primaryRequests = [];
   fallbackRequests = [];
@@ -453,6 +455,7 @@ describe("builtin DuckDuckGo provider", () => {
     ]);
 
     // Network failure on primary (closed port) still falls back.
+    resetWebSearchCache();
     primaryRequests = [];
     fallbackRequests = [];
     process.env.WEB_SEARCH_BUILTIN_ENDPOINT = `${deadBaseUrl}/html/`;
@@ -492,6 +495,7 @@ describe("builtin DuckDuckGo provider", () => {
     expect(fallbackRequests).toHaveLength(1);
 
     // Both network failures.
+    resetWebSearchCache();
     primaryRequests = [];
     fallbackRequests = [];
     process.env.WEB_SEARCH_BUILTIN_ENDPOINT = `${deadBaseUrl}/html/`;
@@ -616,12 +620,15 @@ describe("searxng provider", () => {
     searxngHandler = () => new Response("slow down", { status: 429 });
     expect((await executeWebSearch("q", OPEN_CONFIG)).error).toBe("too_many_requests");
 
+    resetWebSearchCache();
     searxngHandler = () => new Response("boom", { status: 500 });
     expect((await executeWebSearch("q", OPEN_CONFIG)).error).toBe("unavailable");
 
+    resetWebSearchCache();
     searxngHandler = () => new Response("not json", { headers: { "content-type": "text/plain" } });
     expect((await executeWebSearch("q", OPEN_CONFIG)).error).toBe("unavailable");
 
+    resetWebSearchCache();
     searxngHandler = () => Response.json({ results: "not-an-array" });
     expect((await executeWebSearch("q", OPEN_CONFIG)).error).toBe("unavailable");
   });

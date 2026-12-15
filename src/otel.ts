@@ -38,34 +38,49 @@ function envTrim(name: string): string {
   return (process.env[name] || "").trim();
 }
 
+let otelConfigKey: string | null = null;
+let otelConfigCached: OtelConfig | null = null;
+
 function getConfig(): OtelConfig | null {
   const endpoint = envTrim("OTEL_EXPORTER_OTLP_ENDPOINT");
   const tracesEndpoint = envTrim("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT");
-  if (!endpoint && !tracesEndpoint) return null;
-  const tracesUrl =
-    tracesEndpoint || `${endpoint.replace(/\/+$/, "")}/v1/traces`;
-  const headers: Record<string, string> = {};
   const rawHeaders = envTrim("OTEL_EXPORTER_OTLP_HEADERS");
-  if (rawHeaders) {
-    for (const pair of rawHeaders.split(",")) {
-      const index = pair.indexOf("=");
-      if (index > 0) {
-        headers[pair.slice(0, index).trim()] = decodeURIComponent(
-          pair.slice(index + 1).trim(),
-        );
+  const ratioEnv = envTrim("OTEL_TRACES_SAMPLE_RATIO");
+  const serviceEnv = envTrim("OTEL_SERVICE_NAME");
+  const key = [endpoint, tracesEndpoint, rawHeaders, ratioEnv, serviceEnv].join(
+    "\u0000",
+  );
+  if (key === otelConfigKey) return otelConfigCached;
+
+  let value: OtelConfig | null = null;
+  if (endpoint || tracesEndpoint) {
+    const tracesUrl =
+      tracesEndpoint || `${endpoint.replace(/\/+$/, "")}/v1/traces`;
+    const headers: Record<string, string> = {};
+    if (rawHeaders) {
+      for (const pair of rawHeaders.split(",")) {
+        const index = pair.indexOf("=");
+        if (index > 0) {
+          headers[pair.slice(0, index).trim()] = decodeURIComponent(
+            pair.slice(index + 1).trim(),
+          );
+        }
       }
     }
+    const ratioRaw = Number(ratioEnv || "1");
+    const sampleRatio = Number.isFinite(ratioRaw)
+      ? Math.min(Math.max(ratioRaw, 0), 1)
+      : 1;
+    value = {
+      tracesUrl,
+      serviceName: serviceEnv || "relay",
+      headers,
+      sampleRatio,
+    };
   }
-  const ratioRaw = Number(envTrim("OTEL_TRACES_SAMPLE_RATIO") || "1");
-  const sampleRatio = Number.isFinite(ratioRaw)
-    ? Math.min(Math.max(ratioRaw, 0), 1)
-    : 1;
-  return {
-    tracesUrl,
-    serviceName: envTrim("OTEL_SERVICE_NAME") || "relay",
-    headers,
-    sampleRatio,
-  };
+  otelConfigKey = key;
+  otelConfigCached = value;
+  return value;
 }
 
 function randomHex(bytes: number): string {
@@ -123,6 +138,8 @@ function ensureTimer(): void {
 export const otelMiddleware: MiddlewareHandler = async (c, next) => {
   const cfg = getConfig();
   if (!cfg) return next();
+  // Buffer full and no flush in flight: skip id allocation/tracing entirely.
+  if (buffer.length >= MAX_BUFFER && !flushInFlight) return next();
 
   const incoming = parseTraceparent(c.req.header("traceparent") || "");
   const traceId = incoming?.traceId ?? randomHex(16);

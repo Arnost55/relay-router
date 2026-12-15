@@ -73,21 +73,47 @@ function aliasTierFor(slug: string): "haiku" | "sonnet" | "opus" {
  * a brand-free `claude-<tier>--<short-hash>` alias so Claude Desktop's validator
  * keeps it. Deterministic per slug.
  */
+const aliasCache = new Map<string, string>();
+const ALIAS_CACHE_MAX = 4096;
+
 export function aliasFor(slug: string): string {
+  const cached = aliasCache.get(slug);
+  if (cached !== undefined) return cached;
+
+  let alias: string;
   if (/claude|anthropic/i.test(slug) && !COMPETITOR_BRAND_RE.test(slug)) {
     const normalized = normalizeId(slug);
-    if (isClaudeDesktopSafeModelId(normalized)) return normalized;
+    if (isClaudeDesktopSafeModelId(normalized)) {
+      alias = normalized;
+      cacheAlias(slug, alias);
+      return alias;
+    }
   }
 
   const tier = aliasTierFor(slug);
+  alias = `claude-${tier}--00000000`;
   for (let salt = 0; salt < 128; salt++) {
     const input = salt === 0 ? slug : `${slug}:${salt}`;
     const token = createHash("sha256").update(input).digest("hex").slice(0, 8);
     const candidate = `claude-${tier}--${token}`;
-    if (isClaudeDesktopSafeModelId(candidate)) return candidate;
+    if (isClaudeDesktopSafeModelId(candidate)) {
+      alias = candidate;
+      break;
+    }
   }
-  return `claude-${tier}--00000000`;
+  cacheAlias(slug, alias);
+  return alias;
 }
+
+function cacheAlias(slug: string, alias: string): void {
+  if (aliasCache.size >= ALIAS_CACHE_MAX) aliasCache.clear();
+  aliasCache.set(slug, alias);
+}
+
+const publicIdMapCache = new WeakMap<
+  CatalogModel[],
+  Map<ClaudeExposure, Map<string, string>>
+>();
 
 /**
  * Deterministic public-ID map for a catalog. Real Claude/anthropic IDs are
@@ -97,9 +123,18 @@ export function buildPublicIdMap(
   models: CatalogModel[],
   mode: ClaudeExposure,
 ): Map<string, string> {
+  let byMode = publicIdMapCache.get(models);
+  if (!byMode) {
+    byMode = new Map();
+    publicIdMapCache.set(models, byMode);
+  }
+  const cached = byMode.get(mode);
+  if (cached) return cached;
+
   const map = new Map<string, string>();
   if (mode === "off") {
     for (const model of models) map.set(model.slug, model.slug);
+    byMode.set(mode, map);
     return map;
   }
 
@@ -118,6 +153,7 @@ export function buildPublicIdMap(
     used.add(id);
     map.set(model.slug, id);
   }
+  byMode.set(mode, map);
   return map;
 }
 
@@ -170,11 +206,25 @@ export interface FamilyMetadata {
  * model. Real Claude models keep their detected tier; aliases can be assigned a
  * configurable tier. One model per tier is marked default (real Claude preferred).
  */
+const familyMetadataCache = new WeakMap<
+  CatalogModel[],
+  Map<string, Map<string, FamilyMetadata>>
+>();
+
 export function buildFamilyMetadata(
   models: CatalogModel[],
   mode: ClaudeExposure,
   aliasTier: AliasTier,
 ): Map<string, FamilyMetadata> {
+  let byKey = familyMetadataCache.get(models);
+  if (!byKey) {
+    byKey = new Map();
+    familyMetadataCache.set(models, byKey);
+  }
+  const cacheKey = `${mode}:${aliasTier}`;
+  const cached = byKey.get(cacheKey);
+  if (cached) return cached;
+
   const entries = models.map((model) => {
     const own = model.familyTier;
     const tier =
@@ -211,6 +261,7 @@ export function buildFamilyMetadata(
       isDefault: entry.tier ? defaults.has(entry.model.slug) : false,
     });
   }
+  byKey.set(cacheKey, out);
   return out;
 }
 

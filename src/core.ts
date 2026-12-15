@@ -26,8 +26,12 @@ import { markProviderKeyCooldown, pickProviderKey } from "./provider-keys";
 import type { Catalog, CatalogModel, Provider } from "./types";
 import { anthropicToOpenAI, mapStopReason, openAIToAnthropic } from "./translate";
 import {
+  createBackpressure,
+  createSseNormalizer,
+  MAX_STREAM_BYTES,
   passthroughAnthropicStream,
   transformOpenAIStream,
+  type BackpressureControl,
   type StreamOutcome,
   type Usage,
 } from "./stream";
@@ -36,7 +40,6 @@ import {
   collectClientToolNames,
   executeWebSearch,
   extractWebSearchTools,
-  hasWebSearchTools,
   newServerToolUseId,
   serverToolUseBlock,
   webSearchResultBlock,
@@ -706,12 +709,15 @@ async function consumeOpenAISSE(
   res: Response,
   onText: (delta: string) => void,
   onReasoning: (delta: string) => void,
+  waitForCapacity?: () => Promise<void>,
+  isCancelled?: () => boolean,
 ): Promise<StreamTurnResult> {
   if (!res.body) {
     throw new UpstreamError("upstream returned no stream body", 502, true);
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
+  const normalizer = createSseNormalizer();
   let buffer = "";
   let sawDone = false;
   const result: StreamTurnResult = {
@@ -816,25 +822,34 @@ async function consumeOpenAISSE(
     }
   };
   const drain = () => {
+    let start = 0;
     let idx: number;
-    while ((idx = buffer.indexOf("\n\n")) >= 0) {
-      const raw = buffer.slice(0, idx);
-      buffer = buffer.slice(idx + 2);
-      processEvent(raw);
+    while ((idx = buffer.indexOf("\n\n", start)) >= 0) {
+      processEvent(buffer.slice(start, idx));
+      start = idx + 2;
     }
+    if (start > 0) buffer = buffer.slice(start);
   };
   try {
-    while (!sawDone) {
+    while (!sawDone && !(isCancelled?.() ?? false)) {
       const { done, value } = await reader.read();
       if (done) break;
-      buffer = (buffer + decoder.decode(value, { stream: true })).replace(
-        /\r\n/g,
-        "\n",
-      );
-      drain();
+      if (value && value.byteLength > 0) {
+        const normalized = normalizer.push(decoder.decode(value, { stream: true }));
+        if (normalized) {
+          buffer += normalized;
+          drain();
+        }
+      }
+      if (waitForCapacity) await waitForCapacity();
     }
-    buffer = (buffer + decoder.decode()).replace(/\r\n/g, "\n");
-    if (buffer.trim()) processEvent(buffer);
+    if (!(isCancelled?.() ?? false)) {
+      const tail = decoder.decode();
+      if (tail) buffer += normalizer.push(tail);
+      const trailing = normalizer.flush();
+      if (trailing) buffer += trailing;
+      if (buffer.trim()) processEvent(buffer);
+    }
   } finally {
     try {
       reader.releaseLock();
@@ -1038,19 +1053,42 @@ async function callOpenAIServerToolsStream(
     : (payload.messages = []);
   let cancelled = false;
   let currentAbort: AbortHandle | null = first.abort;
+  let bpRef: BackpressureControl | null = null;
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      const emit = (event: string, data: unknown) => {
+    start(controller) {
+      const bp = createBackpressure(controller);
+      bpRef = bp;
+      void (async () => {
+      let emittedBytes = 0;
+      let capExceeded = false;
+      const emitRaw = (frame: Uint8Array) => {
         if (cancelled) return;
         try {
-          controller.enqueue(
-            encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
-          );
+          controller.enqueue(frame);
         } catch {
           /* downstream cancelled */
         }
+      };
+      const emit = (event: string, data: unknown) => {
+        if (cancelled) return;
+        if (capExceeded) {
+          throw new Error(
+            `stream exceeded maximum size of ${MAX_STREAM_BYTES} bytes`,
+          );
+        }
+        const frame = encoder.encode(
+          `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
+        );
+        if (emittedBytes + frame.byteLength > MAX_STREAM_BYTES) {
+          capExceeded = true;
+          throw new Error(
+            `stream exceeded maximum size of ${MAX_STREAM_BYTES} bytes`,
+          );
+        }
+        emittedBytes += frame.byteLength;
+        emitRaw(frame);
       };
       const messageId = `msg_${crypto.randomUUID().replace(/-/g, "")}`;
       let started = false;
@@ -1202,6 +1240,8 @@ async function callOpenAIServerToolsStream(
                   });
                 }
               },
+              () => bp.waitForCapacity(),
+              () => cancelled || bp.cancelled,
             );
           } finally {
             try {
@@ -1317,6 +1357,7 @@ async function callOpenAIServerToolsStream(
             res = next.res;
             turnAbort = next.abort;
             currentAbort = next.abort;
+            await bp.waitForCapacity();
             continue;
           }
 
@@ -1337,15 +1378,23 @@ async function callOpenAIServerToolsStream(
         }
         throw new Error("server tool loop exceeded iteration limit");
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && !bp.cancelled) {
           if (outcome) outcome.errored = true;
-          emit("error", {
-            type: "error",
-            error: {
-              type: "api_error",
-              message: err instanceof Error ? err.message : String(err),
-            },
-          });
+          try {
+            emitRaw(
+              encoder.encode(
+                `event: error\ndata: ${JSON.stringify({
+                  type: "error",
+                  error: {
+                    type: "api_error",
+                    message: err instanceof Error ? err.message : String(err),
+                  },
+                })}\n\n`,
+              ),
+            );
+          } catch {
+            /* ignore */
+          }
         }
       } finally {
         try {
@@ -1365,9 +1414,14 @@ async function callOpenAIServerToolsStream(
           /* already closed */
         }
       }
+      })();
+    },
+    pull() {
+      bpRef?.onPull();
     },
     cancel() {
       cancelled = true;
+      bpRef?.cancel();
       try {
         currentAbort?.abort();
       } catch {
@@ -1391,8 +1445,9 @@ async function callOpenAI(
   signal?: AbortSignal,
   outcome?: StreamOutcome,
   serverToolState?: ServerToolState | null,
+  precomputedWebTools?: WebSearchToolConfig[],
 ): Promise<AttemptResult> {
-  const webTools = extractWebSearchTools(body);
+  const webTools = precomputedWebTools ?? extractWebSearchTools(body);
   if (webTools.length) {
     const base = attempt.provider.base_url.replace(/\/+$/, "");
     const url = `${base}/chat/completions`;
@@ -1499,31 +1554,73 @@ function wrapWithLogging(
 ): ReadableStream<Uint8Array> {
   const reader = stream.getReader();
   let finalized = false;
+  let bpRef: BackpressureControl | null = null;
   const finish = (ok: boolean) => {
     if (finalized) return;
     finalized = true;
     finalize(ok);
   };
   return new ReadableStream<Uint8Array>({
-    async start(controller) {
+    start(controller) {
+      const bp = createBackpressure(controller);
+      bpRef = bp;
+      void (async () => {
+      let streamedBytes = 0;
+      let failed = false;
       try {
-        while (true) {
+        while (!bp.cancelled) {
           const { done, value } = await reader.read();
           if (done) break;
-          if (value) controller.enqueue(value);
+          if (value && value.byteLength > 0) {
+            streamedBytes += value.byteLength;
+            if (streamedBytes > MAX_STREAM_BYTES) {
+              outcome.errored = true;
+              failed = true;
+              try {
+                await reader.cancel();
+              } catch {
+                /* ignore */
+              }
+              try {
+                controller.error(
+                  new Error(
+                    `stream exceeded maximum size of ${MAX_STREAM_BYTES} bytes`,
+                  ),
+                );
+              } catch {
+                /* ignore */
+              }
+              break;
+            }
+            try {
+              controller.enqueue(value);
+            } catch {
+              /* downstream cancelled */
+              bp.cancel();
+              break;
+            }
+          }
+          await bp.waitForCapacity();
         }
       } catch {
         outcome.errored = true;
       } finally {
-        try {
-          controller.close();
-        } catch {
-          /* ignore */
+        if (!failed) {
+          try {
+            controller.close();
+          } catch {
+            /* ignore */
+          }
         }
         finish(!outcome.errored);
       }
+      })();
+    },
+    pull() {
+      bpRef?.onPull();
     },
     cancel(reason) {
+      bpRef?.cancel();
       finish(false);
       return reader.cancel(reason);
     },
@@ -1779,11 +1876,15 @@ async function dispatchMessages(
   }
   const callBody = routeSlug === body.model ? body : { ...body, model: routeSlug };
 
+  // Extract server web-search tool configs once per request and reuse them
+  // for cache bypass, shared state, and upstream translation.
+  const requestWebTools = extractWebSearchTools(body);
+
   // Exact-match response cache (non-streaming, tenant-scoped). Requests that
   // execute server-side tools have side effects and must never be served from
   // (or written to) the cache.
   const wantCache =
-    !body.stream && cacheEnabled() && !hasWebSearchTools(body);
+    !body.stream && cacheEnabled() && requestWebTools.length === 0;
   const cacheId = wantCache
     ? cacheKey({
         key: meta.clientKey?.id ?? "master",
@@ -1804,9 +1905,15 @@ async function dispatchMessages(
     : "";
 
   if (wantCache) {
-    const cached = cacheGet(cacheId);
-    if (cached !== null) {
-      const cachedUsage = ((cached as Dict)?.usage ?? {}) as Dict;
+    const cachedBody = cacheGet(cacheId);
+    if (cachedBody !== null) {
+      let cachedUsage: Dict = {};
+      try {
+        const parsed = JSON.parse(cachedBody) as Dict;
+        cachedUsage = (parsed?.usage ?? {}) as Dict;
+      } catch {
+        /* corrupt entry: serve raw body with zero usage */
+      }
       try {
         insertLog({
           method: "POST",
@@ -1842,7 +1949,7 @@ async function dispatchMessages(
       } catch {
         /* ignore */
       }
-      return Response.json(cached, {
+      return new Response(cachedBody, {
         status: 200,
         headers: { ...jsonHeaders(), "x-router-cache": "hit" },
       });
@@ -1866,7 +1973,6 @@ async function dispatchMessages(
   // Server-tool state (search counters, max_uses) is shared across retries and
   // fallback attempts within one request, so budget/attribution cannot reset
   // and a request that already ran a search can stop retrying.
-  const requestWebTools = extractWebSearchTools(body);
   const sharedServerToolState = requestWebTools.length
     ? createServerToolState(requestWebTools, body)
     : null;
@@ -1922,6 +2028,7 @@ async function dispatchMessages(
                 meta.signal,
                 outcome,
                 sharedServerToolState,
+                requestWebTools,
               );
         attemptError = null;
         break;

@@ -54,6 +54,21 @@ export function parseCorsOrigins(raw: string | undefined | null): string[] {
  * Resolve the `Access-Control-Allow-Origin` value for a request origin.
  * Returns `"*"` for a wildcard allowlist, the echoed origin when allowed, else `null`.
  */
+let corsOriginsRaw: string | undefined;
+let corsOriginsParsed: string[] = [];
+let corsOriginsInitialized = false;
+
+/** Cached parse of `CORS_ORIGINS`; re-parses only when the env value changes. */
+function currentCorsOrigins(): string[] {
+  const raw = process.env.CORS_ORIGINS;
+  if (!corsOriginsInitialized || raw !== corsOriginsRaw) {
+    corsOriginsInitialized = true;
+    corsOriginsRaw = raw;
+    corsOriginsParsed = parseCorsOrigins(raw);
+  }
+  return corsOriginsParsed;
+}
+
 export function matchCorsOrigin(
   origin: string | undefined | null,
   allowed: readonly string[],
@@ -67,7 +82,7 @@ export function matchCorsOrigin(
 }
 
 export const corsMiddleware: MiddlewareHandler = async (c, next) => {
-  const allowed = parseCorsOrigins(process.env.CORS_ORIGINS);
+  const allowed = currentCorsOrigins();
   if (allowed.length === 0) {
     await next();
     return;

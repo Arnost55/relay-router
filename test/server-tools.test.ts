@@ -6,6 +6,7 @@ import {
   extractWebSearchTools,
   hasWebSearchTools,
   newServerToolUseId,
+  resetWebSearchCache,
   serverToolUseBlock,
   toOpenAIFunctionTool,
   webSearchResultBlock,
@@ -227,6 +228,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  resetWebSearchCache();
   upstreamRequests = [];
   searchRequests = [];
   searchHandler = () =>
@@ -433,6 +435,7 @@ describe("executeWebSearch", () => {
     const arrayOut = await executeWebSearch("q", config);
     expect(arrayOut.results[0]).toMatchObject({ title: "Array", url: "https://a.example" });
 
+    resetWebSearchCache();
     searchHandler = () =>
       Response.json({ web: { results: [{ title: "Web", url: "https://w.example" }] } });
     const webOut = await executeWebSearch("q", config);
@@ -451,9 +454,11 @@ describe("executeWebSearch", () => {
     searchHandler = () => new Response("slow down", { status: 429 });
     expect((await executeWebSearch("q", config)).error).toBe("too_many_requests");
 
+    resetWebSearchCache();
     searchHandler = () => new Response("boom", { status: 500 });
     expect((await executeWebSearch("q", config)).error).toBe("unavailable");
 
+    resetWebSearchCache();
     clearSearchEnv();
     expect((await executeWebSearch("q", config)).error).toBe("unavailable");
     setCustomSearchEnv();
@@ -486,6 +491,7 @@ describe("executeWebSearch", () => {
       type: "web_search_20250305",
       maxUses: 5,
     };
+    resetWebSearchCache();
     searchHandler = () =>
       Response.json({
         results: [
@@ -1206,6 +1212,7 @@ describe("server tool hardening", () => {
     const jsonBody = (await jsonRes.json()) as any;
     expect(jsonBody.usage.input_tokens).toBeGreaterThan(0);
 
+    resetWebSearchCache();
     upstreamHandler = (_body, index) => {
       if (index === 0) {
         return sseResponse([
@@ -1283,6 +1290,7 @@ describe("server tool hardening", () => {
       const first = await request();
       expect(first.status).toBe(200);
       expect(first.headers.get("x-router-cache")).toBeNull();
+      resetWebSearchCache();
       const second = await request();
       expect(second.status).toBe(200);
       expect(second.headers.get("x-router-cache")).toBeNull();

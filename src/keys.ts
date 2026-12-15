@@ -290,16 +290,59 @@ function periodStart(period: string): string {
   ).toISOString();
 }
 
+const BUDGET_CACHE_TTL_MS = 5000;
+interface BudgetSpendEntry {
+  spent: number;
+  expiresAt: number;
+}
+const budgetCache = new Map<string, Map<string, BudgetSpendEntry>>();
+
+/**
+ * Incrementally update cached budget spend when a request log is inserted so
+ * the short-TTL cache never serves stale spend for an active key.
+ */
+export function recordKeySpend(
+  keyId: string | null | undefined,
+  costUsd: number,
+): void {
+  if (!keyId) return;
+  const entries = budgetCache.get(keyId);
+  if (!entries) return;
+  const delta = Number.isFinite(costUsd) ? costUsd : 0;
+  if (!delta) return;
+  for (const entry of entries.values()) entry.spent += delta;
+}
+
+/** Drop cached budget spend (all keys, or one key) after log removal. */
+export function invalidateBudgetCache(keyId?: string): void {
+  if (keyId === undefined) budgetCache.clear();
+  else budgetCache.delete(keyId);
+}
+
 /** Returns budget status for a client key, or null when unlimited/master. */
 export function checkBudget(auth: ResolvedAuth): BudgetStatus | null {
   if (auth.isMaster || !auth.budgetUsd || auth.budgetUsd <= 0) return null;
   const since = periodStart(auth.budgetPeriod);
-  const row = db
-    .query<{ spent: number | null }, [string, string]>(
-      "SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM logs WHERE key_id = ? AND ts >= ?",
-    )
-    .get(auth.id, since);
-  const spent = row?.spent ?? 0;
+  const now = Date.now();
+  let byPeriod = budgetCache.get(auth.id);
+  if (!byPeriod) {
+    byPeriod = new Map();
+    budgetCache.set(auth.id, byPeriod);
+  }
+  const cached = byPeriod.get(since);
+  let spent: number;
+  if (cached && now < cached.expiresAt) {
+    spent = cached.spent;
+  } else {
+    const row = db
+      .query<{ spent: number | null }, [string, string]>(
+        "SELECT COALESCE(SUM(cost_usd), 0) AS spent FROM logs WHERE key_id = ? AND ts >= ?",
+      )
+      .get(auth.id, since);
+    spent = row?.spent ?? 0;
+    if (byPeriod.size > 4) byPeriod.clear();
+    byPeriod.set(since, { spent, expiresAt: now + BUDGET_CACHE_TTL_MS });
+  }
   return {
     over: spent >= auth.budgetUsd,
     spent,

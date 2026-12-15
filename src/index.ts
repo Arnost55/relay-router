@@ -1,7 +1,11 @@
 import { Hono } from "hono";
 import { config } from "./config";
 import { db } from "./db";
-import { pruneLogs, seedDefaultProvider, warnAboutSecretEncryption } from "./store";
+import {
+  pruneLogsChunked,
+  seedDefaultProvider,
+  warnAboutSecretEncryption,
+} from "./store";
 import { pruneRateLimits } from "./limits";
 import { renderMetrics } from "./metrics";
 import { corsMiddleware, securityHeaders } from "./middleware";
@@ -102,24 +106,33 @@ const server = Bun.serve({
 });
 
 // Periodic maintenance: prune old logs, checkpoint WAL, drop stale limiter state.
+// Pruning yields between delete chunks so it never stalls request handling;
+// runtime checkpoints use PASSIVE (TRUNCATE is reserved for shutdown).
+let maintenanceTask: Promise<void> | null = null;
+function runMaintenance(label: string): void {
+  if (maintenanceTask) return;
+  const task = (async () => {
+    try {
+      await pruneLogsChunked();
+      db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+      db.exec("PRAGMA optimize;");
+      pruneRateLimits();
+    } catch (err) {
+      console.error(`[router] ${label} failed:`, err);
+    }
+  })().finally(() => {
+    if (maintenanceTask === task) maintenanceTask = null;
+  });
+  maintenanceTask = task;
+}
+
 // Defer the first prune so it never blocks the listening socket on startup.
 setTimeout(() => {
-  try {
-    pruneLogs();
-  } catch (err) {
-    console.error("[router] initial prune failed:", err);
-  }
+  runMaintenance("initial prune");
 }, 5000).unref?.();
 
 const maintenance = setInterval(() => {
-  try {
-    pruneLogs();
-    db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-    db.exec("PRAGMA optimize;");
-    pruneRateLimits();
-  } catch (err) {
-    console.error("[router] maintenance failed:", err);
-  }
+  runMaintenance("maintenance");
 }, 6 * 60 * 60 * 1000);
 (maintenance as { unref?: () => void }).unref?.();
 
@@ -170,6 +183,11 @@ async function shutdown(signal: string): Promise<void> {
     /* ignore */
   }
   clearInterval(maintenance);
+  try {
+    await maintenanceTask;
+  } catch {
+    /* ignore */
+  }
   try {
     db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
   } catch {

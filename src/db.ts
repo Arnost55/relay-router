@@ -85,6 +85,30 @@ db.exec(`
     cooldown_until TEXT
   );
 
+  CREATE TABLE IF NOT EXISTS log_rollups (
+    hour          TEXT NOT NULL,
+    is_test       INTEGER NOT NULL DEFAULT 0,
+    model         TEXT NOT NULL DEFAULT '',
+    provider      TEXT NOT NULL DEFAULT '',
+    status        INTEGER NOT NULL DEFAULT 0,
+    ok            INTEGER NOT NULL DEFAULT 0,
+    count         INTEGER NOT NULL DEFAULT 0,
+    streamed      INTEGER NOT NULL DEFAULT 0,
+    latency_sum   INTEGER NOT NULL DEFAULT 0,
+    input_tokens  INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd      REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (hour, is_test, model, provider, status, ok)
+  );
+
+  CREATE TABLE IF NOT EXISTS key_usage_rollups (
+    key_id        TEXT PRIMARY KEY,
+    requests      INTEGER NOT NULL DEFAULT 0,
+    cost_usd      REAL NOT NULL DEFAULT 0,
+    input_tokens  INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0
+  );
+
   CREATE TABLE IF NOT EXISTS audit_events (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     ts        TEXT NOT NULL,

@@ -10,6 +10,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Geist:wght@300;400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet" />
 <style>
   :root {
+    color-scheme: dark;
     --bg: #08080a;
     --bg-elev: #0d0d10;
     --panel: #0f0f12;
@@ -18,7 +19,7 @@
     --border-strong: #2a2a31;
     --text: #ececee;
     --muted: #8b8b94;
-    --faint: #5a5a63;
+    --faint: #85858f;
     --accent: #f4f4f5;
     --radius: 14px;
     --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
@@ -27,6 +28,14 @@
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; }
+  :focus-visible { outline: 2px solid #8b8b94; outline-offset: 2px; }
+  body.modal-open { overflow: hidden; }
+  .skip-link {
+    position: absolute; left: -9999px; top: 0; z-index: 300;
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border-strong);
+    padding: 10px 14px; border-radius: 10px; text-decoration: none; font-size: 13px;
+  }
+  .skip-link:focus { left: 12px; top: 12px; }
   body {
     margin: 0;
     background: var(--bg);
@@ -51,7 +60,7 @@
 
   /* ---------------------------- Login ---------------------------- */
   .login-screen {
-    min-height: 100vh;
+    min-height: 100dvh;
     display: grid;
     place-items: center;
     padding: 24px;
@@ -84,21 +93,26 @@
     letter-spacing: .08em; color: var(--muted); margin-bottom: 8px;
     font-weight: 500;
   }
-  input[type="text"], input[type="password"], input[type="url"], select, textarea {
+  input[type="text"], input[type="password"], input[type="url"], input[type="number"], input[type="email"], input[type="search"], select, textarea {
     width: 100%; background: var(--bg-elev); color: var(--text);
     border: 1px solid var(--border-strong); border-radius: 10px;
     padding: 11px 13px; font-family: var(--font-sans); font-size: 14px;
     outline: none; transition: border-color .15s, box-shadow .15s;
   }
+  input[type="checkbox"], input[type="radio"] { accent-color: #ececee; }
   input:focus, select:focus, textarea:focus {
-    border-color: #3a3a44; box-shadow: 0 0 0 3px rgba(255,255,255,.04);
+    border-color: #55555f; box-shadow: 0 0 0 3px rgba(139,139,148,.32);
   }
-  input::placeholder { color: var(--faint); }
-  select { cursor: pointer; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
+  input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {
+    outline: 2px solid #8b8b94; outline-offset: 2px;
+  }
+  input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
+  input:disabled, select:disabled, textarea:disabled { opacity: .55; cursor: not-allowed; }
+  select { cursor: pointer; appearance: none; padding-right: 34px; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
 
   .btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-    background: var(--panel-2); color: var(--text);
+    background: var(--panel-2); color: var(--text); text-decoration: none;
     border: 1px solid var(--border-strong); border-radius: 10px;
     padding: 9px 14px; font-family: var(--font-sans); font-size: 13px;
     font-weight: 500; cursor: pointer; white-space: nowrap;
@@ -109,8 +123,8 @@
   .btn:disabled { opacity: .45; cursor: not-allowed; }
   .btn.primary { background: var(--accent); color: #0a0a0b; border-color: var(--accent); font-weight: 600; }
   .btn.primary:hover { background: #fff; }
-  .btn.danger { color: #d8d8dc; }
-  .btn.danger:hover { background: #241416; border-color: #472227; }
+  .btn.danger { color: #f0a3a3; border-color: #4a2a2e; background: #1a1012; }
+  .btn.danger:hover { background: #241416; border-color: #6a353c; color: #ffc0c0; }
   .btn.block { width: 100%; }
   .btn.sm { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
   .btn.icon-only { padding: 8px; }
@@ -132,8 +146,8 @@
     border-right: 1px solid var(--border);
     padding: 22px 16px;
     display: flex; flex-direction: column; gap: 6px;
-    position: sticky; top: 0; height: 100vh;
-    background: linear-gradient(180deg, #0a0a0c, #08080a);
+    position: sticky; top: 0; height: 100vh; height: 100dvh;
+    width: 244px; background: linear-gradient(180deg, #0a0a0c, #08080a);
   }
   .brand {
     display: flex; align-items: center; gap: 12px; padding: 4px 8px 22px;
@@ -173,7 +187,7 @@
   .main { min-width: 0; display: flex; flex-direction: column; }
   .topbar {
     display: flex; align-items: center; justify-content: space-between; gap: 16px;
-    padding: 22px 30px; border-bottom: 1px solid var(--border);
+    padding: calc(22px + env(safe-area-inset-top)) 30px 22px; border-bottom: 1px solid var(--border);
     position: sticky; top: 0; z-index: 10;
     background: rgba(8,8,10,.82); backdrop-filter: blur(10px);
   }
@@ -190,6 +204,11 @@
     background: var(--panel); border: 1px solid var(--border);
     border-radius: var(--radius); padding: 20px;
   }
+  .card.flush { padding: 0; }
+  .card.flush .table-wrap { border-radius: var(--radius); overflow-x: auto; }
+  .card.flush thead th { padding: 14px 12px 10px; }
+  .card.flush thead th:first-child, .card.flush tbody td:first-child { padding-left: 20px; }
+  .card.flush thead th:last-child, .card.flush tbody td:last-child { padding-right: 20px; }
   .card-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
   .card-title h3 { font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
   .card-title .hint { font-size: 12px; color: var(--faint); }
@@ -199,7 +218,7 @@
     padding: 18px; position: relative; overflow: hidden;
   }
   .stat .label { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 7px; }
-  .stat .value { font-family: var(--font-display); font-size: 28px; font-weight: 600; margin-top: 10px; letter-spacing: -.02em; }
+  .stat .value { font-family: var(--font-display); font-size: clamp(20px, 3vw, 28px); font-weight: 600; margin-top: 10px; letter-spacing: -.02em; overflow-wrap: anywhere; }
   .stat .value small { font-size: 14px; color: var(--muted); font-weight: 400; }
   .stat .trend { font-size: 12px; color: var(--faint); margin-top: 4px; }
   .split { display: grid; grid-template-columns: 1.35fr .65fr; gap: 18px; align-items: start; }
@@ -246,13 +265,19 @@
   }
   .switch input:checked + .slider { background: #ededf0; border-color: #ededf0; }
   .switch input:checked + .slider::before { transform: translateX(16px); background: #0a0a0b; }
+  .switch input:focus-visible + .slider { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px #8b8b94; }
 
   /* ---------------------------- Catalog ---------------------------- */
   .provider-group { margin-bottom: 18px; }
   .provider-head {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    flex-wrap: wrap;
     padding: 12px 16px; border: 1px solid var(--border); border-bottom: 0;
     background: var(--panel-2); border-radius: 12px 12px 0 0;
+  }
+  @media (max-width: 700px) {
+    .provider-head .name { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
+    .provider-head .inline-flex { flex: 1 1 100%; flex-wrap: wrap; }
   }
   .provider-head .name { font-weight: 600; font-family: var(--font-display); display: flex; align-items: center; gap: 9px; }
   .model-list { border: 1px solid var(--border); border-radius: 0 0 12px 12px; overflow: hidden; background: var(--panel); }
@@ -265,7 +290,7 @@
   .model-row .meta { min-width: 0; flex: 1; }
   .model-row .slug { font-family: var(--font-mono); font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .model-row .upstream { font-size: 11px; color: var(--faint); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .model-row .test-result { font-size: 11.5px; font-family: var(--font-mono); color: var(--muted); min-width: 0; }
+  .model-row .test-result { font-size: 11.5px; font-family: var(--font-mono); color: var(--muted); min-width: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .model-row .test-result.ok { color: #d8d8dc; }
   .model-row .test-result.bad { color: #8a8a92; }
   @media (max-width: 700px) { .model-row .upstream { display: none; } }
@@ -284,11 +309,12 @@
   .modal-overlay {
     position: fixed; inset: 0; background: rgba(0,0,0,.68); backdrop-filter: blur(3px);
     display: grid; place-items: center; padding: 20px; z-index: 100;
+    overflow-y: auto; overscroll-behavior: contain;
   }
   .modal {
     width: 100%; max-width: 480px; background: var(--panel); border: 1px solid var(--border-strong);
     border-radius: 18px; padding: 26px; box-shadow: 0 40px 120px -30px rgba(0,0,0,.95);
-    animation: fade .18s ease;
+    animation: fade .18s ease; max-height: calc(100dvh - 40px); overflow-y: auto;
   }
   .modal h2 { font-size: 18px; margin-bottom: 4px; }
   .modal .modal-sub { color: var(--muted); font-size: 13px; margin-bottom: 22px; }
@@ -297,17 +323,24 @@
   .check-row { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
 
   /* ---------------------------- Toast ---------------------------- */
-  #toast-wrap { position: fixed; bottom: 24px; right: 24px; display: flex; flex-direction: column; gap: 8px; z-index: 200; }
+  #toast-wrap {
+    position: fixed; bottom: calc(24px + env(safe-area-inset-bottom)); right: calc(24px + env(safe-area-inset-right));
+    display: flex; flex-direction: column; gap: 8px; z-index: 200;
+    max-width: min(360px, calc(100vw - 32px));
+  }
   .toast {
     background: var(--panel-2); border: 1px solid var(--border-strong); border-radius: 10px;
     padding: 11px 15px; font-size: 13px; color: var(--text); box-shadow: 0 16px 48px -16px rgba(0,0,0,.9);
-    animation: toastIn .2s ease; max-width: 360px;
+    animation: toastIn .2s ease; max-width: min(360px, calc(100vw - 32px)); cursor: pointer;
+    overflow-wrap: anywhere;
   }
-  .toast.bad { border-color: #4a2a2e; color: #e6b8b8; }
+  .toast.bad { border-color: #6a353c; background: #1a1012; color: #f0b8b8; }
   @keyframes toastIn { from { opacity: 0; transform: translateY(8px);} to { opacity: 1; transform: none;} }
 
   .filters { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  .filters input, .filters select { width: auto; min-width: 150px; padding: 8px 12px; }
+  .filters input:not([type="checkbox"]):not([type="radio"]), .filters select { width: auto; min-width: 150px; padding: 8px 12px; }
+  .filters select { padding-right: 34px; }
+  .filters input[type="checkbox"], .filters input[type="radio"] { width: auto; min-width: 0; padding: 0; accent-color: #ececee; }
   .row-actions { display: flex; gap: 6px; justify-content: flex-end; }
   .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
   .section-head h2 { font-size: 16px; }
@@ -315,19 +348,47 @@
   .inline-flex { display: inline-flex; align-items: center; gap: 8px; }
   .kbd { font-family: var(--font-mono); font-size: 11px; border: 1px solid var(--border-strong); border-radius: 5px; padding: 1px 5px; color: var(--muted); }
   .chain-item { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-elev); margin-bottom: 8px; }
-  .chain-item .idx { color: var(--faint); font-family: var(--font-mono); font-size: 12px; width: 20px; }
-  .chain-item .slug { flex: 1; font-family: var(--font-mono); font-size: 13px; }
+  .chain-item .idx { color: var(--faint); font-family: var(--font-mono); font-size: 12px; width: 20px; flex: 0 0 auto; }
+  .chain-item .slug { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .settings-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+  .settings-nav a {
+    text-decoration: none; font-size: 12px; color: var(--muted); padding: 5px 10px;
+    border: 1px solid var(--border); border-radius: 999px; background: var(--panel);
+  }
+  .settings-nav a:hover { color: var(--text); border-color: var(--border-strong); }
+  .error-text[role="alert"]:empty { min-height: 0; }
   @media (max-width: 820px) {
     .app { grid-template-columns: 1fr; }
-    .sidebar { position: fixed; left: -260px; z-index: 50; transition: left .2s; }
-    .sidebar.open { left: 0; }
+    .sidebar {
+      position: fixed; left: -260px; top: 0; z-index: 50;
+      width: 244px; max-width: 85vw; height: 100vh; height: 100dvh; overflow-y: auto;
+      visibility: hidden; transition: left .2s, visibility .2s;
+    }
+    .sidebar.open { left: 0; visibility: visible; }
     .content { padding: 20px 16px 40px; }
-    .topbar { padding: 16px; }
+    .topbar { padding: calc(16px + env(safe-area-inset-top)) 16px 16px; }
     .stat-grid { grid-template-columns: 1fr 1fr; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: .001ms !important; animation-iteration-count: 1 !important;
+      transition-duration: .001ms !important; scroll-behavior: auto !important;
+    }
+    .skeleton { animation: none !important; background: #16161a; }
+    .view { animation: none !important; }
   }
 </style>
 </head>
 <body>
+<a class="skip-link" href="#main">Skip to content</a>
+
+<!-- Boot loading state -->
+<div id="boot-screen" class="login-screen">
+  <div class="login-card" role="status" aria-live="polite">
+    <div class="brand-mark">R</div>
+    <div class="muted">Loading dashboard…</div>
+  </div>
+</div>
 
 <!-- Login -->
 <div id="login-screen" class="login-screen hidden">
@@ -340,8 +401,8 @@
         <label for="login-key">Master key</label>
         <input id="login-key" type="password" placeholder="sk-router-…" autocomplete="current-password" required />
       </div>
-      <div class="error-text" id="login-error"></div>
-      <button class="btn primary block" type="submit" style="margin-top:10px">Unlock dashboard</button>
+      <div class="error-text" id="login-error" role="alert" aria-live="polite"></div>
+      <button class="btn primary block" id="login-submit" type="submit" style="margin-top:10px">Unlock dashboard</button>
     </form>
     <div id="oidc-login-wrap" class="hidden" style="margin-top:14px">
       <div class="muted" style="font-size:12px;text-align:center;margin-bottom:10px">or</div>
@@ -356,14 +417,14 @@
   <aside class="sidebar" id="sidebar">
     <div class="brand">
       <div class="logo">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18V6h8a4 4 0 0 1 0 8H9l6 4"/></svg>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18V6h8a4 4 0 0 1 0 8H9l6 4"/></svg>
       </div>
       <div>
         <div class="name">Relay</div>
         <div class="sub">LLM Gateway</div>
       </div>
     </div>
-    <nav class="nav" id="nav"></nav>
+    <nav class="nav" id="nav" aria-label="Primary navigation"></nav>
     <div class="spacer"></div>
     <div class="side-foot">
       <div class="conn"><span class="dot ok" id="conn-dot"></span><span id="conn-text">Connected</span></div>
@@ -374,19 +435,19 @@
   <div class="main">
     <header class="topbar">
       <div class="inline-flex" style="gap:12px">
-        <button class="btn ghost icon-only nav-toggle" id="nav-toggle" aria-label="Open menu"></button>
+        <button class="btn ghost icon-only nav-toggle" id="nav-toggle" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false"></button>
         <div>
           <h1 id="view-title">Overview</h1>
           <div class="sub" id="view-sub">Gateway health and recent traffic</div>
         </div>
       </div>
       <div class="topbar-actions">
-        <button class="btn ghost icon-only" id="refresh-btn" title="Refresh"></button>
+        <button class="btn ghost icon-only" id="refresh-btn" title="Refresh" aria-label="Refresh current view"></button>
         <button class="btn sm" id="docs-btn">API</button>
       </div>
     </header>
 
-    <div class="content">
+    <main class="content" id="main">
       <!-- Overview -->
       <section class="view active" id="view-overview">
         <div class="stat-grid">
@@ -398,8 +459,8 @@
         <div class="split">
           <div class="card">
             <div class="card-title"><h3>Recent requests</h3><span class="hint" id="overview-log-hint"></span></div>
-            <div class="table-wrap"><table>
-              <thead><tr><th>Time</th><th>Model</th><th class="num">Status</th><th class="num">Latency</th><th class="num">Tokens</th></tr></thead>
+            <div class="table-wrap"><table aria-label="Recent requests">
+              <thead><tr><th scope="col">Time</th><th scope="col">Model</th><th scope="col" class="num">Status</th><th scope="col" class="num">Latency</th><th scope="col" class="num">Tokens</th></tr></thead>
               <tbody id="overview-logs"></tbody>
             </table></div>
           </div>
@@ -417,9 +478,9 @@
           <div><h2>Providers &amp; Keys</h2><p>Upstream endpoints used for discovery and routing.</p></div>
           <button class="btn primary sm" id="add-provider-btn"></button>
         </div>
-        <div class="card" style="padding:0">
-          <div class="table-wrap"><table>
-            <thead><tr><th>Name</th><th>Type</th><th>Base URL</th><th>Key</th><th>Enabled</th><th></th></tr></thead>
+        <div class="card flush">
+          <div class="table-wrap"><table aria-label="Providers">
+            <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Base URL</th><th scope="col">Key</th><th scope="col">Enabled</th><th scope="col"><span class="hidden">Actions</span></th></tr></thead>
             <tbody id="providers-body"></tbody>
           </table></div>
         </div>
@@ -431,9 +492,9 @@
           <div><h2>Client keys</h2><p>Hashed API keys for clients. The full secret is shown once at creation.</p></div>
           <button class="btn primary sm" id="add-key-btn"></button>
         </div>
-        <div class="card" style="padding:0">
-          <div class="table-wrap"><table>
-            <thead><tr><th>Name</th><th>Key</th><th>Scope</th><th>Models</th><th>Spend</th><th>Last used</th><th>Status</th><th></th></tr></thead>
+        <div class="card flush">
+          <div class="table-wrap"><table aria-label="Client keys">
+            <thead><tr><th scope="col">Name</th><th scope="col">Key</th><th scope="col">Scope</th><th scope="col">Models</th><th scope="col">Spend</th><th scope="col">Last used</th><th scope="col">Status</th><th scope="col"><span class="hidden">Actions</span></th></tr></thead>
             <tbody id="keys-body"></tbody>
           </table></div>
         </div>
@@ -444,11 +505,16 @@
         <div class="section-head">
           <div><h2>Live model catalog</h2><p id="catalog-sub">Auto-discovered models.</p></div>
           <div class="filters">
-            <input id="catalog-search" type="text" placeholder="Search models…" />
+            <input id="catalog-search" type="search" placeholder="Search models…" aria-label="Search models" />
             <button class="btn sm" id="catalog-refresh-btn"></button>
           </div>
         </div>
         <div id="catalog-errors"></div>
+        <div id="catalog-no-match" class="card hidden">
+          <div class="empty" style="padding:18px">No models match your search.
+            <button class="btn sm" id="catalog-clear-search" style="margin-left:8px">Clear search</button>
+          </div>
+        </div>
         <div id="catalog-groups"></div>
       </section>
 
@@ -457,9 +523,9 @@
         <div class="section-head">
           <div><h2>Request logs</h2><p>Live stream of every routed request.</p></div>
           <div class="filters">
-            <input id="log-q" type="text" placeholder="Search model / error…" />
-            <input id="log-provider" type="text" placeholder="Provider" />
-            <select id="log-status">
+            <input id="log-q" type="text" placeholder="Search model / error…" aria-label="Search logs by model or error" />
+            <input id="log-provider" type="text" placeholder="Provider" aria-label="Filter by provider" />
+            <select id="log-status" aria-label="Filter by status">
               <option value="">All statuses</option>
               <option value="ok">Success</option>
               <option value="error">Errors</option>
@@ -476,15 +542,15 @@
             <button class="btn sm" id="logs-clear-btn">Clear</button>
           </div>
         </div>
-        <div class="card" style="padding:0">
-          <div class="table-wrap"><table>
-            <thead><tr><th>Time</th><th>Model</th><th>Provider</th><th>Key</th><th class="num">Status</th><th class="num">Latency</th><th class="num">In</th><th class="num">Out</th><th>Mode</th></tr></thead>
+        <div class="card flush">
+          <div class="table-wrap"><table aria-label="Request logs">
+            <thead><tr><th scope="col">Time</th><th scope="col">Model</th><th scope="col">Provider</th><th scope="col">Key</th><th scope="col" class="num">Status</th><th scope="col" class="num">Latency</th><th scope="col" class="num">In</th><th scope="col" class="num">Out</th><th scope="col">Mode</th></tr></thead>
             <tbody id="logs-body"></tbody>
           </table></div>
         </div>
         <div class="inline-flex" style="margin-top:14px;gap:12px">
-          <button class="btn sm" id="logs-older">Load older</button>
-          <span class="muted" id="logs-count" style="font-size:12px"></span>
+          <button class="btn sm" id="logs-older" disabled>Load older</button>
+          <span class="muted" id="logs-count" style="font-size:12px" aria-live="polite"></span>
         </div>
       </section>
 
@@ -493,7 +559,7 @@
         <div class="section-head">
           <div><h2>Analytics</h2><p>Request volume, errors and latency over time.</p></div>
           <div class="filters">
-            <select id="analytics-range">
+            <select id="analytics-range" aria-label="Analytics time range">
               <option value="24">Last 24h</option>
               <option value="168">Last 7d</option>
               <option value="720">Last 30d</option>
@@ -515,92 +581,112 @@
         <div class="section-head">
           <div><h2>Fallback chain</h2><p>If a model returns 429 or 5xx, requests retry against the next model in order.</p></div>
         </div>
-        <div class="card" style="max-width:720px">
+        <nav class="settings-nav" aria-label="Settings sections">
+          <a href="#settings-fallback">Fallback chain</a>
+          <a href="#settings-connection">Connection</a>
+          <a href="#settings-audit">Auth audit</a>
+          <a href="#settings-sessions">Sessions</a>
+          <a href="#settings-pricing">Pricing &amp; cache</a>
+          <a href="#settings-routing">Request routing</a>
+          <a href="#settings-sso">Enterprise SSO</a>
+          <a href="#settings-claude">Claude exposure</a>
+          <a href="#settings-desktop">Desktop setup</a>
+        </nav>
+        <div class="card" id="settings-fallback" style="max-width:720px">
           <div id="chain-list"></div>
           <div class="inline-flex" style="margin-top:12px;width:100%">
-            <input id="chain-input" type="text" placeholder="Add a model slug, e.g. glm-4.6" list="chain-suggestions" style="flex:1" />
+            <input id="chain-input" type="text" placeholder="Add a model slug, e.g. glm-4.6" list="chain-suggestions" style="flex:1" aria-label="Add fallback model slug" />
             <datalist id="chain-suggestions"></datalist>
             <button class="btn sm" id="chain-add-btn">Add</button>
           </div>
           <div class="inline-flex" style="margin-top:18px;gap:10px">
-            <button class="btn primary sm" id="chain-save-btn">Save chain</button>
-            <span class="muted" id="chain-status" style="font-size:12px"></span>
+            <button class="btn sm" id="chain-save-btn">Save chain</button>
+            <span class="muted" id="chain-status" style="font-size:12px" aria-live="polite"></span>
           </div>
         </div>
-        <div class="card" style="max-width:720px;margin-top:18px">
+        <div class="card" id="settings-connection" style="max-width:720px;margin-top:18px">
           <div class="card-title"><h3>Connection</h3></div>
           <div id="settings-meta" class="muted" style="font-size:13px;display:flex;flex-direction:column;gap:10px"></div>
         </div>
-        <div class="card" style="max-width:720px;margin-top:18px">
-          <div class="card-title"><h3>Auth audit</h3><span class="hint">latest sign-ins & device events</span></div>
+        <div class="card" id="settings-audit" style="max-width:720px;margin-top:18px">
+          <div class="card-title"><h3>Auth audit</h3><span class="hint">latest sign-ins &amp; device events</span></div>
           <div id="audit-list" class="muted" style="font-size:12px;display:flex;flex-direction:column;gap:8px"></div>
+          <div class="inline-flex" style="margin-top:10px;gap:10px">
+            <button class="btn sm danger" id="audit-clear-btn">Clear audit log</button>
+            <span class="muted" id="audit-status" style="font-size:12px" aria-live="polite"></span>
+          </div>
         </div>
-        <div class="card" style="max-width:720px;margin-top:18px">
+        <div class="card" id="settings-sessions" style="max-width:720px;margin-top:18px">
           <div class="card-title"><h3>Dashboard sessions</h3><span class="hint">per-user OIDC logins</span></div>
           <div id="session-list" class="muted" style="font-size:12px;display:flex;flex-direction:column;gap:8px"></div>
+          <div class="inline-flex" style="margin-top:10px;gap:10px">
+            <button class="btn sm danger" id="sessions-revoke-all">Revoke all sessions</button>
+            <span class="muted" id="sessions-status" style="font-size:12px" aria-live="polite"></span>
+          </div>
         </div>
-        <div class="card" style="max-width:720px;margin-top:18px">
+        <div class="card" id="settings-pricing" style="max-width:720px;margin-top:18px">
           <div class="card-title"><h3>Model pricing</h3><span class="hint">USD per 1M tokens · estimates</span></div>
           <div id="price-list"></div>
           <div class="inline-flex" style="margin-top:10px;gap:8px;flex-wrap:wrap">
-            <input id="price-model" type="text" placeholder="model or glob" style="flex:1;min-width:160px" />
-            <input id="price-in" type="number" step="0.01" min="0" placeholder="input $" style="width:100px" />
-            <input id="price-out" type="number" step="0.01" min="0" placeholder="output $" style="width:100px" />
+            <input id="price-model" type="text" placeholder="model or glob" style="flex:1;min-width:160px" aria-label="Price model or glob" />
+            <input id="price-in" type="number" step="0.01" min="0" placeholder="input $" style="width:100px" aria-label="Input price per million tokens" />
+            <input id="price-out" type="number" step="0.01" min="0" placeholder="output $" style="width:100px" aria-label="Output price per million tokens" />
             <button class="btn sm" id="price-add">Add</button>
           </div>
-          <div class="inline-flex" style="margin-top:14px;gap:10px;flex-wrap:wrap">
-            <button class="btn primary sm" id="price-save">Save prices</button>
-            <button class="btn sm" id="cache-clear">Clear response cache</button>
-            <button class="btn sm" id="revoke-devices">Revoke device tokens</button>
-            <span class="muted" id="price-status" style="font-size:12px"></span>
+          <div class="error-text" id="price-error" role="alert" aria-live="polite" style="margin-top:6px"></div>
+          <div class="inline-flex" style="margin-top:8px;gap:10px;flex-wrap:wrap">
+            <button class="btn sm" id="price-save">Save prices</button>
+            <button class="btn sm danger" id="cache-clear">Clear response cache</button>
+            <button class="btn sm danger" id="revoke-devices">Revoke device tokens</button>
+            <span class="muted" id="price-status" style="font-size:12px" aria-live="polite"></span>
           </div>
         </div>
-        <div class="card" style="max-width:720px;margin-top:18px">
+        <div class="card" id="settings-routing" style="max-width:720px;margin-top:18px">
           <div class="card-title"><h3>Request-class routing</h3><span class="hint">cheap models for auxiliary traffic</span></div>
           <div class="grid-2">
-            <div class="field"><label>Auxiliary model</label><input id="rc-auxiliary" type="text" placeholder="e.g. glm-4.6" list="chain-suggestions" /></div>
-            <div class="field"><label>Compaction model</label><input id="rc-compaction" type="text" placeholder="e.g. glm-4.6" list="chain-suggestions" /></div>
+            <div class="field"><label for="rc-auxiliary">Auxiliary model</label><input id="rc-auxiliary" type="text" placeholder="e.g. glm-4.6" list="chain-suggestions" /></div>
+            <div class="field"><label for="rc-compaction">Compaction model</label><input id="rc-compaction" type="text" placeholder="e.g. glm-4.6" list="chain-suggestions" /></div>
           </div>
           <div class="inline-flex" style="margin-top:8px;gap:10px">
-            <button class="btn primary sm" id="rc-save">Save routing</button>
-            <span class="muted" id="rc-status" style="font-size:12px"></span>
+            <button class="btn sm" id="rc-save">Save routing</button>
+            <span class="muted" id="rc-status" style="font-size:12px" aria-live="polite"></span>
           </div>
           <p class="muted" style="font-size:12px;margin:10px 0 0">Requests carrying <span class="mono">x-claude-code-request-class: auxiliary</span> route to the configured model when the key is allowed to use it.</p>
         </div>
-        <div class="card" style="max-width:720px;margin-top:18px">
+        <div class="card" id="settings-sso" style="max-width:720px;margin-top:18px">
           <div class="card-title"><h3>Enterprise SSO (OIDC)</h3><span class="hint" id="oidc-state">disabled</span></div>
           <p class="muted" style="font-size:12px;margin:0 0 12px">Validate IdP tokens sent to <span class="mono">/v1/*</span> as <span class="mono">Authorization: Bearer</span> (Claude Desktop OIDC credential kind). Access is default-deny and granted by the policies below.</p>
           <div class="grid-2">
-            <div class="field"><label>Issuer URL</label><input id="oidc-issuer" type="text" placeholder="https://idp.example.com" /></div>
-            <div class="field"><label>Audience (comma-separated)</label><input id="oidc-audience" type="text" placeholder="relay-api, desktop-client-id" /></div>
-            <div class="field"><label>Client ID (dashboard login)</label><input id="oidc-client-id" type="text" placeholder="optional" /></div>
-            <div class="field"><label>Client secret (optional)</label><input id="oidc-secret" type="password" placeholder="leave blank to keep" autocomplete="new-password" /></div>
-            <div class="field"><label>Groups claim</label><input id="oidc-groups-claim" type="text" placeholder="groups" /></div>
-            <div class="field"><label>Email claim</label><input id="oidc-email-claim" type="text" placeholder="email" /></div>
+            <div class="field"><label for="oidc-issuer">Issuer URL</label><input id="oidc-issuer" type="text" placeholder="https://idp.example.com" /></div>
+            <div class="field"><label for="oidc-audience">Audience (comma-separated)</label><input id="oidc-audience" type="text" placeholder="relay-api, desktop-client-id" /></div>
+            <div class="field"><label for="oidc-client-id">Client ID (dashboard login)</label><input id="oidc-client-id" type="text" placeholder="optional" /></div>
+            <div class="field"><label for="oidc-secret">Client secret (optional)</label><input id="oidc-secret" type="password" placeholder="leave blank to keep" autocomplete="new-password" /></div>
+            <div class="field"><label for="oidc-groups-claim">Groups claim</label><input id="oidc-groups-claim" type="text" placeholder="groups" /></div>
+            <div class="field"><label for="oidc-email-claim">Email claim</label><input id="oidc-email-claim" type="text" placeholder="email" /></div>
           </div>
           <div class="field" style="margin-top:6px">
-            <label>Group → model policies (JSON, first match wins)</label>
+            <label for="oidc-policies">Group → model policies (JSON, first match wins)</label>
             <textarea id="oidc-policies" rows="6" spellcheck="false" placeholder='[{"name":"eng","groups":["eng"],"allowed_models":["claude-*"]}]'></textarea>
           </div>
           <p class="muted" style="font-size:11px;margin:6px 0 0"><span class="mono">groups</span> and/or <span class="mono">email_domains</span> select a policy; <span class="mono">allowed_models</span> globs grant models; <span class="mono">deny_models</span> globs always win; <span class="mono">budget_usd</span>/<span class="mono">budget_period</span> cap spend; <span class="mono">"admin": true</span> grants admin API access. No matching policy = no models.</p>
           <div class="inline-flex" style="margin-top:12px;gap:10px">
-            <button class="btn primary sm" id="oidc-save">Save SSO</button>
-            <span class="muted" id="oidc-status" style="font-size:12px"></span>
+            <button class="btn sm" id="oidc-save">Save SSO</button>
+            <span class="muted" id="oidc-status" style="font-size:12px" aria-live="polite"></span>
           </div>
         </div>
-        <div class="card" style="max-width:720px;margin-top:18px">
+        <div class="card" id="settings-claude" style="max-width:720px;margin-top:18px">
           <div class="card-title"><h3>Claude Desktop models</h3><span class="hint">rename for Claude clients</span></div>
           <div class="check-row">
-            <label class="switch"><input id="claude-mode" type="checkbox"><span class="slider"></span></label>
+            <label class="switch"><input id="claude-mode" type="checkbox" aria-label="Expose Claude-compatible model IDs"><span class="slider"></span></label>
             <span class="muted" style="font-size:13px">Expose Claude-compatible model IDs (rename)</span>
           </div>
-          <div class="inline-flex" style="margin-top:12px;gap:16px;flex-wrap:wrap">
+          <div class="inline-flex" style="margin-top:12px;gap:16px;flex-wrap:wrap" role="radiogroup" aria-label="Claude exposure scope">
             <label class="inline-flex muted" style="font-size:13px"><input type="radio" name="claude-scope" value="all"> All discovered models</label>
             <label class="inline-flex muted" style="font-size:13px"><input type="radio" name="claude-scope" value="selected"> Only models visible in /v1/models</label>
           </div>
           <p class="muted" style="font-size:12px;margin:10px 0 0">When on, non-Claude models are listed as brand-free <span class="mono">claude-&lt;tier&gt;--&lt;hash&gt;</span> IDs (e.g. <span class="mono">claude-sonnet--539581ed</span>) so Claude Desktop/Code’s validator accepts them. Real Claude IDs stay unchanged; original slugs stay routable.</p>
           <div class="field" style="margin-top:12px;max-width:260px">
-            <label>Family tier for aliases</label>
+            <label for="claude-tier">Family tier for aliases</label>
             <select id="claude-tier">
               <option value="none">none (no tier routing)</option>
               <option value="haiku">haiku</option>
@@ -610,23 +696,23 @@
             <p class="muted" style="font-size:11px;margin:6px 0 0">Lets Claude sessions/sub-agents that ask for a tier resolve to a custom model. Real Claude models keep their own tier; one model per tier is marked the family default.</p>
           </div>
           <div class="inline-flex" style="margin-top:12px;gap:10px">
-            <button class="btn primary sm" id="claude-save">Save exposure</button>
-            <span class="muted" id="claude-status" style="font-size:12px"></span>
+            <button class="btn sm" id="claude-save">Save exposure</button>
+            <span class="muted" id="claude-status" style="font-size:12px" aria-live="polite"></span>
           </div>
         </div>
-        <div class="card" style="max-width:720px;margin-top:18px">
+        <div class="card" id="settings-desktop" style="max-width:720px;margin-top:18px">
           <div class="card-title"><h3>Desktop setup config</h3><span class="hint">portable base64 bundle</span></div>
           <p class="muted" style="font-size:12px;margin:0 0 12px">Generate a portable Claude Desktop 3p managed-profile bundle (base64 JSON) for the future <span class="mono">npx</span> applier. It embeds this origin and the selected model IDs.</p>
           <div class="grid-2">
             <div class="field">
-              <label>Credential</label>
+              <label for="dc-kind">Credential</label>
               <select id="dc-kind">
                 <option value="interactive">Interactive sign-in (recommended)</option>
                 <option value="static">Static key (creates a new client key)</option>
               </select>
             </div>
             <div class="field">
-              <label>Models</label>
+              <label for="dc-models">Models</label>
               <select id="dc-models">
                 <option value="all">All discovered models</option>
                 <option value="visible">Visible in /v1/models</option>
@@ -636,27 +722,27 @@
           <p class="muted" id="dc-hint" style="font-size:12px;margin:8px 0 0">Interactive sign-in runs Relay's device flow; no secret is embedded. Static mints a new inference-scoped client key and embeds it in the bundle.</p>
           <div class="inline-flex" style="margin-top:12px;gap:10px;align-items:center">
             <button class="btn primary sm" id="dc-generate">Generate config</button>
-            <span class="muted" id="dc-status" style="font-size:12px"></span>
+            <span class="muted" id="dc-status" style="font-size:12px" aria-live="polite"></span>
           </div>
           <div id="dc-result" class="hidden" style="margin-top:12px">
             <div class="field">
-              <label>Base64 config (treat as a secret)</label>
+              <label for="dc-output">Base64 config (treat as a secret)</label>
               <textarea id="dc-output" rows="4" readonly spellcheck="false"></textarea>
             </div>
             <div class="inline-flex" style="margin-top:8px;gap:10px;align-items:center;flex-wrap:wrap">
               <button class="btn sm" id="dc-copy">Copy</button>
-              <span class="muted" id="dc-key-info" style="font-size:12px"></span>
+              <span class="muted" id="dc-key-info" style="font-size:12px" aria-live="polite"></span>
             </div>
             <p class="muted" style="font-size:11px;margin:8px 0 0">Paste this into the future <span class="mono">npx</span> applier; base64 is not encryption — treat the bundle like a secret.</p>
           </div>
         </div>
       </section>
-    </div>
+    </main>
   </div>
 </div>
 
 <div id="modal-root"></div>
-<div id="toast-wrap"></div>
+<div id="toast-wrap" role="status" aria-live="polite"></div>
 
 <script>
 /* =========================================================================
@@ -685,7 +771,7 @@ const ICONS = {
   menu: '<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>',
 };
 function svg(name, size = 18) {
-  return '<svg class="icon" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + (ICONS[name] || '') + '</svg>';
+  return '<svg class="icon" aria-hidden="true" focusable="false" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + (ICONS[name] || '') + '</svg>';
 }
 
 const NAV = [
@@ -715,14 +801,56 @@ function fmtLatency(ms) {
   if (ms < 1000) return Math.round(ms) + 'ms';
   return (ms / 1000).toFixed(2) + 's';
 }
+let loginShownAt = 0;
 function toast(msg, bad = false) {
+  // Suppress misleading "unauthorized" toasts right after the login screen appears.
+  if (bad && Date.now() - loginShownAt < 2000 && !$('#login-screen').classList.contains('hidden')) return;
   const wrap = $('#toast-wrap');
   const el = document.createElement('div');
   el.className = 'toast' + (bad ? ' bad' : '');
-  el.textContent = msg;
+  if (bad) el.setAttribute('role', 'alert');
+  el.textContent = String(msg ?? '');
+  const dismiss = () => { el.style.opacity = '0'; el.style.transition = 'opacity .25s'; setTimeout(() => el.remove(), 260); };
+  el.addEventListener('click', dismiss);
   wrap.appendChild(el);
-  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .25s'; }, 2600);
-  setTimeout(() => el.remove(), 2950);
+  const ttl = bad ? 9000 : 2600;
+  setTimeout(dismiss, ttl);
+  setTimeout(() => el.remove(), ttl + 350);
+}
+
+async function withBusy(btn, fn, busyLabel) {
+  if (!btn) return fn();
+  if (btn.dataset.busy === '1') return;
+  btn.dataset.busy = '1';
+  const prevHtml = btn.innerHTML;
+  const wasDisabled = btn.disabled;
+  btn.disabled = true;
+  if (busyLabel) btn.textContent = busyLabel;
+  try {
+    return await fn();
+  } finally {
+    delete btn.dataset.busy;
+    btn.disabled = wasDisabled;
+    if (btn.isConnected) btn.innerHTML = prevHtml;
+  }
+}
+
+async function copyToClipboard(value, sourceEl) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch {}
+  try {
+    if (sourceEl) {
+      sourceEl.focus();
+      sourceEl.select();
+    }
+    return document.execCommand('copy') === true;
+  } catch {
+    return false;
+  }
 }
 
 async function api(path, opts = {}) {
@@ -736,7 +864,9 @@ async function api(path, opts = {}) {
   const data = ct.includes('json') ? await res.json().catch(() => null) : await res.text();
   if (res.status === 401 && !opts.allow401) {
     showLogin();
-    throw new Error('unauthorized');
+    const err = new Error('unauthorized');
+    err.silent = true;
+    throw err;
   }
   if (!res.ok) {
     const msg = (data && (data.error?.message || data.message)) || ('HTTP ' + res.status);
@@ -748,6 +878,7 @@ async function api(path, opts = {}) {
 /* =========================================================================
    Auth
    ========================================================================= */
+let currentMe = null;
 async function refreshAuthMethods() {
   try {
     const res = await fetch('/admin/auth-methods');
@@ -756,40 +887,55 @@ async function refreshAuthMethods() {
   } catch {}
 }
 function showLogin() {
+  loginShownAt = Date.now();
+  closeLogStream();
+  closeModal();
+  modalState = null;
+  document.body.classList.remove('modal-open');
+  $('#modal-root').innerHTML = '';
+  setDrawer(false, false);
+  $('#boot-screen').classList.add('hidden');
   $('#app').classList.add('hidden');
   $('#login-screen').classList.remove('hidden');
+  $('#login-error').textContent = '';
   void refreshAuthMethods();
   setTimeout(() => $('#login-key').focus(), 50);
 }
 function showApp(me) {
+  currentMe = me || null;
+  $('#boot-screen').classList.add('hidden');
   $('#login-screen').classList.add('hidden');
   $('#app').classList.remove('hidden');
   const generated = me && me.masterKeyGenerated;
   const principalEmail = me && me.principal && (me.principal.email || me.principal.principal);
   $('#conn-text').textContent = principalEmail ? principalEmail : (generated ? 'Temp key active' : 'Authenticated');
   $('#conn-dot').className = 'dot ' + (generated ? 'bad' : 'ok');
+  syncSidebarMode();
 }
 
 $('#login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const key = $('#login-key').value.trim();
   const err = $('#login-error');
+  const submit = $('#login-submit');
   err.textContent = '';
-  try {
-    await api('/admin/login', { method: 'POST', body: { key }, allow401: true });
-    $('#login-key').value = '';
-    const me = await api('/admin/me');
-    showApp(me);
-    boot();
-  } catch (ex) {
-    err.textContent = ex.message || 'Login failed';
-  }
+  await withBusy(submit, async () => {
+    try {
+      await api('/admin/login', { method: 'POST', body: { key }, allow401: true });
+      $('#login-key').value = '';
+      const me = await api('/admin/me');
+      showApp(me);
+      boot();
+    } catch (ex) {
+      err.textContent = ex.message || 'Login failed';
+    }
+  }, 'Signing in…');
 });
 
-$('#logout-btn').addEventListener('click', async () => {
+$('#logout-btn').addEventListener('click', () => withBusy($('#logout-btn'), async () => {
   try { await api('/admin/logout', { method: 'POST' }); } catch {}
   showLogin();
-});
+}));
 
 /* =========================================================================
    Shell
@@ -800,14 +946,13 @@ let catalogCache = null;
 function buildNav() {
   const nav = $('#nav');
   nav.innerHTML = NAV.map((item) =>
-    '<button data-view="' + item.id + '">' + svg(item.icon) + '<span>' + item.label + '</span></button>'
+    '<button data-view="' + item.id + '"' + (item.id === currentView ? ' class="active"' : '') + '>' + svg(item.icon) + '<span>' + item.label + '</span></button>'
   ).join('');
   nav.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-view]');
     if (!btn) return;
     setView(btn.dataset.view);
-    $('#sidebar').classList.remove('open');
-    $('#sidebar-overlay').classList.remove('show');
+    setDrawer(false, true);
   });
 }
 
@@ -818,6 +963,7 @@ function setView(id) {
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + id));
   $('#view-title').textContent = item.title;
   $('#view-sub').textContent = item.sub;
+  if (id !== 'logs') closeLogStream();
   if (id === 'overview') loadOverview();
   if (id === 'providers') loadProviders();
   if (id === 'clients') loadClients();
@@ -838,19 +984,71 @@ $('#docs-btn').addEventListener('click', () => openDocs());
 $('#add-provider-btn').addEventListener('click', () => openProviderModal(null));
 $('#add-key-btn').addEventListener('click', () => openKeyModal());
 
-/* mobile nav */
-$('#nav-toggle').innerHTML = svg('menu', 20);
-$('#nav-toggle').addEventListener('click', () => {
-  $('#sidebar').classList.toggle('open');
-  $('#sidebar-overlay').classList.toggle('show');
+/* mobile nav drawer */
+const mobileQuery = window.matchMedia('(max-width: 820px)');
+const navToggle = $('#nav-toggle');
+navToggle.innerHTML = svg('menu', 20);
+function setDrawer(open, restoreFocus) {
+  const sidebar = $('#sidebar');
+  const overlay = $('#sidebar-overlay');
+  const shouldOpen = !!open && mobileQuery.matches;
+  sidebar.classList.toggle('open', shouldOpen);
+  overlay.classList.toggle('show', shouldOpen);
+  navToggle.setAttribute('aria-expanded', String(shouldOpen));
+  if (shouldOpen) {
+    sidebar.removeAttribute('inert');
+    sidebar.removeAttribute('aria-hidden');
+    const first = sidebar.querySelector('button');
+    if (first) first.focus();
+  } else if (mobileQuery.matches) {
+    sidebar.setAttribute('inert', '');
+    sidebar.setAttribute('aria-hidden', 'true');
+    if (restoreFocus) navToggle.focus();
+  } else {
+    sidebar.removeAttribute('inert');
+    sidebar.removeAttribute('aria-hidden');
+  }
+}
+function syncSidebarMode() {
+  const sidebar = $('#sidebar');
+  if (mobileQuery.matches) {
+    const open = sidebar.classList.contains('open');
+    if (!open) {
+      sidebar.setAttribute('inert', '');
+      sidebar.setAttribute('aria-hidden', 'true');
+      navToggle.setAttribute('aria-expanded', 'false');
+    } else {
+      sidebar.removeAttribute('inert');
+      sidebar.removeAttribute('aria-hidden');
+    }
+  } else {
+    sidebar.classList.remove('open');
+    $('#sidebar-overlay').classList.remove('show');
+    sidebar.removeAttribute('inert');
+    sidebar.removeAttribute('aria-hidden');
+    navToggle.setAttribute('aria-expanded', 'false');
+  }
+}
+if (mobileQuery.addEventListener) mobileQuery.addEventListener('change', syncSidebarMode);
+else if (mobileQuery.addListener) mobileQuery.addListener(syncSidebarMode);
+syncSidebarMode();
+navToggle.addEventListener('click', () => {
+  setDrawer(!$('#sidebar').classList.contains('open'), true);
 });
-$('#sidebar-overlay').addEventListener('click', () => {
-  $('#sidebar').classList.remove('open');
-  $('#sidebar-overlay').classList.remove('show');
+$('#sidebar-overlay').addEventListener('click', () => setDrawer(false, true));
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && $('#sidebar').classList.contains('open')) {
+    setDrawer(false, true);
+  }
 });
 
 /* catalog search + analytics range */
 $('#catalog-search').addEventListener('input', () => applyCatalogSearch());
+$('#catalog-clear-search').addEventListener('click', () => {
+  $('#catalog-search').value = '';
+  applyCatalogSearch();
+  $('#catalog-search').focus();
+});
 $('#analytics-range').addEventListener('change', () => loadAnalytics());
 
 /* logs controls */
@@ -863,8 +1061,86 @@ $('#log-export').addEventListener('click', () => {
   window.location.href = '/admin/logs/export.csv?' + logQueryString(10000, null);
 });
 $('#logs-body').addEventListener('click', (e) => {
+  if (e.target.closest('[data-clear-log-filters]')) {
+    $('#log-q').value = '';
+    $('#log-provider').value = '';
+    $('#log-status').value = '';
+    $('#log-test').checked = false;
+    loadLogs(true);
+    return;
+  }
   const tr = e.target.closest('tr[data-id]');
   if (tr) openLogDetail(tr.dataset.id);
+});
+
+/* =========================================================================
+   Modal infrastructure: dialog semantics, focus trap, Escape, scroll lock
+   ========================================================================= */
+let modalState = null;
+function syncModal() {
+  const overlay = $('#modal-root .modal-overlay');
+  if (overlay) {
+    const modal = overlay.querySelector('.modal');
+    if (!modalState) {
+      modalState = { overlay, restoreEl: document.activeElement };
+    } else if (modalState.overlay !== overlay) {
+      modalState.overlay = overlay;
+    }
+    if (modal) {
+      modal.setAttribute('role', 'dialog');
+      modal.setAttribute('aria-modal', 'true');
+      modal.setAttribute('tabindex', '-1');
+      const heading = modal.querySelector('h2');
+      if (heading) {
+        if (!heading.id) heading.id = 'modal-title';
+        modal.setAttribute('aria-labelledby', heading.id);
+      }
+    }
+    document.body.classList.add('modal-open');
+    if (!overlay.dataset.focused) {
+      overlay.dataset.focused = '1';
+      const target = modal
+        ? (modal.querySelector('input:not([type="hidden"]):not([readonly]):not([disabled]), select:not([disabled]), textarea:not([readonly]):not([disabled])') ||
+           modal.querySelector('button:not([disabled])'))
+        : null;
+      setTimeout(() => { if (target && target.isConnected) target.focus(); else if (modal && modal.isConnected) modal.focus(); }, 0);
+    }
+    return;
+  }
+  if (modalState) {
+    const restore = modalState.restoreEl;
+    modalState = null;
+    document.body.classList.remove('modal-open');
+    if (restore && restore.isConnected && typeof restore.focus === 'function') restore.focus();
+  }
+}
+const modalObserver = new MutationObserver(() => syncModal());
+modalObserver.observe($('#modal-root'), { childList: true, subtree: true });
+document.addEventListener('keydown', (e) => {
+  if (!modalState) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    const overlay = modalState.overlay;
+    if (typeof overlay.__onEscape === 'function') overlay.__onEscape();
+    else closeModal();
+    return;
+  }
+  if (e.key === 'Tab') {
+    const modal = modalState.overlay.querySelector('.modal');
+    if (!modal) return;
+    const focusables = Array.from(modal.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+      .filter((el) => el.offsetParent !== null || el === document.activeElement);
+    if (!focusables.length) { e.preventDefault(); modal.focus(); return; }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
 });
 
 /* =========================================================================
@@ -961,14 +1237,14 @@ async function loadProviders() {
         '<td><span class="badge">' + esc(p.type) + '</span></td>' +
         '<td class="truncate mono" style="color:var(--muted);font-size:12px" title="' + esc(p.base_url) + '">' + esc(p.base_url) + '</td>' +
         '<td>' + (p.has_key ? '<span class="badge live">' + esc(p.key_hint) + '</span>' : '<span class="faint" style="font-size:12px">none</span>') + '</td>' +
-        '<td><label class="switch"><input type="checkbox" data-toggle="' + p.id + '"' + (p.enabled ? ' checked' : '') + '><span class="slider"></span></label></td>' +
+        '<td><label class="switch"><input type="checkbox" aria-label="Enabled — ' + esc(p.name) + '" data-toggle="' + p.id + '"' + (p.enabled ? ' checked' : '') + '><span class="slider"></span></label></td>' +
         '<td><div class="row-actions">' +
-          '<button class="btn sm icon-only" data-up="' + p.id + '" title="Move up"' + (i === 0 ? ' disabled' : '') + '>' + svg('arrowUp', 13) + '</button>' +
-          '<button class="btn sm icon-only" data-down="' + p.id + '" title="Move down"' + (i === data.providers.length - 1 ? ' disabled' : '') + '>' + svg('arrowDown', 13) + '</button>' +
-          '<button class="btn sm" data-keys="' + p.id + '">Keys</button>' +
-          '<button class="btn sm" data-test-provider="' + p.id + '">Test</button>' +
-          '<button class="btn sm icon-only" data-edit="' + p.id + '" title="Edit">' + svg('edit', 14) + '</button>' +
-          '<button class="btn sm icon-only danger" data-del="' + p.id + '" title="Delete">' + svg('trash', 14) + '</button>' +
+          '<button class="btn sm icon-only" data-up="' + p.id + '" title="Move up" aria-label="Move ' + esc(p.name) + ' up"' + (i === 0 ? ' disabled' : '') + '>' + svg('arrowUp', 13) + '</button>' +
+          '<button class="btn sm icon-only" data-down="' + p.id + '" title="Move down" aria-label="Move ' + esc(p.name) + ' down"' + (i === data.providers.length - 1 ? ' disabled' : '') + '>' + svg('arrowDown', 13) + '</button>' +
+          '<button class="btn sm" data-keys="' + p.id + '" aria-label="Manage API keys for ' + esc(p.name) + '">Keys</button>' +
+          '<button class="btn sm" data-test-provider="' + p.id + '" aria-label="Test connection for ' + esc(p.name) + '">Test</button>' +
+          '<button class="btn sm icon-only" data-edit="' + p.id + '" title="Edit" aria-label="Edit ' + esc(p.name) + '">' + svg('edit', 14) + '</button>' +
+          '<button class="btn sm icon-only danger" data-del="' + p.id + '" title="Delete" aria-label="Delete ' + esc(p.name) + '">' + svg('trash', 14) + '</button>' +
         '</div></td>' +
       '</tr>'
     ).join('');
@@ -977,7 +1253,7 @@ async function loadProviders() {
       const p = data.providers.find((x) => x.id === b.dataset.edit);
       openProviderModal(p);
     }));
-    body.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+    body.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => withBusy(b, async () => {
       const p = data.providers.find((x) => x.id === b.dataset.del);
       const ok = await confirmDialog({
         title: 'Delete provider',
@@ -988,8 +1264,8 @@ async function loadProviders() {
       if (!ok) return;
       try { await api('/admin/providers/' + b.dataset.del, { method: 'DELETE' }); toast('Provider deleted'); invalidateLocalCatalog(); loadProviders(); }
       catch (e) { toast(e.message, true); }
-    }));
-    body.querySelectorAll('[data-up],[data-down]').forEach((b) => b.addEventListener('click', async () => {
+    })));
+    body.querySelectorAll('[data-up],[data-down]').forEach((b) => b.addEventListener('click', () => withBusy(b, async () => {
       const ids = data.providers.map((x) => x.id);
       const id = b.dataset.up || b.dataset.down;
       const index = ids.indexOf(id);
@@ -1002,27 +1278,25 @@ async function loadProviders() {
         invalidateLocalCatalog();
         loadProviders();
       } catch (e) { toast(e.message, true); }
-    }));
+    })));
     body.querySelectorAll('[data-keys]').forEach((b) => b.addEventListener('click', () => {
       const p = data.providers.find((x) => x.id === b.dataset.keys);
       if (p) openProviderKeysModal(p);
     }));
-    body.querySelectorAll('[data-test-provider]').forEach((b) => b.addEventListener('click', async () => {
-      const original = b.textContent;
-      b.disabled = true;
-      b.textContent = '…';
+    body.querySelectorAll('[data-test-provider]').forEach((b) => b.addEventListener('click', () => withBusy(b, async () => {
       try {
         const r = await api('/admin/providers/test', { method: 'POST', body: { id: b.dataset.testProvider } });
         if (r.ok) toast('Connection OK · ' + r.modelCount + ' models · ' + fmtLatency(r.latencyMs));
         else toast('Connection failed: ' + (r.error || 'unknown'), true);
       } catch (e) { toast(e.message, true); }
-      finally { b.disabled = false; b.textContent = original; }
-    }));
+    }, '…')));
     body.querySelectorAll('[data-toggle]').forEach((input) => input.addEventListener('change', async () => {
+      input.disabled = true;
       try {
         await api('/admin/providers/' + input.dataset.toggle, { method: 'PATCH', body: { enabled: input.checked } });
         toast(input.checked ? 'Provider enabled' : 'Provider disabled');
       } catch (e) { toast(e.message, true); input.checked = !input.checked; }
+      finally { input.disabled = false; }
     }));
   } catch (e) {
     body.innerHTML = '<tr><td colspan="6"><div class="empty">' + esc(e.message) + '</div></td></tr>';
@@ -1044,19 +1318,19 @@ function openProviderModal(provider) {
         '<div class="modal-sub">' + (isEdit ? 'Update the upstream endpoint.' : 'Connect a new upstream endpoint.') + '</div>' +
         '<form id="provider-form">' +
           '<div class="grid-2">' +
-            '<div class="field"><label>Name</label><input id="p-name" type="text" placeholder="Command Code" value="' + esc(provider ? provider.name : '') + '" required /></div>' +
-            '<div class="field"><label>Type</label><select id="p-type">' +
+            '<div class="field"><label for="p-name">Name</label><input id="p-name" type="text" placeholder="Command Code" value="' + esc(provider ? provider.name : '') + '" required /></div>' +
+            '<div class="field"><label for="p-type">Type</label><select id="p-type">' +
               ['commandcode','openai','anthropic','ollama'].map((t) => '<option value="' + t + '"' + (provider && provider.type === t ? ' selected' : '') + '>' + t + '</option>').join('') +
             '</select></div>' +
           '</div>' +
-          '<div class="field"><label>Base URL</label><input id="p-base" type="url" placeholder="https://…/v1" value="' + esc(provider ? provider.base_url : defaults.commandcode) + '" required /></div>' +
-          '<div class="field"><label>API key ' + (isEdit ? '<span class="faint" style="text-transform:none;letter-spacing:0">(leave blank to keep)</span>' : '') + '</label><input id="p-key" type="password" placeholder="sk-…" autocomplete="off" /></div>' +
-          '<div class="check-row"><label class="switch"><input id="p-enabled" type="checkbox"' + (!provider || provider.enabled ? ' checked' : '') + '><span class="slider"></span></label><span class="muted" style="font-size:13px">Enabled</span></div>' +
-          '<div class="error-text" id="p-error" style="margin-top:10px"></div>' +
+          '<div class="field"><label for="p-base">Base URL</label><input id="p-base" type="url" placeholder="https://…/v1" value="' + esc(provider ? provider.base_url : defaults.commandcode) + '" required /></div>' +
+          '<div class="field"><label for="p-key">API key ' + (isEdit ? '<span class="faint" style="text-transform:none;letter-spacing:0">(leave blank to keep)</span>' : '') + '</label><input id="p-key" type="password" placeholder="sk-…" autocomplete="off" /></div>' +
+          '<div class="check-row"><label class="switch"><input id="p-enabled" type="checkbox" aria-label="Enabled"' + (!provider || provider.enabled ? ' checked' : '') + '><span class="slider"></span></label><span class="muted" style="font-size:13px">Enabled</span></div>' +
+          '<div class="error-text" id="p-error" role="alert" aria-live="polite" style="margin-top:10px"></div>' +
           '<div class="modal-actions">' +
             '<button type="button" class="btn" id="p-test">Test connection</button>' +
             '<button type="button" class="btn" id="p-cancel">Cancel</button>' +
-            '<button type="submit" class="btn primary">' + (isEdit ? 'Save changes' : 'Add provider') + '</button>' +
+            '<button type="submit" class="btn primary" id="p-submit">' + (isEdit ? 'Save changes' : 'Add provider') + '</button>' +
           '</div>' +
         '</form>' +
       '</div>' +
@@ -1069,7 +1343,7 @@ function openProviderModal(provider) {
   });
   $('#p-cancel').addEventListener('click', closeModal);
   $('#modal-overlay').addEventListener('click', (e) => { if (e.target.id === 'modal-overlay') closeModal(); });
-  $('#p-test').addEventListener('click', async () => {
+  $('#p-test').addEventListener('click', () => withBusy($('#p-test'), async () => {
     const payload = {
       name: $('#p-name').value.trim(),
       type: $('#p-type').value,
@@ -1083,6 +1357,7 @@ function openProviderModal(provider) {
     out.textContent = 'Testing…';
     try {
       const r = await api('/admin/providers/test', { method: 'POST', body: payload });
+      out.style.color = '';
       if (r.ok) {
         out.style.color = '#9ad19a';
         out.textContent = 'OK · ' + r.modelCount + ' models · ' + fmtLatency(r.latencyMs);
@@ -1090,32 +1365,39 @@ function openProviderModal(provider) {
         out.textContent = 'Failed: ' + (r.error || 'unknown error');
       }
     } catch (ex) {
+      out.style.color = '';
       out.textContent = ex.message;
     }
-  });
-  $('#provider-form').addEventListener('submit', async (e) => {
+  }, 'Testing…'));
+  $('#provider-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const payload = {
-      name: $('#p-name').value.trim(),
-      type: $('#p-type').value,
-      base_url: $('#p-base').value.trim(),
-      enabled: $('#p-enabled').checked,
-    };
-    const key = $('#p-key').value.trim();
-    if (key) payload.api_key = key;
-    try {
-      if (isEdit) await api('/admin/providers/' + provider.id, { method: 'PATCH', body: payload });
-      else await api('/admin/providers', { method: 'POST', body: payload });
-      toast(isEdit ? 'Provider updated' : 'Provider added');
-      closeModal();
-      invalidateLocalCatalog();
-      loadProviders();
-    } catch (ex) {
-      $('#p-error').textContent = ex.message;
-    }
+    const submitBtn = $('#p-submit');
+    withBusy(submitBtn, async () => {
+      const payload = {
+        name: $('#p-name').value.trim(),
+        type: $('#p-type').value,
+        base_url: $('#p-base').value.trim(),
+        enabled: $('#p-enabled').checked,
+      };
+      const key = $('#p-key').value.trim();
+      if (key) payload.api_key = key;
+      try {
+        if (isEdit) await api('/admin/providers/' + provider.id, { method: 'PATCH', body: payload });
+        else await api('/admin/providers', { method: 'POST', body: payload });
+        toast(isEdit ? 'Provider updated' : 'Provider added');
+        closeModal();
+        invalidateLocalCatalog();
+        loadProviders();
+      } catch (ex) {
+        const out = $('#p-error');
+        if (out) { out.style.color = ''; out.textContent = ex.message; }
+      }
+    }, isEdit ? 'Saving…' : 'Adding…');
   });
 }
-function closeModal() { $('#modal-root').innerHTML = ''; }
+function closeModal() {
+  $('#modal-root').innerHTML = '';
+}
 
 function openProviderKeysModal(provider) {
   $('#modal-root').innerHTML =
@@ -1124,13 +1406,15 @@ function openProviderKeysModal(provider) {
         '<h2>API key pool</h2>' +
         '<div class="modal-sub">' + esc(provider.name) + ' · requests rotate across active keys</div>' +
         '<div id="pk-list" style="margin-top:14px"></div>' +
-        '<div class="field" style="margin-top:18px"><label>Label</label><input id="pk-label" type="text" placeholder="primary" autocomplete="off" /></div>' +
-        '<div class="field"><label>API key</label><input id="pk-key" type="password" placeholder="sk-…" autocomplete="off" /></div>' +
-        '<div class="error-text" id="pk-error" style="margin-top:10px"></div>' +
-        '<div class="modal-actions">' +
-          '<button type="button" class="btn" id="pk-close">Close</button>' +
-          '<button type="button" class="btn primary" id="pk-add">Add key</button>' +
-        '</div>' +
+        '<form id="pk-form">' +
+          '<div class="field" style="margin-top:18px"><label for="pk-label">Label</label><input id="pk-label" type="text" placeholder="primary" autocomplete="off" /></div>' +
+          '<div class="field"><label for="pk-key">API key</label><input id="pk-key" type="password" placeholder="sk-…" autocomplete="off" /></div>' +
+          '<div class="error-text" id="pk-error" role="alert" aria-live="polite" style="margin-top:10px"></div>' +
+          '<div class="modal-actions">' +
+            '<button type="button" class="btn" id="pk-close">Close</button>' +
+            '<button type="submit" class="btn primary" id="pk-add">Add key</button>' +
+          '</div>' +
+        '</form>' +
       '</div>' +
     '</div>';
 
@@ -1157,10 +1441,10 @@ function openProviderKeysModal(provider) {
             '<div style="font-size:13px">' + esc(k.label) + '</div>' +
             '<div class="mono faint" style="font-size:11px">' + esc(k.key_hint || 'none') + used + '</div>' +
           '</div>' + state +
-          '<button class="btn sm icon-only danger" data-pk-del="' + k.id + '" title="Delete">' + svg('trash', 14) + '</button>' +
+          '<button class="btn sm icon-only danger" data-pk-del="' + k.id + '" title="Delete" aria-label="Delete pooled key ' + esc(k.label || '') + '">' + svg('trash', 14) + '</button>' +
         '</div>';
       }).join('');
-      list.querySelectorAll('[data-pk-del]').forEach((b) => b.addEventListener('click', async () => {
+      list.querySelectorAll('[data-pk-del]').forEach((b) => b.addEventListener('click', () => withBusy(b, async () => {
         const key = data.keys.find((x) => x.id === b.dataset.pkDel);
         const ok = await confirmDialog({
           title: 'Delete key',
@@ -1174,7 +1458,7 @@ function openProviderKeysModal(provider) {
           toast('Key deleted');
         } catch (e) { toast(e.message, true); }
         openProviderKeysModal(provider);
-      }));
+      })));
     } catch (e) {
       list.innerHTML = '<div class="empty" style="padding:10px 0">' + esc(e.message) + '</div>';
     }
@@ -1182,22 +1466,25 @@ function openProviderKeysModal(provider) {
 
   $('#pk-close').addEventListener('click', closeModal);
   $('#modal-overlay').addEventListener('click', (e) => { if (e.target.id === 'modal-overlay') closeModal(); });
-  $('#pk-add').addEventListener('click', async () => {
-    const apiKey = $('#pk-key').value.trim();
-    if (!apiKey) { $('#pk-error').textContent = 'API key is required'; return; }
-    $('#pk-error').textContent = '';
-    try {
-      await api('/admin/providers/' + provider.id + '/keys', {
-        method: 'POST',
-        body: { label: $('#pk-label').value.trim(), api_key: apiKey },
-      });
-      $('#pk-key').value = '';
-      $('#pk-label').value = '';
-      toast('Key added');
-      refresh();
-    } catch (e) {
-      $('#pk-error').textContent = e.message;
-    }
+  $('#pk-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    withBusy($('#pk-add'), async () => {
+      const apiKey = $('#pk-key').value.trim();
+      if (!apiKey) { $('#pk-error').textContent = 'API key is required'; return; }
+      $('#pk-error').textContent = '';
+      try {
+        await api('/admin/providers/' + provider.id + '/keys', {
+          method: 'POST',
+          body: { label: $('#pk-label').value.trim(), api_key: apiKey },
+        });
+        $('#pk-key').value = '';
+        $('#pk-label').value = '';
+        toast('Key added');
+        refresh();
+      } catch (e) {
+        $('#pk-error').textContent = e.message;
+      }
+    }, 'Adding…');
   });
 
   refresh();
@@ -1215,10 +1502,20 @@ function confirmDialog({ title = 'Are you sure?', body = '', confirmLabel = 'Con
           '<button class="btn ' + (danger ? 'danger' : 'primary') + '" id="cd-ok">' + esc(confirmLabel) + '</button>' +
         '</div>' +
       '</div></div>';
-    const done = (value) => { $('#modal-root').innerHTML = ''; resolve(value); };
+    let settled = false;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      $('#modal-root').innerHTML = '';
+      resolve(value);
+    };
+    const overlay = $('#modal-overlay');
+    overlay.__onEscape = () => done(false);
     $('#cd-cancel').addEventListener('click', () => done(false));
     $('#cd-ok').addEventListener('click', () => done(true));
-    $('#modal-overlay').addEventListener('click', (e) => { if (e.target.id === 'modal-overlay') done(false); });
+    overlay.addEventListener('click', (e) => { if (e.target.id === 'modal-overlay') done(false); });
+    const cancelBtn = $('#cd-cancel');
+    if (cancelBtn) cancelBtn.focus();
   });
 }
 
@@ -1290,32 +1587,37 @@ function openBudgetModal(k) {
     '<div class="modal-overlay" id="modal-overlay"><div class="modal" style="max-width:420px">' +
       '<h2>Budget — ' + esc(k.name) + '</h2>' +
       '<div class="modal-sub">Block requests with 402 once spend reaches the cap (0 = unlimited).</div>' +
-      '<div class="grid-2">' +
-        '<div class="field"><label>Budget (USD)</label><input id="b-budget" type="number" min="0" step="0.01" value="' + (k.budget_usd || 0) + '" /></div>' +
-        '<div class="field"><label>Period</label><select id="b-period">' +
-          ['monthly', 'daily', 'total'].map((p) => '<option value="' + p + '"' + (k.budget_period === p ? ' selected' : '') + '>' + p + '</option>').join('') +
-        '</select></div>' +
-      '</div>' +
-      '<div class="error-text" id="b-error"></div>' +
-      '<div class="modal-actions"><button class="btn" id="b-cancel">Cancel</button><button class="btn primary" id="b-save">Save</button></div>' +
+      '<form id="b-form">' +
+        '<div class="grid-2">' +
+          '<div class="field"><label for="b-budget">Budget (USD)</label><input id="b-budget" type="number" min="0" step="0.01" value="' + (k.budget_usd || 0) + '" /></div>' +
+          '<div class="field"><label for="b-period">Period</label><select id="b-period">' +
+            ['monthly', 'daily', 'total'].map((p) => '<option value="' + p + '"' + (k.budget_period === p ? ' selected' : '') + '>' + p + '</option>').join('') +
+          '</select></div>' +
+        '</div>' +
+        '<div class="error-text" id="b-error" role="alert" aria-live="polite"></div>' +
+        '<div class="modal-actions"><button type="button" class="btn" id="b-cancel">Cancel</button><button type="submit" class="btn primary" id="b-save">Save</button></div>' +
+      '</form>' +
     '</div></div>';
   $('#b-cancel').addEventListener('click', closeModal);
   $('#modal-overlay').addEventListener('click', (e) => { if (e.target.id === 'modal-overlay') closeModal(); });
-  $('#b-save').addEventListener('click', async () => {
-    try {
-      await api('/admin/keys/' + k.id, {
-        method: 'PATCH',
-        body: {
-          budget_usd: Number($('#b-budget').value) || 0,
-          budget_period: $('#b-period').value,
-        },
-      });
-      toast('Budget updated');
-      closeModal();
-      loadClients();
-    } catch (e) {
-      $('#b-error').textContent = e.message;
-    }
+  $('#b-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    withBusy($('#b-save'), async () => {
+      try {
+        await api('/admin/keys/' + k.id, {
+          method: 'PATCH',
+          body: {
+            budget_usd: Number($('#b-budget').value) || 0,
+            budget_period: $('#b-period').value,
+          },
+        });
+        toast('Budget updated');
+        closeModal();
+        loadClients();
+      } catch (ex) {
+        $('#b-error').textContent = ex.message;
+      }
+    }, 'Saving…');
   });
 }
 
@@ -1325,47 +1627,49 @@ function openKeyModal() {
       '<h2>New client key</h2>' +
       '<div class="modal-sub">The secret is shown once. Store it in the client config.</div>' +
       '<form id="key-form">' +
-        '<div class="field"><label>Name</label><input id="k-name" type="text" placeholder="Claude Desktop — laptop" required /></div>' +
+        '<div class="field"><label for="k-name">Name</label><input id="k-name" type="text" placeholder="Claude Desktop — laptop" required /></div>' +
         '<div class="grid-2">' +
-          '<div class="field"><label>Scope</label><select id="k-scope"><option value="inference">inference</option><option value="admin">admin</option></select></div>' +
-          '<div class="field"><label>Expires in days</label><input id="k-days" type="number" min="0" placeholder="never" /></div>' +
+          '<div class="field"><label for="k-scope">Scope</label><select id="k-scope"><option value="inference">inference</option><option value="admin">admin</option></select></div>' +
+          '<div class="field"><label for="k-days">Expires in days</label><input id="k-days" type="number" min="0" placeholder="never" /></div>' +
         '</div>' +
-        '<div class="field"><label>Allowed models (optional globs)</label><input id="k-models" type="text" placeholder="claude-*, glm-4.6 — blank = all" /></div>' +
+        '<div class="field"><label for="k-models">Allowed models (optional globs)</label><input id="k-models" type="text" placeholder="claude-*, glm-4.6 — blank = all" /></div>' +
         '<div class="grid-2">' +
-          '<div class="field"><label>Budget USD (optional)</label><input id="k-budget" type="number" min="0" step="0.01" placeholder="0 = unlimited" /></div>' +
-          '<div class="field"><label>Budget period</label><select id="k-period"><option value="monthly">monthly</option><option value="daily">daily</option><option value="total">total</option></select></div>' +
+          '<div class="field"><label for="k-budget">Budget USD (optional)</label><input id="k-budget" type="number" min="0" step="0.01" placeholder="0 = unlimited" /></div>' +
+          '<div class="field"><label for="k-period">Budget period</label><select id="k-period"><option value="monthly">monthly</option><option value="daily">daily</option><option value="total">total</option></select></div>' +
         '</div>' +
-        '<div class="error-text" id="k-error"></div>' +
+        '<div class="error-text" id="k-error" role="alert" aria-live="polite"></div>' +
         '<div class="modal-actions">' +
           '<button type="button" class="btn" id="k-cancel">Cancel</button>' +
-          '<button type="submit" class="btn primary">Create key</button>' +
+          '<button type="submit" class="btn primary" id="k-create">Create key</button>' +
         '</div>' +
       '</form>' +
     '</div></div>';
 
   $('#k-cancel').addEventListener('click', closeModal);
   $('#modal-overlay').addEventListener('click', (e) => { if (e.target.id === 'modal-overlay') closeModal(); });
-  $('#key-form').addEventListener('submit', async (e) => {
+  $('#key-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    const models = $('#k-models').value.split(',').map((s) => s.trim()).filter(Boolean);
-    const days = Number($('#k-days').value);
-    try {
-      const r = await api('/admin/keys', {
-        method: 'POST',
-        body: {
-          name: $('#k-name').value.trim(),
-          scope: $('#k-scope').value,
-          allowed_models: models,
-          expires_in_days: Number.isFinite(days) && days > 0 ? days : 0,
-          budget_usd: Number($('#k-budget').value) || 0,
-          budget_period: $('#k-period').value,
-        },
-      });
-      showSecret(r.secret);
-      loadClients();
-    } catch (ex) {
-      $('#k-error').textContent = ex.message;
-    }
+    withBusy($('#k-create'), async () => {
+      const models = $('#k-models').value.split(',').map((s) => s.trim()).filter(Boolean);
+      const days = Number($('#k-days').value);
+      try {
+        const r = await api('/admin/keys', {
+          method: 'POST',
+          body: {
+            name: $('#k-name').value.trim(),
+            scope: $('#k-scope').value,
+            allowed_models: models,
+            expires_in_days: Number.isFinite(days) && days > 0 ? days : 0,
+            budget_usd: Number($('#k-budget').value) || 0,
+            budget_period: $('#k-period').value,
+          },
+        });
+        showSecret(r.secret);
+        loadClients();
+      } catch (ex) {
+        $('#k-error').textContent = ex.message;
+      }
+    }, 'Creating…');
   });
 }
 
@@ -1374,20 +1678,13 @@ function showSecret(secret) {
     '<div class="modal-overlay" id="modal-overlay"><div class="modal">' +
       '<h2>Copy your key</h2>' +
       '<div class="modal-sub">This is the only time the full secret is shown.</div>' +
-      '<div class="field"><label>API key</label><input id="secret-value" class="mono" readonly value="' + esc(secret) + '" /></div>' +
+      '<div class="field"><label for="secret-value">API key</label><input id="secret-value" class="mono" readonly value="' + esc(secret) + '" /></div>' +
       '<div class="modal-actions"><button class="btn" id="copy-secret">Copy</button><button class="btn primary" id="secret-done">Done</button></div>' +
     '</div></div>';
   $('#secret-done').addEventListener('click', closeModal);
   $('#copy-secret').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(secret);
-      toast('Copied');
-    } catch {
-      const el = $('#secret-value');
-      el.select();
-      document.execCommand('copy');
-      toast('Copied');
-    }
+    const ok = await copyToClipboard(secret, $('#secret-value'));
+    toast(ok ? 'Copied' : 'Copy failed — select the key and copy manually', !ok);
   });
   $('#modal-overlay').addEventListener('click', (e) => { if (e.target.id === 'modal-overlay') closeModal(); });
 }
@@ -1404,6 +1701,8 @@ async function loadCatalog(force = false) {
       catalogCache = await api('/admin/models' + (force ? '?refresh=1' : ''));
     } catch (e) {
       groupsEl.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
+      const hint = $('#catalog-no-match');
+      if (hint) hint.classList.add('hidden');
       return;
     }
   }
@@ -1417,6 +1716,8 @@ async function loadCatalog(force = false) {
 
   if (!cat.groups || !cat.groups.length) {
     groupsEl.innerHTML = '<div class="card"><div class="empty">No models discovered. Check provider keys and base URLs.</div></div>';
+    const hint = $('#catalog-no-match');
+    if (hint) hint.classList.add('hidden');
     return;
   }
 
@@ -1438,7 +1739,7 @@ async function loadCatalog(force = false) {
             '</div>' +
             '<div class="test-result" data-result="' + esc(m.slug) + '"></div>' +
             '<button class="btn sm" data-test="' + esc(m.slug) + '">' + svg('play', 12) + '<span>Test</span></button>' +
-            '<label class="switch" title="Visible in /v1/models"><input type="checkbox" data-vis="' + esc(m.slug) + '"' + (m.visible ? ' checked' : '') + '><span class="slider"></span></label>' +
+            '<label class="switch" title="Visible in /v1/models"><input type="checkbox" aria-label="Visible in /v1/models — ' + esc(m.slug) + '" data-vis="' + esc(m.slug) + '"' + (m.visible ? ' checked' : '') + '><span class="slider"></span></label>' +
           '</div>'
         ).join('') +
       '</div>' +
@@ -1486,10 +1787,9 @@ async function loadCatalog(force = false) {
     }
   }));
 
-  groupsEl.querySelectorAll('[data-bulk]').forEach((btn) => btn.addEventListener('click', async () => {
+  groupsEl.querySelectorAll('[data-bulk]').forEach((btn) => btn.addEventListener('click', () => withBusy(btn, async () => {
     const providerId = btn.dataset.bulk;
     const visible = btn.dataset.visible === '1';
-    btn.disabled = true;
     try {
       const r = await api('/admin/models/visibility/bulk', {
         method: 'POST',
@@ -1500,15 +1800,15 @@ async function loadCatalog(force = false) {
       await loadCatalog(false);
     } catch (e) {
       toast(e.message, true);
-      btn.disabled = false;
     }
-  }));
+  })));
 
   applyCatalogSearch();
 }
 
 function applyCatalogSearch() {
   const q = ($('#catalog-search').value || '').trim().toLowerCase();
+  let totalVisible = 0;
   $$('#catalog-groups .provider-group').forEach((group) => {
     let any = false;
     group.querySelectorAll('.model-row').forEach((row) => {
@@ -1517,29 +1817,34 @@ function applyCatalogSearch() {
       if (match) any = true;
     });
     group.style.display = any ? '' : 'none';
+    if (any) totalVisible += 1;
   });
+  const hint = $('#catalog-no-match');
+  if (hint) hint.classList.toggle('hidden', !(q && totalVisible === 0 && $$('#catalog-groups .provider-group').length > 0));
 }
 
-$('#catalog-refresh-btn').addEventListener('click', async (e) => {
-  const btn = e.currentTarget;
-  btn.disabled = true;
-  btn.innerHTML = svg('refresh', 15) + '<span>Refreshing…</span>';
+$('#catalog-refresh-btn').addEventListener('click', () => withBusy($('#catalog-refresh-btn'), async () => {
   catalogCache = null;
   await loadCatalog(true);
-  btn.disabled = false;
-  btn.innerHTML = svg('refresh', 15) + '<span>Refresh</span>';
-});
+}, 'Refreshing…'));
 
 /* =========================================================================
    Logs
    ========================================================================= */
-let logSource = null;
 const seenLogIds = new Set();
 
+function fmtSmartTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  if (sameDay) return fmtTime(iso);
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + fmtTime(iso);
+}
 function logRowHtml(l) {
   const ok = !!l.ok;
   return '<tr data-id="' + l.id + '">' +
-    '<td class="mono" style="font-size:12px;color:var(--muted)">' + fmtTime(l.ts) + '</td>' +
+    '<td class="mono nowrap" style="font-size:12px;color:var(--muted)" title="' + esc(l.ts || '') + '">' + fmtSmartTime(l.ts) + '</td>' +
     '<td class="truncate mono" style="font-size:12px" title="' + esc(l.model) + '">' + esc(l.model || '—') + '</td>' +
     '<td style="color:var(--muted);font-size:12px">' + esc(l.provider || '—') + '</td>' +
     '<td class="truncate" style="font-size:12px;color:var(--muted);max-width:140px" title="' + esc(l.key_name || '') + '">' + esc(l.key_name || '—') + '</td>' +
@@ -1550,13 +1855,16 @@ function logRowHtml(l) {
     '<td>' + (l.cached ? '<span class="badge stream">cache</span>' : (l.stream ? '<span class="badge stream">stream</span>' : '<span class="badge">json</span>')) + '</td>' +
   '</tr>';
 }
+function emptyLogsRow(message) {
+  return '<tr><td colspan="9"><div class="empty">' + message + '</div></td></tr>';
+}
 function renderLogRows(tbody, logs, compact = false) {
   if (!logs.length) {
     tbody.innerHTML = '<tr><td colspan="' + (compact ? 5 : 9) + '"><div class="empty">No requests yet.</div></td></tr>';
     return;
   }
   tbody.innerHTML = logs.map((l) => compact
-    ? '<tr><td class="mono" style="font-size:12px;color:var(--muted)">' + fmtTime(l.ts) + '</td>' +
+    ? '<tr><td class="mono" style="font-size:12px;color:var(--muted)">' + fmtSmartTime(l.ts) + '</td>' +
       '<td class="truncate mono" style="font-size:12px">' + esc(l.model || '—') + '</td>' +
       '<td class="num"><span class="status"><span class="dot ' + (l.ok ? 'ok' : 'bad') + '"></span><span class="' + (l.ok ? 'ok' : 'bad') + '">' + l.status + '</span></span></td>' +
       '<td class="num">' + fmtLatency(l.latency_ms) + '</td>' +
@@ -1567,6 +1875,11 @@ function renderLogRows(tbody, logs, compact = false) {
 
 let logsCursor = null;
 let logsHasMore = false;
+let logsSeq = 0;
+let logSource = null;
+let logReconnectTimer = null;
+let logRetryCount = 0;
+let logStreamStopped = false;
 
 function currentLogFilters() {
   return {
@@ -1575,6 +1888,32 @@ function currentLogFilters() {
     status: $('#log-status').value || '',
     includeTest: !!$('#log-test').checked,
   };
+}
+function hasActiveLogFilters(f) {
+  return !!(f && (f.q || f.provider || f.status));
+}
+function logMatchesFilters(l, f) {
+  if (!f) return true;
+  if (!f.includeTest && l.path === '/admin/test') return false;
+  if (f.status) {
+    if (f.status === 'ok' && !l.ok) return false;
+    if (f.status === 'error' && l.ok) return false;
+    if (f.status !== 'ok' && f.status !== 'error' && String(l.status) !== f.status) return false;
+  }
+  if (f.provider && String(l.provider || '').toLowerCase() !== f.provider.toLowerCase()) return false;
+  if (f.q) {
+    const hay = ((l.model || '') + ' ' + (l.error || '') + ' ' + (l.provider || '')).toLowerCase();
+    if (!hay.includes(f.q.toLowerCase())) return false;
+  }
+  return true;
+}
+function updateLogsCount() {
+  const countEl = $('#logs-count');
+  if (!countEl) return;
+  if (currentView !== 'logs') return;
+  const body = $('#logs-body');
+  const count = body.querySelectorAll('tr[data-id]').length;
+  countEl.textContent = count + ' rows' + (logsHasMore ? '' : ' · end of results');
 }
 
 function logQueryString(limit, before) {
@@ -1591,21 +1930,32 @@ function logQueryString(limit, before) {
 
 async function loadLogs(reset = true) {
   const body = $('#logs-body');
+  if (!reset && !logsCursor) return;
+  const seq = ++logsSeq;
   if (reset) {
     body.innerHTML = '<tr><td colspan="9"><div class="skeleton" style="width:50%"></div></td></tr>';
     logsCursor = null;
     logsHasMore = false;
+    $('#logs-older').disabled = true;
   }
   try {
     const before = reset ? null : logsCursor;
     const data = await api('/admin/logs?' + logQueryString(100, before));
+    if (seq !== logsSeq) return;
     if (reset) {
       seenLogIds.clear();
       body.innerHTML = '';
     }
     data.logs.forEach((l) => seenLogIds.add(l.id));
     if (data.logs.length === 0) {
-      if (reset) renderLogRows(body, []);
+      if (reset) {
+        const f = currentLogFilters();
+        body.innerHTML = emptyLogsRow(
+          hasActiveLogFilters(f)
+            ? 'No matches — clear filters. <button class="btn sm" data-clear-log-filters>Clear filters</button>'
+            : 'No requests yet.'
+        );
+      }
     } else {
       const html = data.logs.map(logRowHtml).join('');
       if (reset) body.innerHTML = html;
@@ -1614,17 +1964,16 @@ async function loadLogs(reset = true) {
       logsHasMore = data.logs.length === 100;
     }
     $('#logs-older').disabled = !logsHasMore;
-    const count = body.querySelectorAll('tr[data-id]').length;
-    $('#logs-count').textContent =
-      count + ' rows' + (logsHasMore ? '' : ' · end of results');
+    updateLogsCount();
   } catch (e) {
+    if (seq !== logsSeq) return;
     if (reset) {
       body.innerHTML = '<tr><td colspan="9"><div class="empty">' + esc(e.message) + '</div></td></tr>';
     } else {
       toast(e.message, true);
     }
   }
-  connectLogStream();
+  if (currentView === 'logs') connectLogStream();
 }
 
 async function openLogDetail(id) {
@@ -1662,10 +2011,10 @@ async function openLogDetail(id) {
     ).join('');
 
     const errorBlock = (log.error || log.error_body)
-      ? '<div class="field" style="margin-top:16px"><label>Error</label>' +
+      ? '<div class="field" style="margin-top:16px"><div class="muted" style="font-size:12px;margin-bottom:6px">Error</div>' +
           '<div class="mono" style="font-size:12px;color:#d9b8b8;white-space:pre-wrap;word-break:break-word">' + esc(log.error || '') + '</div></div>' +
         (log.error_body
-          ? '<div class="field"><label>Upstream body</label><pre class="mono" style="font-size:11.5px;background:var(--bg-elev);border:1px solid var(--border);border-radius:8px;padding:12px;max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-word;margin:0">' + esc(log.error_body) + '</pre></div>'
+          ? '<div class="field"><div class="muted" style="font-size:12px;margin-bottom:6px">Upstream body</div><pre class="mono" style="font-size:11.5px;background:var(--bg-elev);border:1px solid var(--border);border-radius:8px;padding:12px;max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-word;margin:0">' + esc(log.error_body) + '</pre></div>'
           : '')
       : '';
 
@@ -1683,41 +2032,75 @@ async function openLogDetail(id) {
   }
 }
 
-function connectLogStream() {
-  if (!logSource) {
-    logSource = new EventSource('/admin/logs/stream');
-    logSource.addEventListener('log', (ev) => {
-      try {
-        const l = JSON.parse(ev.data);
-        if (seenLogIds.has(l.id)) return;
-        seenLogIds.add(l.id);
-        const body = $('#logs-body');
-        if (currentView === 'logs') {
-          const emptyRow = body.querySelector('.empty');
-          if (emptyRow) body.innerHTML = '';
-          body.insertAdjacentHTML('afterbegin', logRowHtml(l));
-          while (body.children.length > 250) body.lastElementChild.remove();
-        }
-      } catch {}
-    });
-    logSource.addEventListener('error', () => {
-      $('#conn-dot').className = 'dot bad';
-      $('#conn-text').textContent = 'Reconnecting…';
-      setTimeout(() => {
-        if (logSource) { logSource.close(); logSource = null; }
-        $('#conn-dot').className = 'dot ok';
-        $('#conn-text').textContent = 'Connected';
-        if (currentView === 'logs') connectLogStream();
-      }, 3000);
-    });
-    logSource.addEventListener('ready', () => {
-      $('#conn-dot').className = 'dot ok';
-      $('#conn-text').textContent = 'Connected';
-    });
+function setConnectionState(ok, text) {
+  $('#conn-dot').className = 'dot ' + (ok ? 'ok' : 'bad');
+  $('#conn-text').textContent = text;
+}
+function closeLogStream() {
+  logStreamStopped = true;
+  if (logReconnectTimer) { clearTimeout(logReconnectTimer); logReconnectTimer = null; }
+  if (logSource) {
+    try { logSource.close(); } catch {}
+    logSource = null;
   }
 }
+function connectLogStream() {
+  if (logSource || currentView !== 'logs') return;
+  if ($('#app').classList.contains('hidden')) return;
+  logStreamStopped = false;
+  const source = new EventSource('/admin/logs/stream');
+  logSource = source;
+  source.addEventListener('log', (ev) => {
+    try {
+      const l = JSON.parse(ev.data);
+      if (seenLogIds.has(l.id)) return;
+      seenLogIds.add(l.id);
+      if (currentView !== 'logs') return;
+      const f = currentLogFilters();
+      if (!logMatchesFilters(l, f)) return;
+      const body = $('#logs-body');
+      const emptyRow = body.querySelector('.empty');
+      if (emptyRow) body.innerHTML = '';
+      body.insertAdjacentHTML('afterbegin', logRowHtml(l));
+      while (body.children.length > 250) body.lastElementChild.remove();
+      updateLogsCount();
+    } catch {}
+  });
+  source.addEventListener('error', () => {
+    setConnectionState(false, 'Reconnecting…');
+    if (logReconnectTimer) return;
+    const attempt = ++logRetryCount;
+    const delay = Math.min(30000, 2000 * Math.pow(2, Math.min(attempt - 1, 4)));
+    logReconnectTimer = setTimeout(async () => {
+      logReconnectTimer = null;
+      if (logSource) {
+        try { logSource.close(); } catch {}
+        logSource = null;
+      }
+      if (logStreamStopped || currentView !== 'logs' || $('#app').classList.contains('hidden')) return;
+      try {
+        const res = await fetch('/admin/me', { credentials: 'same-origin' });
+        if (res.status === 401) {
+          closeLogStream();
+          showLogin();
+          return;
+        }
+      } catch {}
+      if (logRetryCount > 5) {
+        setConnectionState(false, 'Log stream disconnected');
+        return;
+      }
+      setConnectionState(true, 'Connected');
+      connectLogStream();
+    }, delay);
+  });
+  source.addEventListener('ready', () => {
+    logRetryCount = 0;
+    setConnectionState(true, 'Connected');
+  });
+}
 
-$('#logs-clear-btn').addEventListener('click', async () => {
+$('#logs-clear-btn').addEventListener('click', () => withBusy($('#logs-clear-btn'), async () => {
   const ok = await confirmDialog({
     title: 'Clear logs',
     body: 'Delete all request logs? This cannot be undone.',
@@ -1735,19 +2118,22 @@ $('#logs-clear-btn').addEventListener('click', async () => {
     $('#logs-older').disabled = true;
     toast('Logs cleared');
   } catch (e) { toast(e.message, true); }
-});
+}));
 
 /* =========================================================================
    Analytics
    ========================================================================= */
+let analyticsSeq = 0;
 async function loadAnalytics() {
   const hours = Number($('#analytics-range').value || 24);
   const reqEl = $('#analytics-requests');
   const latEl = $('#analytics-latency');
+  const seq = ++analyticsSeq;
   reqEl.innerHTML = '<div class="skeleton" style="height:150px"></div>';
   latEl.innerHTML = '<div class="skeleton" style="height:130px"></div>';
   try {
     const data = await api('/admin/stats/timeseries?hours=' + hours);
+    if (seq !== analyticsSeq) return;
     const points = data.points || [];
     const total = points.reduce((a, p) => a + p.requests, 0);
     const errors = points.reduce((a, p) => a + p.errors, 0);
@@ -1757,6 +2143,7 @@ async function loadAnalytics() {
     reqEl.innerHTML = renderBarChart(points);
     latEl.innerHTML = renderLineChart(points);
   } catch (e) {
+    if (seq !== analyticsSeq) return;
     reqEl.innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
     latEl.innerHTML = '';
   }
@@ -1772,14 +2159,17 @@ function renderBarChart(points) {
     const eh = (p.errors / max) * (H - pad * 2);
     const x = pad + i * bw + bw * 0.12;
     const w = Math.max(1, bw * 0.76);
-    return '<rect x="' + x + '" y="' + (H - pad - h) + '" width="' + w + '" height="' + h + '" fill="#2c2c33" rx="1"/>' +
+    const label = String(p.bucket || '') + ':00 · ' + p.requests + ' request' + (p.requests === 1 ? '' : 's') + ' · ' + p.errors + ' error' + (p.errors === 1 ? '' : 's');
+    return '<g><title>' + esc(label) + '</title>' +
+      '<rect x="' + x + '" y="' + (H - pad - h) + '" width="' + w + '" height="' + h + '" fill="#4a4a55" rx="1"/>' +
       (eh > 0
-        ? '<rect x="' + x + '" y="' + (H - pad - eh) + '" width="' + w + '" height="' + eh + '" fill="#8b8b94" rx="1"/>'
-        : '');
+        ? '<rect x="' + x + '" y="' + (H - pad - eh) + '" width="' + w + '" height="' + eh + '" fill="#a0a0aa" rx="1"/>'
+        : '') +
+      '</g>';
   }).join('');
-  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="150" preserveAspectRatio="none" style="display:block">' +
-    '<line x1="' + pad + '" y1="' + (H - pad) + '" x2="' + (W - pad) + '" y2="' + (H - pad) + '" stroke="#26262c"/>' +
-    '<line x1="' + pad + '" y1="' + pad + '" x2="' + pad + '" y2="' + (H - pad) + '" stroke="#26262c"/>' +
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="150" preserveAspectRatio="none" style="display:block" role="img" aria-label="Requests per time bucket">' +
+    '<line x1="' + pad + '" y1="' + (H - pad) + '" x2="' + (W - pad) + '" y2="' + (H - pad) + '" stroke="#2a2a31"/>' +
+    '<line x1="' + pad + '" y1="' + pad + '" x2="' + pad + '" y2="' + (H - pad) + '" stroke="#2a2a31"/>' +
     bars + '</svg>' +
     '<div class="muted" style="font-size:11px;margin-top:8px;display:flex;gap:16px"><span>■ requests</span><span style="color:#8b8b94">■ errors</span></div>';
 }
@@ -1792,8 +2182,8 @@ function renderLineChart(points) {
   const coords = points
     .map((p, i) => (pad + i * step) + ',' + (H - pad - (p.avgLatency / max) * (H - pad * 2)))
     .join(' ');
-  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="130" preserveAspectRatio="none" style="display:block">' +
-    '<line x1="' + pad + '" y1="' + (H - pad) + '" x2="' + (W - pad) + '" y2="' + (H - pad) + '" stroke="#26262c"/>' +
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="130" preserveAspectRatio="none" style="display:block" role="img" aria-label="Average latency over time">' +
+    '<line x1="' + pad + '" y1="' + (H - pad) + '" x2="' + (W - pad) + '" y2="' + (H - pad) + '" stroke="#2a2a31"/>' +
     '<polyline fill="none" stroke="#d8d8dc" stroke-width="1.5" points="' + coords + '"/>' +
     '</svg>';
 }
@@ -1818,7 +2208,7 @@ async function loadSettings() {
       '<div style="display:flex;justify-content:space-between"><span>Cost tracking</span><span class="mono">estimated USD</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Claude exposure</span><span class="mono">' + esc(settings.claude_exposure || 'off') + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Alias tier</span><span class="mono">' + esc(settings.claude_alias_tier || 'none') + '</span></div>' +
-      '<div style="display:flex;justify-content:space-between"><span>SSO (OIDC)</span><span class="mono">' + (settings.oidc?.enabled ? 'active' : 'disabled') + '</span></div>' +
+      '<div style="display:flex;justify-content:space-between"><span>SSO (OIDC)</span><span class="mono" id="meta-oidc">' + (settings.oidc?.enabled ? 'active' : 'disabled') + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Hidden models</span><span class="mono">' + settings.hidden_count + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Master key</span><span class="mono">' + (settings.generated_master_key ? 'temporary (set ROUTER_MASTER_KEY)' : 'configured') + '</span></div>' +
       '<div style="display:flex;justify-content:space-between"><span>Endpoint</span><span class="mono">/v1/messages</span></div>';
@@ -1857,33 +2247,88 @@ async function loadSettings() {
             '</span><span class="mono" style="white-space:nowrap">' + esc(new Date(e.ts).toLocaleString()) + '</span></div>'
           ).join('')
         : '<span class="muted">No auth events yet.</span>';
-    } catch {}
+    } catch (e) {
+      $('#audit-list').innerHTML = '<span class="error-text" role="alert">Failed to load audit events: ' + esc(e.message) + '</span>';
+    }
 
     try {
       const sessions = await api('/admin/sessions');
       const rows = sessions.sessions || [];
+      const mePrincipal = currentMe && currentMe.principal ? currentMe.principal : null;
       $('#session-list').innerHTML = rows.length
-        ? rows.map((s) =>
-            '<div style="display:flex;gap:10px;justify-content:space-between;align-items:center"><span>' +
-              '<span class="mono">' + esc(s.email || s.principal) + '</span>' +
+        ? rows.map((s) => {
+            const label = s.email || s.principal || 'unknown';
+            const isYou = !!mePrincipal && (
+              (s.email && mePrincipal.email && s.email === mePrincipal.email) ||
+              (s.principal && mePrincipal.principal && s.principal === mePrincipal.principal)
+            );
+            return '<div style="display:flex;gap:10px;justify-content:space-between;align-items:center"><span>' +
+              '<span class="mono">' + esc(label) + '</span>' +
+              (isYou ? ' <span class="badge live">you</span>' : '') +
               (s.policy ? ' · ' + esc(s.policy) : '') +
               ' · expires ' + esc(new Date(s.expires_at).toLocaleString()) +
-            '</span><button class="btn sm" data-revoke-session="' + esc(s.id) + '">Revoke</button></div>'
-          ).join('')
+            '</span><button class="btn sm danger" data-revoke-session="' + esc(s.id) + '" data-session-label="' + esc(label) + '" data-session-you="' + (isYou ? '1' : '0') + '" aria-label="Revoke session for ' + esc(label) + '">Revoke</button></div>';
+          }).join('')
         : '<span class="muted">No active OIDC dashboard sessions.</span>';
-    } catch {}
+    } catch (e) {
+      $('#session-list').innerHTML = '<span class="error-text" role="alert">Failed to load dashboard sessions: ' + esc(e.message) + '</span>';
+    }
   } catch (e) { toast(e.message, true); }
 }
 
-$('#session-list').addEventListener('click', async (e) => {
+$('#session-list').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-revoke-session]');
   if (!btn) return;
+  withBusy(btn, async () => {
+    const label = btn.dataset.sessionLabel || 'this account';
+    const isYou = btn.dataset.sessionYou === '1';
+    const ok = await confirmDialog({
+      title: 'Revoke session?',
+      body: 'Sign out ' + label + '?' + (isYou ? ' This appears to be your current session — you may be signed out immediately.' : ''),
+      confirmLabel: 'Revoke',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api('/admin/sessions/' + encodeURIComponent(btn.dataset.revokeSession), { method: 'DELETE' });
+      toast('Session revoked');
+      if (isYou) { showLogin(); return; }
+      loadSettings();
+    } catch (ex) { toast(ex.message, true); }
+  });
+});
+
+$('#sessions-revoke-all').addEventListener('click', () => withBusy($('#sessions-revoke-all'), async () => {
+  const ok = await confirmDialog({
+    title: 'Revoke all dashboard sessions?',
+    body: 'Every OIDC dashboard session, including possibly your own, will be signed out.',
+    confirmLabel: 'Revoke all',
+    danger: true,
+  });
+  if (!ok) return;
   try {
-    await api('/admin/sessions/' + encodeURIComponent(btn.dataset.revokeSession), { method: 'DELETE' });
-    toast('Session revoked');
+    const res = await api('/admin/sessions', { method: 'DELETE' });
+    $('#sessions-status').textContent = 'Revoked ' + (res.revoked || 0) + ' session(s)';
+    toast('Revoked ' + (res.revoked || 0) + ' session(s)');
     loadSettings();
   } catch (ex) { toast(ex.message, true); }
-});
+}));
+
+$('#audit-clear-btn').addEventListener('click', () => withBusy($('#audit-clear-btn'), async () => {
+  const ok = await confirmDialog({
+    title: 'Clear audit log?',
+    body: 'Delete all recorded authentication and device events? This cannot be undone.',
+    confirmLabel: 'Clear audit',
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await api('/admin/audit', { method: 'DELETE' });
+    $('#audit-list').innerHTML = '<span class="muted">No auth events yet.</span>';
+    $('#audit-status').textContent = 'Audit log cleared';
+    toast('Audit log cleared');
+  } catch (ex) { toast(ex.message, true); }
+}));
 
 $('#dc-kind').addEventListener('change', () => {
   const kind = $('#dc-kind').value;
@@ -1924,18 +2369,8 @@ $('#dc-generate').addEventListener('click', async () => {
 
 $('#dc-copy').addEventListener('click', async () => {
   const el = $('#dc-output');
-  try {
-    await navigator.clipboard.writeText(el.value);
-    toast('Copied to clipboard');
-  } catch {
-    el.select();
-    try {
-      document.execCommand('copy');
-      toast('Copied to clipboard');
-    } catch {
-      toast('Copy failed', true);
-    }
-  }
+  const ok = await copyToClipboard(el.value, el);
+  toast(ok ? 'Copied to clipboard' : 'Copy failed — select the config and copy manually', !ok);
 });
 
 $('#claude-mode').addEventListener('change', () => {
@@ -1943,7 +2378,7 @@ $('#claude-mode').addEventListener('change', () => {
   $$('input[name="claude-scope"]').forEach((radio) => { radio.disabled = !on; });
 });
 
-$('#claude-save').addEventListener('click', async () => {
+$('#claude-save').addEventListener('click', () => withBusy($('#claude-save'), async () => {
   const on = $('#claude-mode').checked;
   const scope = $('input[name="claude-scope"]:checked')?.value || 'selected';
   try {
@@ -1959,13 +2394,15 @@ $('#claude-save').addEventListener('click', async () => {
     toast('Claude model exposure saved');
     setTimeout(() => { $('#claude-status').textContent = ''; }, 2500);
   } catch (e) { toast(e.message, true); }
-});
+}));
 
-$('#oidc-save').addEventListener('click', async () => {
+$('#oidc-save').addEventListener('click', () => withBusy($('#oidc-save'), async () => {
   let policies;
   try {
     policies = JSON.parse($('#oidc-policies').value.trim() || '[]');
   } catch {
+    const st = $('#oidc-status');
+    st.textContent = 'Policies must be valid JSON';
     toast('OIDC policies must be valid JSON', true);
     return;
   }
@@ -1979,19 +2416,25 @@ $('#oidc-save').addEventListener('click', async () => {
   const secret = $('#oidc-secret').value.trim();
   if (secret) oidcConfig.clientSecret = secret;
   try {
-    await api('/admin/settings', {
+    const data = await api('/admin/settings', {
       method: 'POST',
       body: { oidc_config: oidcConfig, oidc_policies: policies },
     });
     $('#oidc-secret').value = '';
     $('#oidc-status').textContent = 'Saved';
+    const enabled = !!(data && data.oidc && data.oidc.enabled);
+    $('#oidc-state').textContent = enabled ? 'active' : 'disabled';
+    const metaOidc = $('#meta-oidc');
+    if (metaOidc) metaOidc.textContent = enabled ? 'active' : 'disabled';
     toast('SSO settings saved');
-    await loadSettings();
     setTimeout(() => { $('#oidc-status').textContent = ''; }, 2500);
-  } catch (e) { toast(e.message, true); }
-});
+  } catch (e) {
+    $('#oidc-status').textContent = e.message || '';
+    toast(e.message, true);
+  }
+}));
 
-$('#rc-save').addEventListener('click', async () => {
+$('#rc-save').addEventListener('click', () => withBusy($('#rc-save'), async () => {
   const map = {};
   const auxiliary = $('#rc-auxiliary').value.trim();
   const compaction = $('#rc-compaction').value.trim();
@@ -2006,7 +2449,7 @@ $('#rc-save').addEventListener('click', async () => {
     toast('Request routing saved');
     setTimeout(() => { $('#rc-status').textContent = ''; }, 2500);
   } catch (e) { toast(e.message, true); }
-});
+}));
 
 function addPriceRow(model, input, output) {
   const list = $('#price-list');
@@ -2015,10 +2458,10 @@ function addPriceRow(model, input, output) {
   const row = document.createElement('div');
   row.className = 'price-row chain-item';
   row.innerHTML =
-    '<input class="pr-model mono" value="' + esc(model) + '" placeholder="model or glob" style="flex:1" />' +
-    '<input class="pr-in" type="number" step="0.01" min="0" value="' + input + '" placeholder="in $" style="width:96px" />' +
-    '<input class="pr-out" type="number" step="0.01" min="0" value="' + output + '" placeholder="out $" style="width:96px" />' +
-    '<button class="btn sm icon-only danger" title="Remove">' + svg('x', 13) + '</button>';
+    '<input class="pr-model mono" aria-label="Model or glob" value="' + esc(model) + '" placeholder="model or glob" style="flex:1" />' +
+    '<input class="pr-in" aria-label="Input price per million tokens" type="number" step="0.01" min="0" value="' + esc(String(input)) + '" placeholder="in $" style="width:96px" />' +
+    '<input class="pr-out" aria-label="Output price per million tokens" type="number" step="0.01" min="0" value="' + esc(String(output)) + '" placeholder="out $" style="width:96px" />' +
+    '<button class="btn sm icon-only danger" title="Remove" aria-label="Remove price override">' + svg('x', 13) + '</button>';
   row.querySelector('button').addEventListener('click', () => row.remove());
   list.appendChild(row);
 }
@@ -2032,46 +2475,75 @@ function renderPrices(prices) {
   entries.forEach(([model, p]) => addPriceRow(model, p.input, p.output));
 }
 
+function parsePrice(raw) {
+  const s = String(raw ?? '').trim();
+  if (s === '') return null;
+  const n = Number(s);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return n;
+}
+function setPriceError(msg) {
+  const el = $('#price-error');
+  if (el) el.textContent = msg || '';
+}
+
 $('#price-add').addEventListener('click', () => {
   const model = $('#price-model').value.trim();
-  const input = Number($('#price-in').value);
-  const output = Number($('#price-out').value);
-  if (!model || !Number.isFinite(input) || !Number.isFinite(output)) {
-    toast('Enter a model, input price and output price', true);
+  const input = parsePrice($('#price-in').value);
+  const output = parsePrice($('#price-out').value);
+  if (!model || input === null || output === null) {
+    setPriceError('Enter a model and non-negative input/output prices.');
     return;
   }
+  setPriceError('');
   addPriceRow(model.toLowerCase(), input, output);
   $('#price-model').value = '';
   $('#price-in').value = '';
   $('#price-out').value = '';
 });
 
-$('#price-save').addEventListener('click', async () => {
+$('#price-save').addEventListener('click', () => withBusy($('#price-save'), async () => {
   const map = {};
+  let invalid = false;
   $$('#price-list .price-row').forEach((row) => {
     const model = row.querySelector('.pr-model').value.trim().toLowerCase();
-    const input = Number(row.querySelector('.pr-in').value);
-    const output = Number(row.querySelector('.pr-out').value);
-    if (model && Number.isFinite(input) && Number.isFinite(output)) {
-      map[model] = { input, output };
+    const input = parsePrice(row.querySelector('.pr-in').value);
+    const output = parsePrice(row.querySelector('.pr-out').value);
+    if (!model || input === null || output === null) {
+      invalid = true;
+      return;
     }
+    map[model] = { input, output };
   });
+  if (invalid) {
+    setPriceError('Every price row needs a model and non-negative input/output prices.');
+    toast('Fix invalid price rows before saving', true);
+    return;
+  }
+  setPriceError('');
   try {
     await api('/admin/settings', { method: 'POST', body: { model_prices: map } });
     $('#price-status').textContent = 'Saved';
     toast('Pricing saved');
     setTimeout(() => { $('#price-status').textContent = ''; }, 2500);
   } catch (e) { toast(e.message, true); }
-});
+}));
 
-$('#cache-clear').addEventListener('click', async () => {
+$('#cache-clear').addEventListener('click', () => withBusy($('#cache-clear'), async () => {
+  const ok = await confirmDialog({
+    title: 'Clear response cache?',
+    body: 'All cached model responses will be discarded. The next matching requests will hit upstream providers.',
+    confirmLabel: 'Clear cache',
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api('/admin/cache/clear', { method: 'POST' });
     toast('Response cache cleared');
   } catch (e) { toast(e.message, true); }
-});
+}));
 
-$('#revoke-devices').addEventListener('click', async () => {
+$('#revoke-devices').addEventListener('click', () => withBusy($('#revoke-devices'), async () => {
   const ok = await confirmDialog({
     title: 'Revoke device sessions?',
     body: 'This invalidates every active device-flow access token and refresh token.',
@@ -2083,7 +2555,7 @@ $('#revoke-devices').addEventListener('click', async () => {
     const res = await api('/admin/oauth/revoke-all', { method: 'POST' });
     toast('Revoked ' + (res.revoked || 0) + ' device token(s)');
   } catch (e) { toast(e.message, true); }
-});
+}));
 
 function renderChain() {
   const list = $('#chain-list');
@@ -2094,10 +2566,10 @@ function renderChain() {
   list.innerHTML = chain.map((slug, i) =>
     '<div class="chain-item" data-i="' + i + '">' +
       '<span class="idx">' + (i + 1) + '</span>' +
-      '<span class="slug">' + esc(slug) + '</span>' +
-      '<button class="btn sm icon-only" data-up="' + i + '" title="Move up"' + (i === 0 ? ' disabled' : '') + '>' + svg('arrowUp', 13) + '</button>' +
-      '<button class="btn sm icon-only" data-down="' + i + '" title="Move down"' + (i === chain.length - 1 ? ' disabled' : '') + '>' + svg('arrowDown', 13) + '</button>' +
-      '<button class="btn sm icon-only danger" data-rm="' + i + '" title="Remove">' + svg('x', 13) + '</button>' +
+      '<span class="slug" title="' + esc(slug) + '">' + esc(slug) + '</span>' +
+      '<button class="btn sm icon-only" data-up="' + i + '" title="Move up" aria-label="Move ' + esc(slug) + ' up"' + (i === 0 ? ' disabled' : '') + '>' + svg('arrowUp', 13) + '</button>' +
+      '<button class="btn sm icon-only" data-down="' + i + '" title="Move down" aria-label="Move ' + esc(slug) + ' down"' + (i === chain.length - 1 ? ' disabled' : '') + '>' + svg('arrowDown', 13) + '</button>' +
+      '<button class="btn sm icon-only danger" data-rm="' + i + '" title="Remove" aria-label="Remove ' + esc(slug) + ' from fallback chain">' + svg('x', 13) + '</button>' +
     '</div>'
   ).join('');
   list.querySelectorAll('[data-up]').forEach((b) => b.addEventListener('click', () => { const i = +b.dataset.up; [chain[i - 1], chain[i]] = [chain[i], chain[i - 1]]; renderChain(); }));
@@ -2114,14 +2586,14 @@ $('#chain-add-btn').addEventListener('click', () => {
   renderChain();
 });
 $('#chain-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#chain-add-btn').click(); } });
-$('#chain-save-btn').addEventListener('click', async () => {
+$('#chain-save-btn').addEventListener('click', () => withBusy($('#chain-save-btn'), async () => {
   try {
     await api('/admin/settings', { method: 'POST', body: { fallback_chain: chain } });
     $('#chain-status').textContent = 'Saved';
     toast('Fallback chain saved');
     setTimeout(() => { $('#chain-status').textContent = ''; }, 2500);
   } catch (e) { toast(e.message, true); }
-});
+}));
 
 /* =========================================================================
    Docs modal
@@ -2131,8 +2603,8 @@ function openDocs() {
     '<div class="modal-overlay" id="modal-overlay"><div class="modal" style="max-width:560px">' +
       '<h2>Connect Claude Desktop</h2>' +
       '<div class="modal-sub">Point Claude at this gateway using the Anthropic wire format.</div>' +
-      '<div class="field"><label>Base URL</label><input class="mono" readonly value="' + esc(location.origin) + '" /></div>' +
-      '<div class="field"><label>API key</label><input class="mono" readonly value="your ROUTER_MASTER_KEY" /></div>' +
+      '<div class="field"><label for="docs-base">Base URL</label><input id="docs-base" class="mono" readonly value="' + esc(location.origin) + '" /></div>' +
+      '<div class="field"><label for="docs-key">API key</label><input id="docs-key" class="mono" readonly value="your ROUTER_MASTER_KEY" /></div>' +
       '<div class="banner info" style="margin-top:6px">' + svg('info', 15) + '<div>Claude Desktop sends <span class="mono">x-api-key</span> or <span class="mono">Authorization: Bearer</span>. Both are accepted.</div></div>' +
       '<div class="modal-actions"><button class="btn primary" id="docs-close">Got it</button></div>' +
     '</div></div>';
