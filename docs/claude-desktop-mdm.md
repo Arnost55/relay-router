@@ -197,6 +197,29 @@ Relay cancels pending logins; issued keys persist in SQLite until revoked.
 - `inferenceSessionLifetimeSec` controls how long Desktop keeps a session
   before re-authenticating.
 
+## Portable base64 setup config (future npx applier)
+
+Relay can emit a single base64 string describing a Claude Desktop setup so a future `npx` CLI/applier can apply it to an endpoint without hand-editing JSON. Generate it from **Settings → Desktop setup config** or `POST /admin/desktop-config` (admin auth):
+
+```json
+{
+  "credential_kind": "static",
+  "create_key": { "name": "Claude Desktop setup", "expires_in_days": 30 },
+  "models": "visible"
+}
+```
+
+- `credential_kind`: `static` | `helper-script` | `interactive` | `external-idp` (inferred when omitted: `oidc` → external-idp, helper path → helper-script, `api_key`/`create_key` → static, else interactive).
+- `base_url`: gateway origin without `/v1` (defaults to `PUBLIC_URL`/request origin).
+- `api_key`: an existing active **inference-scoped** Relay client key (the master key is rejected). `create_key`: mints a new inference-scoped key (default 30-day expiry; `allowed_models` defaults to the generated public model IDs; optional `budget_usd`/`budget_period`) and embeds its secret. Both cannot be combined.
+- `helper_script_path`, `helper_script_args`, `helper_ttl_sec`, `helper_timeout_sec`; `oidc` (`clientId`, `issuer`, `scopes`, `bearerTokenType`, `authFlow`, `additionalRedirectReferrerHosts`); `auth_scheme` (`bearer` default or `x-api-key`); `models` (`"all"`, `"visible"`, or a list of public model IDs).
+
+The endpoint returns `{ ok, format: "relay-desktop-config", version: 1, base64, config, modelCount, key?, note }`. The decoded JSON has `createdAt`, `baseUrl`, `credentialKind`, `modelCount`, and a `profile` object containing the Claude Desktop 3p managed-profile keys (`inferenceProvider: "gateway"`, `inferenceGatewayBaseUrl`, credential fields, `inferenceModels` entries with `name`/`labelOverride`/`behavesAs`/`maxEffort`/optional `supports1m`, `deploymentMode: "3p"`, `disableDeploymentModeChooser: true`, discovery flags, optional session/stream timeouts). `POST /admin/desktop-config/decode` validates a base64 bundle.
+
+Future `npx` applier contract: decode the base64 as UTF-8 JSON, validate `format`/`version` and the whitelisted `profile` keys (the `decodeDesktopConfig` + `mergeDesktopProfile` helpers in `src/desktop-config.ts` define the exact schema and merge behavior), then merge `profile` into Claude Desktop's 3p config profile while preserving unrelated keys (`managedMcpServers`, `preferences`, …) and removing stale credential fields from a previous credential kind.
+
+**Security:** base64 is encoding, not encryption. Bundles containing `create_key`/`api_key` hold a live client key — handle like a secret, avoid logging the string, and revoke the key in **Clients** if it leaks.
+
 ## Test connection behavior
 
 The dashboard's **Test connection** button (provider add/edit form) and
@@ -238,16 +261,19 @@ used.
 - **Server-side tools** such as `web_search`: native Anthropic upstreams execute
   them unchanged (server tool definitions, `safeguards`, `safeguard_results`,
   and `anthropic-beta` headers pass through). For OpenAI-compatible upstreams,
-  Relay executes `web_search` itself when a search backend is configured
-  (`WEB_SEARCH_PROVIDER=auto|brave|tavily|custom|none`, default `auto` picks
-  `custom` when `WEB_SEARCH_ENDPOINT` is set, else `brave`, else `tavily`, else
-  `none`; `BRAVE_SEARCH_API_KEY`, `TAVILY_API_KEY`, or `WEB_SEARCH_ENDPOINT` +
-  `WEB_SEARCH_API_KEY`) and emits
-  `server_tool_use` / `web_search_tool_result` blocks; without a backend it
-  returns a `web_search_tool_result_error` (`unavailable`). Other server tools
-  (e.g. `web_fetch`, code execution) and server-side `safeguards` execution on
-  translated upstreams still require an Anthropic-native upstream or a remote
-  MCP connector.
+  Relay executes `web_search` itself:
+  - `WEB_SEARCH_PROVIDER=auto` (default) selects `custom` when
+    `WEB_SEARCH_ENDPOINT` is set, else `searxng` when `SEARXNG_URL` is set, else
+    `brave` (`BRAVE_SEARCH_API_KEY`), else `tavily` (`TAVILY_API_KEY`), else the
+    keyless **builtin** DuckDuckGo HTML provider (with Lite fallback). Explicit
+    values: `builtin`/`duckduckgo`, `searxng`, `brave`, `tavily`, `custom`,
+    `none`.
+  - Results are emitted as `server_tool_use` / `web_search_tool_result` blocks
+    with domain allow/block filtering, `max_uses`, and `usage.server_tool_use`;
+    `none` or a failed backend returns `web_search_tool_result_error`.
+  - Other server tools (e.g. `web_fetch`, code execution) and server-side
+    `safeguards` execution on translated upstreams still require an
+    Anthropic-native upstream or a remote MCP connector.
 - **Push settings** to clients: use MDM or the Claude Admin Console; Relay
   cannot push desktop configuration.
 

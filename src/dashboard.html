@@ -614,6 +614,42 @@
             <span class="muted" id="claude-status" style="font-size:12px"></span>
           </div>
         </div>
+        <div class="card" style="max-width:720px;margin-top:18px">
+          <div class="card-title"><h3>Desktop setup config</h3><span class="hint">portable base64 bundle</span></div>
+          <p class="muted" style="font-size:12px;margin:0 0 12px">Generate a portable Claude Desktop 3p managed-profile bundle (base64 JSON) for the future <span class="mono">npx</span> applier. It embeds this origin and the selected model IDs.</p>
+          <div class="grid-2">
+            <div class="field">
+              <label>Credential</label>
+              <select id="dc-kind">
+                <option value="interactive">Interactive sign-in (recommended)</option>
+                <option value="static">Static key (creates a new client key)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Models</label>
+              <select id="dc-models">
+                <option value="all">All discovered models</option>
+                <option value="visible">Visible in /v1/models</option>
+              </select>
+            </div>
+          </div>
+          <p class="muted" id="dc-hint" style="font-size:12px;margin:8px 0 0">Interactive sign-in runs Relay's device flow; no secret is embedded. Static mints a new inference-scoped client key and embeds it in the bundle.</p>
+          <div class="inline-flex" style="margin-top:12px;gap:10px;align-items:center">
+            <button class="btn primary sm" id="dc-generate">Generate config</button>
+            <span class="muted" id="dc-status" style="font-size:12px"></span>
+          </div>
+          <div id="dc-result" class="hidden" style="margin-top:12px">
+            <div class="field">
+              <label>Base64 config (treat as a secret)</label>
+              <textarea id="dc-output" rows="4" readonly spellcheck="false"></textarea>
+            </div>
+            <div class="inline-flex" style="margin-top:8px;gap:10px;align-items:center;flex-wrap:wrap">
+              <button class="btn sm" id="dc-copy">Copy</button>
+              <span class="muted" id="dc-key-info" style="font-size:12px"></span>
+            </div>
+            <p class="muted" style="font-size:11px;margin:8px 0 0">Paste this into the future <span class="mono">npx</span> applier; base64 is not encryption — treat the bundle like a secret.</p>
+          </div>
+        </div>
       </section>
     </div>
   </div>
@@ -1847,6 +1883,59 @@ $('#session-list').addEventListener('click', async (e) => {
     toast('Session revoked');
     loadSettings();
   } catch (ex) { toast(ex.message, true); }
+});
+
+$('#dc-kind').addEventListener('change', () => {
+  const kind = $('#dc-kind').value;
+  $('#dc-hint').textContent = kind === 'static'
+    ? 'Static mints a new inference-scoped client key and embeds it in the bundle. Treat the base64 string as a secret.'
+    : 'Interactive sign-in runs Relay\u2019s device flow; no secret is embedded.';
+});
+
+$('#dc-generate').addEventListener('click', async () => {
+  const kind = $('#dc-kind').value;
+  const models = $('#dc-models').value;
+  const btn = $('#dc-generate');
+  btn.disabled = true;
+  $('#dc-status').textContent = 'Generating\u2026';
+  try {
+    const payload = { credential_kind: kind, models };
+    if (kind === 'static') payload.create_key = { name: 'Claude Desktop setup' };
+    const data = await api('/admin/desktop-config', { method: 'POST', body: payload });
+    $('#dc-output').value = data.base64 || '';
+    $('#dc-result').classList.remove('hidden');
+    const key = data.key;
+    if (key) {
+      const expires = key.expires_at ? new Date(key.expires_at).toLocaleDateString() : 'never';
+      const count = Array.isArray(key.allowed_models) ? key.allowed_models.length : 0;
+      $('#dc-key-info').textContent = 'New key ' + (key.prefix || '') + '\u2026 \u00b7 ' + count + ' allowed model' + (count === 1 ? '' : 's') + ' \u00b7 expires ' + expires;
+    } else {
+      $('#dc-key-info').textContent = data.modelCount + ' model' + (data.modelCount === 1 ? '' : 's') + ' \u00b7 ' + kind;
+    }
+    $('#dc-status').textContent = 'Generated';
+    toast('Desktop config generated');
+  } catch (e) {
+    $('#dc-status').textContent = e.message || 'Failed';
+    toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('#dc-copy').addEventListener('click', async () => {
+  const el = $('#dc-output');
+  try {
+    await navigator.clipboard.writeText(el.value);
+    toast('Copied to clipboard');
+  } catch {
+    el.select();
+    try {
+      document.execCommand('copy');
+      toast('Copied to clipboard');
+    } catch {
+      toast('Copy failed', true);
+    }
+  }
 });
 
 $('#claude-mode').addEventListener('change', () => {

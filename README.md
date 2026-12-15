@@ -93,12 +93,14 @@ If `ROUTER_MASTER_KEY` is not set, a temporary key is generated and printed at s
 | `COOKIE_SECURE` / `TRUST_PROXY` | — | `1` sends the session cookie with `Secure`. `TRUST_PROXY=1` also trusts `X-Forwarded-*` for login-throttle/audit IPs and `redirect_uri` origin. |
 | `LOGIN_MAX_FAILURES` | `5` | Failed admin logins per IP before blocking. |
 | `LOGIN_WINDOW_MS` | `300000` | Login-throttle window. |
-| `WEB_SEARCH_PROVIDER` | `auto` | Search backend for Anthropic `web_search` server tools on translated OpenAI upstreams: `auto`, `brave`, `tavily`, `custom`, `none`. `auto` picks `custom` when `WEB_SEARCH_ENDPOINT` is set, else `brave`, else `tavily`, else `none`. |
+| `WEB_SEARCH_PROVIDER` | `auto` | Search backend for Anthropic `web_search` server tools on translated OpenAI upstreams: `auto`, `builtin` (`duckduckgo`), `searxng`, `brave`, `tavily`, `custom`, `none`. `auto` picks `custom` when `WEB_SEARCH_ENDPOINT` is set, else `searxng`, then `brave`, then `tavily`, otherwise `builtin` (keyless DuckDuckGo HTML with Lite fallback). |
 | `WEB_SEARCH_ENDPOINT` | — | Custom search endpoint: POST JSON `{query,max_results}`, response array, `{results:[…]}`, or `{web:{results:[…]}}`. |
 | `WEB_SEARCH_API_KEY` | — | Bearer token for the custom search endpoint. |
+| `SEARXNG_URL` | — | Self-hosted SearXNG base URL (uses `/search?format=json&categories=general`). Also accepted as `WEB_SEARCH_SEARXNG_URL`. |
 | `BRAVE_SEARCH_API_KEY` | — | Brave Search API key. |
 | `TAVILY_API_KEY` | — | Tavily API key. |
 | `WEB_SEARCH_MAX_USES` | `5` | Default `web_search` calls per request when the tool omits `max_uses` (capped at 20). |
+| `WEB_SEARCH_BUILTIN_ENDPOINT` / `WEB_SEARCH_BUILTIN_FALLBACK_ENDPOINT` | DuckDuckGo HTML / Lite | Optional overrides for the keyless builtin search endpoint (self-hosting/testing). |
 | `OIDC_ISSUER` | — | OIDC issuer URL (without `/.well-known/...`). Enables SSO when set with an audience. |
 | `OIDC_AUDIENCE` | — | Allowed token audience(s), comma/space-separated. If unset, defaults to `OIDC_CLIENT_ID`. |
 | `OIDC_CLIENT_ID` | — | Client ID used for dashboard SSO authorization-code + PKCE login. |
@@ -280,6 +282,22 @@ See [docs/claude-desktop-mdm.md](docs/claude-desktop-mdm.md) for managed profile
 examples for static keys, helper scripts, OIDC, and device-flow sign-in, plus
 session/model settings and the MCP boundary.
 
+## Desktop setup config (base64)
+
+Relay can generate a portable, base64-encoded Claude Desktop setup bundle (a JSON document with `format: "relay-desktop-config"`, `version: 1`, `baseUrl`, `credentialKind`, and a `profile` object containing the Claude Desktop 3p managed-profile keys to merge). A future `npx` applier will decode the bundle and merge `profile` into Claude Desktop's 3p profile; the encode/decode/merge helpers already live in `src/desktop-config.ts` (`encodeDesktopConfig`, `decodeDesktopConfig`, `mergeDesktopProfile`).
+
+Generate one in **Settings → Desktop setup config** (credential kind `interactive` or `static`, model scope all/visible) or via the admin API:
+
+```bash
+curl -X POST http://localhost:4000/admin/desktop-config \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{"credential_kind":"static","create_key":{"name":"Claude Desktop setup","expires_in_days":30},"models":"visible"}'
+```
+
+Response: `{ ok, format, version, base64, config, modelCount, key?, note }`. Options include `base_url` (defaults to `PUBLIC_URL`/request origin), `credential_kind`, `auth_scheme`, `api_key` (must be an active inference-scoped client key; the master key is rejected), `create_key` (mints an inference key, default 30-day expiry, default allow-list = generated model IDs, embeds its secret), `helper_script_path`/`helper_script_args`/`helper_ttl_sec`/`helper_timeout_sec`, `oidc` (`clientId`, `issuer`, optional `scopes`, `bearerTokenType`, `authFlow`, `additionalRedirectReferrerHosts`), and `models` (`"all"`, `"visible"`, or a list of public model IDs). `POST /admin/desktop-config/decode` validates a base64 string and returns the decoded config.
+
+**Security:** base64 is encoding, not encryption. A bundle with `create_key` or `api_key` contains a live Relay client key — treat the string like a secret, avoid pasting it into logs, and revoke the key from **Clients** if it leaks. When applying a bundle, only the whitelisted `profile` keys are merged; unrelated existing keys (e.g. `managedMcpServers`, `preferences`) are preserved, and stale credential fields from a previous kind are removed.
+
 ## Provider key pools
 
 Each provider can have multiple API keys (**Providers → Keys** in the dashboard, or `/admin/providers/:id/keys`). Keys are encrypted at rest, selected round-robin, and a key that returns 401/403/429 is quarantined for 60s and automatically rotated out. Providers without pooled keys fall back to their single configured key.
@@ -309,7 +327,7 @@ Models are discovered from `GET <base_url>/models` (Ollama falls back to `/api/t
 - **Catalog** — every discovered model, grouped by provider; search, per-group **Show all / Hide all**, per-model visibility toggle, and inline **Test** ping.
 - **Logs** — live SSE stream plus server-side search (model/error/key), provider and status filters, "include test traffic", cursor pagination ("Load older"), CSV export, and a detail view with the upstream error body.
 - **Analytics** — request/error volume and average latency charts over 24h / 7d / 30d.
-- **Settings** — reorderable fallback chain, editable model pricing (USD per 1M tokens), response-cache controls, and request-class routing (auxiliary/compaction → cheap model).
+- **Settings** — reorderable fallback chain, editable model pricing (USD per 1M tokens), response-cache controls, request-class routing (auxiliary/compaction → cheap model), and **Desktop setup config** (base64 bundle generator).
 - Mobile-friendly: the sidebar collapses behind a menu toggle below 820px.
 
 ### Admin API
@@ -330,6 +348,8 @@ All under `/admin`, protected by the session cookie, master key, or an admin-sco
 | `POST /admin/cache/clear` | Clear the exact response cache. |
 | `GET/POST /admin/providers/:id/keys` | List or add pooled upstream keys. |
 | `DELETE /admin/providers/keys/:keyId` | Delete a pooled upstream key. |
+| `POST /admin/desktop-config` | Generate a base64 Claude Desktop setup bundle (interactive/static/helper/OIDC; optional `create_key`). |
+| `POST /admin/desktop-config/decode` | Validate/decode a base64 desktop setup bundle (`{base64}`). |
 
 All admin data lives behind `/admin/*` and requires a session cookie (7 days) or the master key header.
 
@@ -376,6 +396,8 @@ src/
   routing.ts        request-class routing
   metrics.ts        Prometheus counters
   translate.ts      Anthropic ⇄ OpenAI request/response translation
+  server-tools.ts   gateway-side web_search execution + search providers
+  desktop-config.ts base64 Claude Desktop setup bundles (encode/decode/merge)
   stream.ts         OpenAI SSE → Anthropic SSE + usage-aware passthrough
   core.ts           routing, dispatch, fallback, budgets, cache, logging
   routes/v1.ts      /v1/models, /v1/messages, count_tokens
@@ -391,7 +413,7 @@ src/
 - Token counts from `count_tokens` are exact when proxied to an Anthropic-native upstream; for OpenAI-compatible providers they fall back to an estimate (~4 chars/token plus per-message overhead).
 - **Documents/PDFs:** on the OpenAI path, text-source documents become text parts and base64 PDFs become OpenAI `file` parts. Providers that don’t support file inputs will return a visible 400 rather than silently dropping the document. Anthropic-native upstreams receive documents untouched.
 - **Extended thinking:** reasoning content from open-weight reasoning models (`reasoning_content`) is surfaced as Anthropic `thinking` blocks/`thinking_delta`. On the request side, `thinking` is mapped to `reasoning_effort` only for known reasoning model families; other OpenAI providers get no reasoning hint.
-- **Server-side tools** — native Anthropic upstreams forward `web_search`, `safeguards` (unknown keys included), `safeguard_results`, tool IDs, and `anthropic-*` headers unchanged. For OpenAI-compatible upstreams, Relay executes `web_search` itself (Brave/Tavily/custom backend, domain allow/block filters, `max_uses`, `usage.server_tool_use`) and returns `server_tool_use` + `web_search_tool_result` blocks in both JSON and streaming; with no backend configured it returns `web_search_tool_result_error: unavailable`. If a client tool already uses the same name as the synthetic server function (for example a client tool named `web_search`), the server function is exposed to the upstream as `__relay_web_search` (with `_2`, `_3`, … suffixes if still taken) while client tool names stay unchanged; `tool_choice` targeting a duplicated name refers to the client tool. Server-tool responses bypass the response cache, stop retrying/falling back once a search has run (to avoid duplicate side-effectful searches), keep the seeded input-token estimate when upstreams omit `usage`, and cancel in-flight searches when the client disconnects. Replayed assistant history containing `server_tool_use` / `web_search_tool_result` blocks is folded into readable assistant text (server blocks are not replayed as OpenAI `tool_calls`). Other server tools (e.g. `web_fetch`) remain native/remote-MCP only.
+- **Server-side tools** — native Anthropic upstreams forward `web_search`, `safeguards` (unknown keys included), `safeguard_results`, tool IDs, and `anthropic-*` headers unchanged. For OpenAI-compatible upstreams, Relay executes `web_search` itself using the configured backend — by default the keyless **builtin** DuckDuckGo HTML provider (with Lite fallback), or `searxng`, `brave`, `tavily`, or a custom endpoint — with domain allow/block filters, `max_uses`, and `usage.server_tool_use`, returning `server_tool_use` + `web_search_tool_result` blocks in both JSON and streaming; `WEB_SEARCH_PROVIDER=none` or a failed backend returns `web_search_tool_result_error`. If a client tool already uses the same name as the synthetic server function (for example a client tool named `web_search`), the server function is exposed to the upstream as `__relay_web_search` (with `_2`, `_3`, … suffixes if still taken) while client tool names stay unchanged; `tool_choice` targeting a duplicated name refers to the client tool. Server-tool responses bypass the response cache, stop retrying/falling back once a search has run (to avoid duplicate side-effectful searches), keep the seeded input-token estimate when upstreams omit `usage`, and cancel in-flight searches when the client disconnects. Replayed assistant history containing `server_tool_use` / `web_search_tool_result` blocks is folded into readable assistant text (server blocks are not replayed as OpenAI `tool_calls`). Other server tools (e.g. `web_fetch`) remain native/remote-MCP only.
 - **Safety rails:** per-key rate limiting returns `429` with `Retry-After`; upstream fetches time out (`UPSTREAM_TIMEOUT_MS`) and abort when the client disconnects; request bodies are capped at `MAX_BODY_BYTES` and message counts at `MAX_MESSAGES`. Logs are pruned shortly after boot and every 6h by `LOG_RETENTION_DAYS` / `LOG_MAX_ROWS`.
 - **Cost is estimated**, not billed: `input_tokens`/`output_tokens` are priced with explicit overrides (Settings) or approximate built-in family defaults. Treat the dollar figures as guidance and set your real prices in Settings.
 - **Budgets are computed from the `logs` table** (`SUM(cost_usd)` per key within the budget period). Because `pruneLogs` deletes old rows per `LOG_RETENTION_DAYS` / `LOG_MAX_ROWS`, pruning history also reduces recorded spend — budgets can reset once their rows are pruned. Keep retention long enough for your budget period if you rely on hard caps.

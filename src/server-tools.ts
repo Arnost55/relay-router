@@ -268,26 +268,42 @@ async function safeFetch(
   }
 }
 
-function resolveProvider():
+export type WebSearchProvider =
+  | "builtin"
+  | "searxng"
   | "brave"
   | "tavily"
   | "custom"
-  | "none" {
+  | "none";
+
+function searxngBaseUrl(): string {
+  const raw = (process.env.SEARXNG_URL || process.env.WEB_SEARCH_SEARXNG_URL || "").trim();
+  return raw.replace(/\/+$/, "");
+}
+
+export function resolveWebSearchProvider(): WebSearchProvider {
   const configured = (process.env.WEB_SEARCH_PROVIDER || "auto").trim().toLowerCase();
   const endpoint = (process.env.WEB_SEARCH_ENDPOINT || "").trim();
   const braveKey = (process.env.BRAVE_SEARCH_API_KEY || "").trim();
   const tavilyKey = (process.env.TAVILY_API_KEY || "").trim();
+  const searxngUrl = searxngBaseUrl();
 
-  const auto = (): "brave" | "tavily" | "custom" | "none" => {
+  const auto = (): WebSearchProvider => {
     if (endpoint) return "custom";
+    if (searxngUrl) return "searxng";
     if (braveKey) return "brave";
     if (tavilyKey) return "tavily";
-    return "none";
+    return "builtin";
   };
 
   switch (configured) {
     case "auto":
       return auto();
+    case "builtin":
+    case "duckduckgo":
+      return "builtin";
+    case "searxng":
+      return searxngUrl ? "searxng" : "none";
     case "brave":
       return braveKey ? "brave" : "none";
     case "tavily":
@@ -299,6 +315,358 @@ function resolveProvider():
     default:
       return auto();
   }
+}
+
+const BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+const BUILTIN_DEFAULT_ENDPOINT = "https://html.duckduckgo.com/html/";
+const BUILTIN_DEFAULT_FALLBACK_ENDPOINT = "https://lite.duckduckgo.com/lite/";
+
+const HTML_NAMED_ENTITIES: Record<string, string> = {
+  amp: "&",
+  quot: '"',
+  apos: "'",
+  lt: "<",
+  gt: ">",
+  nbsp: " ",
+};
+
+export function decodeHtmlEntities(text: string): string {
+  if (!text) return "";
+  return text.replace(
+    /&(#[xX][0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]*);/g,
+    (match, body: string) => {
+      if (body[0] === "#") {
+        const isHex = body[1] === "x" || body[1] === "X";
+        const code = Number.parseInt(isHex ? body.slice(2) : body.slice(1), isHex ? 16 : 10);
+        if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return match;
+        try {
+          return String.fromCodePoint(code);
+        } catch {
+          return match;
+        }
+      }
+      const named = HTML_NAMED_ENTITIES[body.toLowerCase()];
+      return named !== undefined ? named : match;
+    },
+  );
+}
+
+function stripHtmlTags(text: string): string {
+  return text.replace(/<[^>]*>/g, "");
+}
+
+function normalizeWhitespace(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function cleanText(html: string): string {
+  return normalizeWhitespace(decodeHtmlEntities(stripHtmlTags(html)));
+}
+
+function attrValue(attrs: string, name: string): string | undefined {
+  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i");
+  const match = attrs.match(re);
+  if (!match) return undefined;
+  return match[1] ?? match[2] ?? match[3] ?? "";
+}
+
+function hasClassToken(attrs: string, token: string): boolean {
+  const cls = attrValue(attrs, "class");
+  if (!cls) return false;
+  return cls.split(/\s+/).some((part) => part === token);
+}
+
+function hasClassContaining(attrs: string, fragment: string): boolean {
+  const cls = attrValue(attrs, "class");
+  if (!cls) return false;
+  return cls.toLowerCase().includes(fragment.toLowerCase());
+}
+
+export function decodeDuckDuckGoUrl(href: string): string | null {
+  let raw = decodeHtmlEntities(href || "").trim();
+  if (!raw) return null;
+  if (raw.startsWith("//")) raw = `https:${raw}`;
+  let candidate = raw;
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    const isDuckDuckGo = host === "duckduckgo.com" || host.endsWith(".duckduckgo.com");
+    if (isDuckDuckGo) {
+      if (parsed.pathname.startsWith("/y.js")) return null;
+      if (parsed.pathname === "/l" || parsed.pathname.startsWith("/l/")) {
+        const uddg = parsed.searchParams.get("uddg");
+        if (!uddg) return null;
+        candidate = uddg.trim();
+        if (candidate.startsWith("//")) candidate = `https:${candidate}`;
+      } else {
+        // Internal DuckDuckGo pages (settings, ads, etc.) are not results.
+        return null;
+      }
+    }
+  } catch {
+    return null;
+  }
+  try {
+    const finalUrl = new URL(candidate);
+    if (finalUrl.protocol !== "http:" && finalUrl.protocol !== "https:") return null;
+    return finalUrl.toString();
+  } catch {
+    return null;
+  }
+}
+
+interface AnchorMatch {
+  start: number;
+  end: number;
+  attrs: string;
+  inner: string;
+}
+
+function collectAnchors(html: string, className: string): AnchorMatch[] {
+  const out: AnchorMatch[] = [];
+  const re = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  for (const match of html.matchAll(re)) {
+    const attrs = match[1] ?? "";
+    if (!hasClassToken(attrs, className)) continue;
+    const start = match.index ?? 0;
+    out.push({
+      start,
+      end: start + match[0].length,
+      attrs,
+      inner: match[2] ?? "",
+    });
+  }
+  return out;
+}
+
+function extractElementByClass(region: string, className: string): string | undefined {
+  const openRe = /<([a-zA-Z][a-zA-Z0-9]*)\b([^>]*)>/g;
+  for (const match of region.matchAll(openRe)) {
+    const tag = match[1] ?? "";
+    const attrs = match[2] ?? "";
+    if (!hasClassToken(attrs, className)) continue;
+    const contentStart = (match.index ?? 0) + match[0].length;
+    const rest = region.slice(contentStart);
+    const closeMatch = new RegExp(`</${tag}\\s*>`, "i").exec(rest);
+    const inner = closeMatch ? rest.slice(0, closeMatch.index) : rest;
+    const text = cleanText(inner);
+    if (text) return text;
+  }
+  return undefined;
+}
+
+function dedupeResults(results: WebSearchResult[]): WebSearchResult[] {
+  const seen = new Set<string>();
+  const out: WebSearchResult[] = [];
+  for (const result of results) {
+    if (seen.has(result.url)) continue;
+    seen.add(result.url);
+    out.push(result);
+  }
+  return out;
+}
+
+function isResultBlockClass(classValue: string): boolean {
+  const tokens = classValue.split(/\s+/).filter(Boolean);
+  return tokens.some(
+    (token) =>
+      token === "result" ||
+      token === "web-result" ||
+      token.startsWith("results_links") ||
+      token.includes("result--ad") ||
+      token.includes("result-sponsored"),
+  );
+}
+
+function isAdBlock(block: string, classValue: string): boolean {
+  if (/result--ad|result-sponsored/i.test(classValue)) return true;
+  if (/class\s*=\s*["'][^"']*(result--ad|result-sponsored)/i.test(block)) return true;
+  if (/duckduckgo\.com\/y\.js/i.test(block)) return true;
+  return false;
+}
+
+export function parseDuckDuckGoHtml(html: string): WebSearchResult[] {
+  if (typeof html !== "string" || !html) return [];
+  const results: WebSearchResult[] = [];
+
+  interface Block {
+    start: number;
+    classValue: string;
+  }
+  const blocks: Block[] = [];
+  for (const match of html.matchAll(/<div\b([^>]*)>/gi)) {
+    const attrs = match[1] ?? "";
+    const classValue = attrValue(attrs, "class") ?? "";
+    if (!isResultBlockClass(classValue)) continue;
+    blocks.push({ start: match.index ?? 0, classValue });
+  }
+
+  if (blocks.length) {
+    for (let i = 0; i < blocks.length; i += 1) {
+      const block = blocks[i]!;
+      const end = i + 1 < blocks.length ? blocks[i + 1]!.start : html.length;
+      const chunk = html.slice(block.start, end);
+      if (isAdBlock(chunk, block.classValue)) continue;
+      const anchors = collectAnchors(chunk, "result__a");
+      if (!anchors.length) continue;
+      const anchor = anchors[0]!;
+      const url = decodeDuckDuckGoUrl(attrValue(anchor.attrs, "href") ?? "");
+      if (!url) continue;
+      const title = cleanText(anchor.inner) || url;
+      const snippet = extractElementByClass(chunk.slice(anchor.end), "result__snippet");
+      const item: WebSearchResult = { title, url };
+      if (snippet) item.snippet = snippet;
+      results.push(item);
+    }
+  }
+
+  if (results.length) return dedupeResults(results);
+
+  // Fallback: scan result__a anchors directly for markup without result blocks.
+  const anchors = collectAnchors(html, "result__a");
+  for (let i = 0; i < anchors.length; i += 1) {
+    const anchor = anchors[i]!;
+    const regionEnd = i + 1 < anchors.length ? anchors[i + 1]!.start : html.length;
+    const preceding = html.slice(Math.max(0, anchor.start - 200), anchor.start);
+    if (/result--ad|result-sponsored/i.test(preceding)) continue;
+    const url = decodeDuckDuckGoUrl(attrValue(anchor.attrs, "href") ?? "");
+    if (!url) continue;
+    const title = cleanText(anchor.inner) || url;
+    const snippet = extractElementByClass(html.slice(anchor.end, regionEnd), "result__snippet");
+    const item: WebSearchResult = { title, url };
+    if (snippet) item.snippet = snippet;
+    results.push(item);
+  }
+  return dedupeResults(results);
+}
+
+export function parseDuckDuckGoLite(html: string): WebSearchResult[] {
+  if (typeof html !== "string" || !html) return [];
+  const results: WebSearchResult[] = [];
+  const anchors = collectAnchors(html, "result-link");
+  for (let i = 0; i < anchors.length; i += 1) {
+    const anchor = anchors[i]!;
+    const regionEnd = i + 1 < anchors.length ? anchors[i + 1]!.start : html.length;
+    const before =
+      i > 0 ? html.slice(anchors[i - 1]!.end, anchor.start) : html.slice(0, anchor.start);
+    if (/class\s*=\s*["'][^"']*(result-sponsored|result--ad)/i.test(before)) continue;
+    if (hasClassContaining(anchor.attrs, "result-sponsored")) continue;
+    const url = decodeDuckDuckGoUrl(attrValue(anchor.attrs, "href") ?? "");
+    if (!url) continue;
+    const title = cleanText(anchor.inner) || url;
+    const snippet = extractElementByClass(html.slice(anchor.end, regionEnd), "result-snippet");
+    const item: WebSearchResult = { title, url };
+    if (snippet) item.snippet = snippet;
+    results.push(item);
+  }
+  return dedupeResults(results);
+}
+
+function searchEndpointWithQuery(endpoint: string, query: string): string {
+  try {
+    const url = new URL(endpoint);
+    url.searchParams.set("q", query);
+    return url.toString();
+  } catch {
+    const separator = endpoint.includes("?") ? "&" : "?";
+    return `${endpoint}${separator}q=${encodeURIComponent(query)}`;
+  }
+}
+
+async function fetchBuiltin(
+  query: string,
+  _maxResults: number,
+  signal?: AbortSignal,
+): Promise<WebSearchOutcome> {
+  const primaryEndpoint =
+    (process.env.WEB_SEARCH_BUILTIN_ENDPOINT || "").trim() || BUILTIN_DEFAULT_ENDPOINT;
+  const fallbackEndpoint =
+    (process.env.WEB_SEARCH_BUILTIN_FALLBACK_ENDPOINT || "").trim() ||
+    BUILTIN_DEFAULT_FALLBACK_ENDPOINT;
+  const headers = {
+    "user-agent": BROWSER_USER_AGENT,
+    accept: "text/html,application/xhtml+xml",
+    "accept-language": "en-US,en;q=0.9",
+  };
+
+  const fetchPage = async (endpoint: string): Promise<Response | null> => {
+    return safeFetch(
+      searchEndpointWithQuery(endpoint, query),
+      { method: "GET", headers },
+      signal,
+    );
+  };
+
+  const parse = (html: string, preferLite: boolean): WebSearchResult[] => {
+    const first = preferLite ? parseDuckDuckGoLite(html) : parseDuckDuckGoHtml(html);
+    if (first.length) return first;
+    return preferLite ? parseDuckDuckGoHtml(html) : parseDuckDuckGoLite(html);
+  };
+
+  // Primary (DuckDuckGo HTML).
+  const primaryRes = await fetchPage(primaryEndpoint);
+  if (primaryRes) {
+    if (primaryRes.status === 429) return { results: [], error: "too_many_requests" };
+    if (primaryRes.ok) {
+      let html: string | null = null;
+      try {
+        html = await primaryRes.text();
+      } catch {
+        html = null;
+      }
+      if (html !== null) {
+        const results = parse(html, false);
+        if (results.length) return { results };
+      }
+    }
+  }
+
+  // Fallback (DuckDuckGo Lite).
+  const fallbackRes = await fetchPage(fallbackEndpoint);
+  if (!fallbackRes) return { results: [], error: "unavailable" };
+  if (fallbackRes.status === 429) return { results: [], error: "too_many_requests" };
+  if (!fallbackRes.ok) return { results: [], error: "unavailable" };
+  let fallbackHtml: string;
+  try {
+    fallbackHtml = await fallbackRes.text();
+  } catch {
+    return { results: [], error: "unavailable" };
+  }
+  return { results: parse(fallbackHtml, true) };
+}
+
+async function fetchSearxng(
+  query: string,
+  _maxResults: number,
+  signal?: AbortSignal,
+): Promise<WebSearchOutcome> {
+  const base = searxngBaseUrl();
+  if (!base) return { results: [], error: "unavailable" };
+  const url = `${base}/search?q=${encodeURIComponent(query)}&format=json&categories=general`;
+  const res = await safeFetch(
+    url,
+    {
+      method: "GET",
+      headers: {
+        accept: "application/json",
+        "user-agent": BROWSER_USER_AGENT,
+      },
+    },
+    signal,
+  );
+  if (!res) return { results: [], error: "unavailable" };
+  if (res.status === 429) return { results: [], error: "too_many_requests" };
+  if (!res.ok) return { results: [], error: "unavailable" };
+  let json: unknown;
+  try {
+    json = await res.json();
+  } catch {
+    return { results: [], error: "unavailable" };
+  }
+  const items = (json as Dict)?.results;
+  if (!Array.isArray(items)) return { results: [], error: "unavailable" };
+  return { results: mapSearchItems(items) };
 }
 
 async function fetchCustom(
@@ -418,15 +786,19 @@ export async function executeWebSearch(
     return { results: [], error: "query_too_long" };
   }
   if (signal?.aborted) return { results: [], error: "unavailable" };
-  const provider = resolveProvider();
+  const provider = resolveWebSearchProvider();
   if (provider === "none") return { results: [], error: "unavailable" };
   let outcome: WebSearchOutcome;
   if (provider === "custom") {
     outcome = await fetchCustom(query, DEFAULT_MAX_RESULTS, signal);
   } else if (provider === "brave") {
     outcome = await fetchBrave(query, DEFAULT_MAX_RESULTS, signal);
-  } else {
+  } else if (provider === "tavily") {
     outcome = await fetchTavily(query, DEFAULT_MAX_RESULTS, signal);
+  } else if (provider === "searxng") {
+    outcome = await fetchSearxng(query, DEFAULT_MAX_RESULTS, signal);
+  } else {
+    outcome = await fetchBuiltin(query, DEFAULT_MAX_RESULTS, signal);
   }
   if (outcome.error) return outcome;
   return { results: filterResults(outcome.results, config) };

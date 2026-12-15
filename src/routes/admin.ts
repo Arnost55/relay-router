@@ -53,6 +53,7 @@ import {
 import {
   createApiKey,
   listApiKeys,
+  resolveApiKey,
   revokeApiKey,
   updateApiKeyBudget,
 } from "../keys";
@@ -73,8 +74,17 @@ import { getOidcPolicies, setOidcPolicies } from "../policies";
 import {
   completeOidcLogin,
   OidcLoginError,
+  publicOrigin,
   startOidcLogin,
 } from "../oidc-login";
+import {
+  buildDesktopConfig,
+  decodeDesktopConfig,
+  DesktopConfigError,
+  encodeDesktopConfig,
+  resolveDesktopModels,
+} from "../desktop-config";
+import type { DesktopConfigInput } from "../desktop-config";
 import { revokeAllDeviceTokens } from "../device-flow";
 import {
   clientIp,
@@ -754,6 +764,287 @@ admin.delete("/keys/:id", (c) => {
     return c.json({ error: { message: "key not found or already revoked" } }, 404);
   }
   return c.json({ ok: true });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Portable Claude Desktop setup config                                       */
+/* -------------------------------------------------------------------------- */
+
+const DESKTOP_KEY_PERIODS = new Set(["monthly", "daily", "total"]);
+
+admin.post("/desktop-config", async (c) => {
+  const parsed = await c.req.json().catch(() => null);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return c.json({ error: { message: "invalid body" } }, 400);
+  }
+  const raw = parsed as Record<string, unknown>;
+  const hasApiKey = raw.api_key !== undefined && raw.api_key !== null;
+  const hasCreateKey = raw.create_key !== undefined && raw.create_key !== null;
+  if (hasApiKey && hasCreateKey) {
+    return c.json(
+      { error: { message: "api_key and create_key cannot be used together" } },
+      400,
+    );
+  }
+
+  const input: Record<string, unknown> = { ...raw };
+  delete input.create_key;
+
+  let createdKey: {
+    id: string;
+    name: string;
+    prefix: string;
+    allowed_models: string[];
+    expires_at: string | null;
+  } | null = null;
+
+  if (hasApiKey) {
+    if (typeof raw.api_key !== "string" || !raw.api_key.trim()) {
+      return c.json(
+        { error: { message: "api_key must be a non-empty string" } },
+        400,
+      );
+    }
+    const apiKey = raw.api_key.trim();
+    if (isValidMasterKey(apiKey)) {
+      return c.json(
+        {
+          error: {
+            message: "use a scoped client key, not the master key",
+          },
+        },
+        400,
+      );
+    }
+    const resolved = resolveApiKey(apiKey);
+    if (!resolved) {
+      return c.json(
+        {
+          error: {
+            message: "api_key is not a valid active Relay client key",
+          },
+        },
+        400,
+      );
+    }
+    if (resolved.scope !== "inference") {
+      return c.json(
+        { error: { message: "api_key must be an inference-scoped client key" } },
+        400,
+      );
+    }
+    input.api_key = apiKey;
+  }
+
+  if (hasCreateKey) {
+    const createKey = raw.create_key;
+    if (
+      !createKey ||
+      typeof createKey !== "object" ||
+      Array.isArray(createKey)
+    ) {
+      return c.json({ error: { message: "create_key must be an object" } }, 400);
+    }
+    const ck = createKey as Record<string, unknown>;
+    if (
+      raw.credential_kind !== undefined &&
+      raw.credential_kind !== null &&
+      raw.credential_kind !== "" &&
+      raw.credential_kind !== "static"
+    ) {
+      return c.json(
+        {
+          error: {
+            message: 'create_key requires credential_kind "static"',
+          },
+        },
+        400,
+      );
+    }
+
+    let name = "Claude Desktop setup";
+    if (ck.name !== undefined && ck.name !== null) {
+      if (typeof ck.name !== "string") {
+        return c.json(
+          { error: { message: "create_key.name must be a string" } },
+          400,
+        );
+      }
+      if (ck.name.trim()) name = ck.name.trim();
+    }
+
+    let allowedModels: string[] | undefined;
+    if (ck.allowed_models !== undefined && ck.allowed_models !== null) {
+      if (
+        !Array.isArray(ck.allowed_models) ||
+        ck.allowed_models.some((item) => typeof item !== "string")
+      ) {
+        return c.json(
+          {
+            error: {
+              message: "create_key.allowed_models must be an array of strings",
+            },
+          },
+          400,
+        );
+      }
+      allowedModels = ck.allowed_models
+        .map((item) => (item as string).trim())
+        .filter(Boolean);
+    }
+
+    let budgetUsd: number | undefined;
+    if (ck.budget_usd !== undefined && ck.budget_usd !== null) {
+      if (
+        typeof ck.budget_usd !== "number" ||
+        !Number.isFinite(ck.budget_usd) ||
+        ck.budget_usd < 0
+      ) {
+        return c.json(
+          {
+            error: {
+              message: "create_key.budget_usd must be a non-negative number",
+            },
+          },
+          400,
+        );
+      }
+      budgetUsd = ck.budget_usd;
+    }
+
+    let budgetPeriod: string | undefined;
+    if (ck.budget_period !== undefined && ck.budget_period !== null) {
+      if (
+        typeof ck.budget_period !== "string" ||
+        !DESKTOP_KEY_PERIODS.has(ck.budget_period)
+      ) {
+        return c.json(
+          {
+            error: {
+              message:
+                "create_key.budget_period must be monthly, daily, or total",
+            },
+          },
+          400,
+        );
+      }
+      budgetPeriod = ck.budget_period;
+    }
+
+    let expiresInDays = 30;
+    if (ck.expires_in_days !== undefined && ck.expires_in_days !== null) {
+      if (
+        typeof ck.expires_in_days !== "number" ||
+        !Number.isFinite(ck.expires_in_days) ||
+        ck.expires_in_days <= 0
+      ) {
+        return c.json(
+          {
+            error: {
+              message: "create_key.expires_in_days must be a positive number",
+            },
+          },
+          400,
+        );
+      }
+      expiresInDays = ck.expires_in_days;
+    }
+
+    // Default the key's allow-list to the public IDs embedded in the profile.
+    let resolvedAllowed = allowedModels;
+    if (resolvedAllowed === undefined) {
+      try {
+        const entries = await resolveDesktopModels(
+          (raw.models === undefined || raw.models === null
+            ? "all"
+            : raw.models) as never,
+        );
+        resolvedAllowed = entries.map((entry) => entry.name);
+      } catch (error) {
+        if (error instanceof DesktopConfigError) {
+          return c.json({ error: { message: error.message } }, 400);
+        }
+        throw error;
+      }
+    }
+
+    const expiresAt = new Date(
+      Date.now() + expiresInDays * 86_400_000,
+    ).toISOString();
+    const created = createApiKey({
+      name,
+      scope: "inference",
+      allowedModels: resolvedAllowed,
+      expiresAt,
+      budgetUsd,
+      budgetPeriod,
+    });
+    createdKey = {
+      id: created.key.id,
+      name: created.key.name,
+      prefix: created.key.prefix,
+      allowed_models: created.key.allowed_models,
+      expires_at: created.key.expires_at,
+    };
+    input.api_key = created.secret;
+    input.credential_kind = "static";
+  }
+
+  try {
+    const config = await buildDesktopConfig(
+      input as unknown as DesktopConfigInput,
+      publicOrigin(c),
+    );
+    const base64 = encodeDesktopConfig(config);
+    return c.json({
+      ok: true,
+      format: config.format,
+      version: config.version,
+      base64,
+      config,
+      modelCount: config.modelCount,
+      ...(createdKey ? { key: createdKey } : {}),
+      note: "base64 is encoding, not encryption; handle like a secret",
+    });
+  } catch (error) {
+    if (createdKey) {
+      try {
+        revokeApiKey(createdKey.id);
+      } catch {
+        /* ignore cleanup failure */
+      }
+    }
+    if (error instanceof DesktopConfigError) {
+      return c.json({ error: { message: error.message } }, 400);
+    }
+    return c.json(
+      { error: { message: "failed to generate desktop config" } },
+      500,
+    );
+  }
+});
+
+admin.post("/desktop-config/decode", async (c) => {
+  const parsed = await c.req.json().catch(() => null);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return c.json({ error: { message: "invalid body" } }, 400);
+  }
+  const base64 = (parsed as Record<string, unknown>).base64;
+  if (typeof base64 !== "string" || !base64.trim()) {
+    return c.json({ error: { message: "base64 is required" } }, 400);
+  }
+  try {
+    const config = decodeDesktopConfig(base64);
+    return c.json({ ok: true, config });
+  } catch (error) {
+    if (error instanceof DesktopConfigError) {
+      return c.json({ error: { message: error.message } }, 400);
+    }
+    return c.json(
+      { error: { message: "failed to decode desktop config" } },
+      500,
+    );
+  }
 });
 
 /* -------------------------------------------------------------------------- */

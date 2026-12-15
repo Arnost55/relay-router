@@ -30,6 +30,10 @@ const ENV_KEYS = [
   "BRAVE_SEARCH_API_KEY",
   "TAVILY_API_KEY",
   "WEB_SEARCH_MAX_USES",
+  "SEARXNG_URL",
+  "WEB_SEARCH_SEARXNG_URL",
+  "WEB_SEARCH_BUILTIN_ENDPOINT",
+  "WEB_SEARCH_BUILTIN_FALLBACK_ENDPOINT",
 ];
 
 const originalEnv: Record<string, string | undefined> = {};
@@ -54,6 +58,10 @@ function setCustomSearchEnv() {
   delete process.env.BRAVE_SEARCH_API_KEY;
   delete process.env.TAVILY_API_KEY;
   delete process.env.WEB_SEARCH_MAX_USES;
+  delete process.env.SEARXNG_URL;
+  delete process.env.WEB_SEARCH_SEARXNG_URL;
+  delete process.env.WEB_SEARCH_BUILTIN_ENDPOINT;
+  delete process.env.WEB_SEARCH_BUILTIN_FALLBACK_ENDPOINT;
 }
 
 function clearSearchEnv() {
@@ -63,9 +71,16 @@ function clearSearchEnv() {
     "WEB_SEARCH_API_KEY",
     "BRAVE_SEARCH_API_KEY",
     "TAVILY_API_KEY",
+    "SEARXNG_URL",
+    "WEB_SEARCH_SEARXNG_URL",
+    "WEB_SEARCH_BUILTIN_ENDPOINT",
+    "WEB_SEARCH_BUILTIN_FALLBACK_ENDPOINT",
   ]) {
     delete process.env[key];
   }
+  // Auto would now fall back to the keyless builtin provider (network).
+  // Disable search explicitly so offline tests keep observing "unavailable".
+  process.env.WEB_SEARCH_PROVIDER = "none";
 }
 
 function completionResponse(options: {
