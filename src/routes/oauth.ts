@@ -16,19 +16,15 @@ import { getOidcConfig } from "../oidc";
 import { publicOrigin } from "../oidc-login";
 import { resolveOidcAccess } from "../policies";
 import { insertAudit, resolveDashboardSession } from "../store";
+import { clientIp } from "../middleware";
+import { takeToken } from "../limits";
 
 type Dict = Record<string, unknown>;
 
 export const oauth = new Hono();
 
-function clientIp(c: any): string {
-  if ((process.env.TRUST_PROXY || "").trim() !== "1") return "unknown";
-  return (
-    c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
-    c.req.header("x-real-ip") ||
-    "unknown"
-  );
-}
+/** Unauthenticated device-authorization requests allowed per IP per minute. */
+const DEVICE_AUTHORIZATION_LIMIT = 30;
 
 async function readParams(c: any): Promise<Record<string, string>> {
   const contentType = c.req.header("content-type") || "";
@@ -91,6 +87,22 @@ oauth.get("/.well-known/oauth-authorization-server", (c) => {
 /* -------------------------------------------------------------------------- */
 
 oauth.post("/oauth/device_authorization", async (c) => {
+  const ip = clientIp(c);
+  const rate = takeToken(
+    `oauth:device_authorization:${ip}`,
+    DEVICE_AUTHORIZATION_LIMIT,
+  );
+  if (!rate.ok) {
+    insertAudit({
+      event: "oauth.device.authorize",
+      outcome: "failure",
+      detail: "rate limited",
+      ip,
+    });
+    c.header("cache-control", "no-store");
+    c.header("retry-after", String(rate.retryAfter ?? 60));
+    return c.json({ error: "slow_down" }, 429);
+  }
   const params = await readParams(c);
   const origin = publicOrigin(c);
   const result = startDeviceAuthorization({
@@ -102,7 +114,7 @@ oauth.post("/oauth/device_authorization", async (c) => {
     event: "oauth.device.authorize",
     outcome: "success",
     detail: params.client_id || "anonymous",
-    ip: clientIp(c),
+    ip,
   });
   c.header("cache-control", "no-store");
   return c.json(result);
@@ -218,12 +230,16 @@ oauth.post("/oauth/device/approve", adminAuth, async (c) => {
         email: auth.oidc.email,
         groups: auth.oidc.groups,
         allowedModels: auth.allowedModels,
+        deniedModels: auth.deniedModels ?? [],
+        budgetUsd: auth.budgetUsd,
+        budgetPeriod: auth.budgetPeriod,
+        grantedBy: "oidc",
         scope: "inference",
       };
     } else {
       const cookie = getCookie(c, SESSION_COOKIE_NAME);
       const session = cookie ? resolveDashboardSession(cookie) : null;
-      if (session) {
+      if (session && session.principal !== "master") {
         const access = resolveOidcAccess(session.groups, session.email ?? undefined);
         grant = {
           sub: session.principal,
@@ -231,6 +247,10 @@ oauth.post("/oauth/device/approve", adminAuth, async (c) => {
           email: session.email ?? undefined,
           groups: session.groups,
           allowedModels: access.allowedModels,
+          deniedModels: access.deniedModels,
+          budgetUsd: access.budgetUsd,
+          budgetPeriod: access.budgetPeriod,
+          grantedBy: "oidc",
           scope: "inference",
         };
       } else {
@@ -239,6 +259,9 @@ oauth.post("/oauth/device/approve", adminAuth, async (c) => {
           name: "Admin device session",
           groups: [],
           allowedModels: [],
+          deniedModels: [],
+          budgetUsd: 0,
+          grantedBy: "master",
           scope: "inference",
         };
       }

@@ -251,11 +251,11 @@ export async function completeOidcLogin(
   if (!access.admin) {
     throw new OidcLoginError(
       "forbidden",
-      `no admin policy matches ${verified.email || verified.claims.sub}`,
+      `no admin policy matches ${verified.email || verified.subject}`,
     );
   }
   return {
-    email: verified.email || verified.claims.sub,
+    email: verified.email || verified.subject,
     groups: verified.groups,
     admin: access.admin,
     allowedModels: access.allowedModels,

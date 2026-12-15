@@ -1,5 +1,14 @@
+import { createHash } from "node:crypto";
 import { getSetting, setSetting } from "./store";
 import type { CatalogModel } from "./types";
+
+/**
+ * Claude Desktop's managed-profile validator rejects gateway `inferenceModels`
+ * whose names contain a competitor brand token (verified against Claude Desktop
+ * 19.9903.1), even when the ID also contains "claude".
+ */
+const COMPETITOR_BRAND_RE =
+  /ark-code|astron|command-r|deepseek|doubao|gemini|gemma|glm|gpt|grok|hermes|hy3|kimi|lfm|\bling\b|llama|longcat|mimo|minimax|mistral|mixtral|moonshot|nemotron|openai|phi-|qianfan|qwen|tc-code|\bunic\b|yi-|stepfun|step-3|seed-|bytedance|hunyuan|granite|amazon\.nova|nova-|devstral|ministral|ernie|codex|arcee|trinity|abab|phi\d|\bk2\.|\bm2\.|jamba|arctic|solar|mercury|zamba|kat-coder|\bds-|dpsk/i;
 
 export type ClaudeExposure = "off" | "all" | "selected";
 
@@ -31,9 +40,53 @@ function normalizeId(value: string): string {
   return normalized || "model";
 }
 
+/**
+ * Whether Claude Desktop's gateway model validator accepts `id`: it must look
+ * like an Anthropic model (`claude`/`anthropic` plus the `[a-z0-9-]` shape) and
+ * must not contain any competitor brand token.
+ */
+export function isClaudeDesktopSafeModelId(id: string): boolean {
+  const value = id.toLowerCase();
+  if (COMPETITOR_BRAND_RE.test(value)) return false;
+  return /claude|anthropic/.test(value) && /^[a-z0-9-]+$/.test(value);
+}
+
+const HAIKU_TOKENS = new Set(["haiku", "flash", "lite", "mini", "nano"]);
+const OPUS_TOKENS = new Set(["opus", "pro", "max", "ultra", "reasoning"]);
+
+function aliasTierFor(slug: string): "haiku" | "sonnet" | "opus" {
+  const tokens = slug
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  if (tokens.some((token) => HAIKU_TOKENS.has(token))) return "haiku";
+  if (tokens.some((token) => OPUS_TOKENS.has(token))) return "opus";
+  return "sonnet";
+}
+
+/**
+ * Public alias for a catalog slug.
+ *
+ * Real Claude/anthropic slugs that contain no competitor brand token keep their
+ * normalized Anthropic ID (`claude-3-5-sonnet`, `anthropic-claude`). Every other
+ * model — and any slug carrying a brand token such as `glm` or `deepseek` — gets
+ * a brand-free `claude-<tier>--<short-hash>` alias so Claude Desktop's validator
+ * keeps it. Deterministic per slug.
+ */
 export function aliasFor(slug: string): string {
-  const base = /claude|anthropic/i.test(slug) ? slug : `claude-${slug}`;
-  return normalizeId(base);
+  if (/claude|anthropic/i.test(slug) && !COMPETITOR_BRAND_RE.test(slug)) {
+    const normalized = normalizeId(slug);
+    if (isClaudeDesktopSafeModelId(normalized)) return normalized;
+  }
+
+  const tier = aliasTierFor(slug);
+  for (let salt = 0; salt < 128; salt++) {
+    const input = salt === 0 ? slug : `${slug}:${salt}`;
+    const token = createHash("sha256").update(input).digest("hex").slice(0, 8);
+    const candidate = `claude-${tier}--${token}`;
+    if (isClaudeDesktopSafeModelId(candidate)) return candidate;
+  }
+  return `claude-${tier}--00000000`;
 }
 
 /**

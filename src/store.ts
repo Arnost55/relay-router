@@ -1,6 +1,6 @@
 import { db } from "./db";
 import { config } from "./config";
-import { decryptSecret, encryptSecret } from "./secrets";
+import { decryptSecret, encryptSecret, encryptionEnabled } from "./secrets";
 import type { Provider, ProviderType, RequestLog } from "./types";
 
 /* Process-local settings cache: avoids a SQLite read + JSON.parse on every
@@ -137,9 +137,13 @@ export function updateProvider(id: string, input: ProviderInput): Provider | nul
 }
 
 export function deleteProvider(id: string): boolean {
-  const result = db.run("DELETE FROM providers WHERE id = ?", [id]);
+  const remove = db.transaction(() => {
+    db.run("DELETE FROM provider_keys WHERE provider_id = ?", [id]);
+    return db.run("DELETE FROM providers WHERE id = ?", [id]).changes;
+  });
+  const changes = remove();
   invalidateProviderCache();
-  return result.changes > 0;
+  return changes > 0;
 }
 
 /** Persist a new provider order (priority = position * 10). */
@@ -348,8 +352,49 @@ export function insertLog(input: LogInput): number {
       input.policyName ?? null,
     ],
   );
-  invalidateAggregates();
+  // Aggregate caches refresh on AGG_TTL_MS; do not clear them on every insert
+  // or a busy dashboard poll triggers a full stats scan per log line.
   return Number(result.lastInsertRowid);
+}
+
+/**
+ * Warn at startup when stored provider credentials cannot be decrypted because
+ * ROUTER_ENCRYPTION_KEY is missing, or when keys are stored in plaintext.
+ * Never logs secret material — only counts.
+ */
+export function warnAboutSecretEncryption(): void {
+  if (encryptionEnabled()) return;
+  try {
+    const check = (table: string, column: string) =>
+      db
+        .query<{ c: number }, []>(
+          `SELECT COUNT(*) AS c FROM ${table} WHERE ${column} LIKE 'enc:v1:%'`,
+        )
+        .get()?.c ?? 0;
+    const plain = (table: string, column: string) =>
+      db
+        .query<{ c: number }, []>(
+          `SELECT COUNT(*) AS c FROM ${table} WHERE ${column} <> '' AND ${column} NOT LIKE 'enc:v1:%'`,
+        )
+        .get()?.c ?? 0;
+
+    const encryptedCount =
+      check("providers", "api_key") + check("provider_keys", "api_key");
+    const plaintextCount =
+      plain("providers", "api_key") + plain("provider_keys", "api_key");
+
+    if (encryptedCount > 0) {
+      console.warn(
+        `[router] ${encryptedCount} encrypted provider credential(s) are stored, but ROUTER_ENCRYPTION_KEY is not set — they cannot be decrypted and requests using them will fail. Set ROUTER_ENCRYPTION_KEY to the key they were encrypted with, or re-enter the credential in the dashboard.`,
+      );
+    } else if (plaintextCount > 0) {
+      console.warn(
+        `[router] ${plaintextCount} provider credential(s) are stored in plaintext. Set ROUTER_ENCRYPTION_KEY to encrypt new credentials at rest.`,
+      );
+    }
+  } catch {
+    /* startup warning must never block the server */
+  }
 }
 
 /** Delete old/overflow logs according to LOG_RETENTION_DAYS / LOG_MAX_ROWS. */
@@ -383,26 +428,28 @@ export function pruneLogs(): number {
   }
 
   if (config.logMaxRows > 0) {
-    const row = db
-      .query<{ m: number | null }, []>("SELECT MAX(id) AS m FROM logs")
-      .get();
-    const max = row?.m ?? 0;
-    if (max > config.logMaxRows) {
-      deleted += db.run("DELETE FROM logs WHERE id <= ?", [
-        max - config.logMaxRows,
-      ]).changes;
+    const maxRows = Math.max(1, Math.trunc(config.logMaxRows));
+    // Find the newest `maxRows`-th row by id rather than arithmetic on MAX(id):
+    // age pruning leaves id gaps, so `MAX(id) - maxRows` over-deletes.
+    const cutoff = db
+      .query<{ id: number }, [number]>(
+        "SELECT id FROM logs ORDER BY id DESC LIMIT 1 OFFSET ?",
+      )
+      .get(maxRows - 1);
+    if (cutoff) {
+      deleted += db.run("DELETE FROM logs WHERE id < ?", [cutoff.id]).changes;
     }
   }
 
   if (config.auditMaxRows > 0) {
-    const row = db
-      .query<{ m: number | null }, []>("SELECT MAX(id) AS m FROM audit_events")
-      .get();
-    const max = row?.m ?? 0;
-    if (max > config.auditMaxRows) {
-      db.run("DELETE FROM audit_events WHERE id <= ?", [
-        max - config.auditMaxRows,
-      ]);
+    const maxRows = Math.max(1, Math.trunc(config.auditMaxRows));
+    const cutoff = db
+      .query<{ id: number }, [number]>(
+        "SELECT id FROM audit_events ORDER BY id DESC LIMIT 1 OFFSET ?",
+      )
+      .get(maxRows - 1);
+    if (cutoff) {
+      db.run("DELETE FROM audit_events WHERE id < ?", [cutoff.id]);
     }
   }
 
@@ -709,10 +756,13 @@ export interface ProviderHealth {
 }
 
 export function getProviderHealth(minutes = 60): ProviderHealth[] {
-  const cacheKey = String(minutes);
+  const window = Number.isFinite(minutes)
+    ? Math.min(Math.max(1, minutes), 24 * 30 * 60)
+    : 60;
+  const cacheKey = String(window);
   const cached = providerHealthCache.get(cacheKey);
   if (cached && Date.now() - cached.at < AGG_TTL_MS) return cached.value;
-  const cutoff = new Date(Date.now() - minutes * 60_000).toISOString();
+  const cutoff = new Date(Date.now() - window * 60_000).toISOString();
   const rows = db
     .query<
       {

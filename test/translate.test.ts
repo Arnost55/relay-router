@@ -44,18 +44,22 @@ describe("anthropicToOpenAI", () => {
     expect(out.tool_choice).toEqual({ type: "function", function: { name: "get" } });
   });
 
-  test("keeps client tools and strips server-side tools before OpenAI translation", () => {
+  test("converts web_search server tools, keeps client tools, and strips other server-side tools", () => {
     const out = anthropicToOpenAI({
       model: "glm-4.6",
       messages: [{ role: "user", content: "search" }],
       tools: [
         { type: "web_search_20250305", name: "web_search", max_uses: 5 },
+        { type: "bash_20250124", name: "bash" },
         { name: "get", input_schema: { type: "object" } },
       ],
       tool_choice: { type: "auto", disable_parallel_tool_use: true },
     });
-    expect(out.tools).toHaveLength(1);
-    expect(out.tools[0].function.name).toBe("get");
+    expect(out.tools).toHaveLength(2);
+    expect(out.tools.map((tool: any) => tool.function.name)).toEqual([
+      "get",
+      "web_search",
+    ]);
     expect(out.parallel_tool_calls).toBe(false);
   });
 
@@ -95,6 +99,101 @@ describe("anthropicToOpenAI", () => {
     expect(part.type).toBe("file");
     expect(part.file.file_data).toBe("data:application/pdf;base64,QUJD");
     expect(part.file.filename).toBe("document.pdf");
+  });
+
+  test("avoids client/server tool-name collisions without duplicating functions", () => {
+    const out = anthropicToOpenAI(
+      {
+        model: "x",
+        messages: [{ role: "user", content: "hi" }],
+        tools: [
+          { name: "web_search", input_schema: { type: "object" } },
+          { type: "web_search_20250305", name: "web_search" },
+        ],
+        tool_choice: { type: "tool", name: "web_search" },
+      },
+      { serverTools: true },
+    );
+    expect(out.tools.map((tool: any) => tool.function.name)).toEqual([
+      "web_search",
+      "__relay_web_search",
+    ]);
+    // A client tool with the same name wins tool_choice resolution.
+    expect(out.tool_choice).toEqual({
+      type: "function",
+      function: { name: "web_search" },
+    });
+  });
+
+  test("replays server tool blocks in assistant history as readable text", () => {
+    const out = anthropicToOpenAI(
+      {
+        model: "x",
+        messages: [
+          { role: "user", content: "search something" },
+          {
+            role: "assistant",
+            content: [
+              { type: "text", text: "Let me look that up." },
+              {
+                type: "server_tool_use",
+                id: "srvtoolu_1",
+                name: "web_search",
+                input: { query: "bun" },
+              },
+              {
+                type: "web_search_tool_result",
+                tool_use_id: "srvtoolu_1",
+                content: [
+                  {
+                    type: "web_search_result",
+                    title: "Bun",
+                    url: "https://bun.sh",
+                  },
+                ],
+              },
+            ],
+          },
+          { role: "user", content: "thanks, summarize" },
+        ],
+      },
+      { serverTools: true },
+    );
+    const assistant = out.messages.find((message: any) => message.role === "assistant");
+    expect(assistant).toBeDefined();
+    expect(assistant.tool_calls).toBeUndefined();
+    expect(String(assistant.content)).toContain("Let me look that up.");
+    expect(String(assistant.content)).toContain("Web search results:");
+    expect(String(assistant.content)).toContain("Bun");
+    expect(String(assistant.content)).toContain("https://bun.sh");
+    expect(out.messages[out.messages.length - 1]).toEqual({
+      role: "user",
+      content: "thanks, summarize",
+    });
+
+    const errorOut = anthropicToOpenAI({
+      model: "x",
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "web_search_tool_result",
+              tool_use_id: "srvtoolu_2",
+              content: {
+                type: "web_search_tool_result_error",
+                error_code: "unavailable",
+              },
+            },
+          ],
+        },
+        { role: "user", content: "continue" },
+      ],
+    });
+    expect(errorOut.messages[0]).toEqual({
+      role: "assistant",
+      content: "Web search error: unavailable",
+    });
   });
 
   test("only sends reasoning_effort for known reasoning families", () => {

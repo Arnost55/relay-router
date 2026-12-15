@@ -4,7 +4,7 @@
  *
  * Configure in the managed profile:
  *   inferenceCredentialKind: "helper-script"
- *   inferenceCredentialHelper: "<absolute path to this file>"
+ *   inferenceCredentialHelper: "<absolute path to credential-helper.sh (or .cmd on Windows)>"
  *   inferenceGatewayAuthScheme: "bearer" (or "x-api-key")
  *
  * The helper prints a Relay client key (`sk-relay-...`) to stdout. Read it from

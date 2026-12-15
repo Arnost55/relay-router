@@ -15,7 +15,10 @@ export interface OidcAccess {
   allowedModels: string[];
   deniedModels: string[];
   admin: boolean;
+  /** Named policy that matched, or null (policies may be unnamed). */
   policy: string | null;
+  /** True when any policy matched; false on the default-deny fallthrough. */
+  matched: boolean;
   budgetUsd: number;
   budgetPeriod: string;
 }
@@ -146,6 +149,7 @@ export function resolveOidcAccess(groups: string[], email?: string): OidcAccess 
       deniedModels: policy.deny_models ?? [],
       admin: policy.admin === true,
       policy: policy.name ?? null,
+      matched: true,
       budgetUsd: policy.budget_usd ?? 0,
       budgetPeriod: policy.budget_period ?? "monthly",
     };
@@ -156,6 +160,7 @@ export function resolveOidcAccess(groups: string[], email?: string): OidcAccess 
     deniedModels: [],
     admin: false,
     policy: null,
+    matched: false,
     budgetUsd: 0,
     budgetPeriod: "monthly",
   };

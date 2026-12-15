@@ -20,16 +20,30 @@ import {
   buildPublicIdMap,
   findModelByPublicId,
   getClaudeExposure,
+  type ClaudeExposure,
 } from "./model-exposure";
 import { markProviderKeyCooldown, pickProviderKey } from "./provider-keys";
-import type { CatalogModel, Provider } from "./types";
-import { anthropicToOpenAI, openAIToAnthropic } from "./translate";
+import type { Catalog, CatalogModel, Provider } from "./types";
+import { anthropicToOpenAI, mapStopReason, openAIToAnthropic } from "./translate";
 import {
   passthroughAnthropicStream,
   transformOpenAIStream,
   type StreamOutcome,
   type Usage,
 } from "./stream";
+import {
+  allocateServerFunctionName,
+  collectClientToolNames,
+  executeWebSearch,
+  extractWebSearchTools,
+  hasWebSearchTools,
+  newServerToolUseId,
+  serverToolUseBlock,
+  webSearchResultBlock,
+  webSearchToolMessageContent,
+  type WebSearchOutcome,
+  type WebSearchToolConfig,
+} from "./server-tools";
 import { estimateTokens } from "./tokens";
 
 type Dict = Record<string, any>;
@@ -136,7 +150,10 @@ interface AbortHandle {
   signal: AbortSignal;
   readonly timedOut: boolean;
   readonly clientAborted: boolean;
+  /** Stop the upstream timeout without detaching the client abort listener. */
+  clearTimeout(): void;
   clear(): void;
+  abort(): void;
 }
 
 /** Combine the client's AbortSignal with a per-attempt upstream timeout. */
@@ -158,6 +175,12 @@ function createAbort(
     if (clientSignal.aborted) controller.abort();
     else clientSignal.addEventListener("abort", onAbort, { once: true });
   }
+  const clearTimer = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
   return {
     signal: controller.signal,
     get timedOut() {
@@ -166,9 +189,14 @@ function createAbort(
     get clientAborted() {
       return !!clientSignal?.aborted;
     },
+    clearTimeout: clearTimer,
     clear() {
-      if (timer) clearTimeout(timer);
+      clearTimer();
       clientSignal?.removeEventListener("abort", onAbort);
+    },
+    abort() {
+      clearTimer();
+      controller.abort();
     },
   };
 }
@@ -230,6 +258,17 @@ function extractUpstreamMessage(raw: string): string | null {
   } catch {
     return raw.slice(0, 300) || null;
   }
+}
+
+function upstreamErrorObjectMessage(error: unknown): string {
+  if (typeof error === "string" && error.trim()) return error;
+  if (error && typeof error === "object") {
+    const obj = error as Dict;
+    if (typeof obj.message === "string" && obj.message) return obj.message;
+    if (typeof obj.type === "string" && obj.type) return obj.type;
+    if (typeof obj.error === "string" && obj.error) return obj.error;
+  }
+  return "upstream returned an error";
 }
 
 async function readLimitedBody(res: Response, limit = 8192): Promise<string> {
@@ -339,6 +378,20 @@ function isModelAllowed(model: CatalogModel, options: ResolveOptions): boolean {
   return true;
 }
 
+function resolveRequestedModel(
+  catalog: Catalog,
+  requested: string,
+  mode: ClaudeExposure,
+  publicIds: Map<string, string>,
+): CatalogModel | undefined {
+  let model = catalog.bySlug.get(requested);
+  if (!model) model = catalog.byUpstreamId.get(requested);
+  if (!model && mode !== "off") {
+    model = findModelByPublicId(catalog.models, requested, mode, publicIds);
+  }
+  return model;
+}
+
 /** Build the ordered attempt list: requested model first, then the fallback chain. */
 async function resolveAttempts(
   requestedSlug: string,
@@ -362,16 +415,7 @@ async function resolveAttempts(
   };
 
   // 1. Exact slug, full upstream id, or Claude-compatible alias.
-  let primary = catalog.bySlug.get(requestedSlug);
-  if (!primary) primary = catalog.byUpstreamId.get(requestedSlug);
-  if (!primary && mode !== "off") {
-    primary = findModelByPublicId(
-      catalog.models,
-      requestedSlug,
-      mode,
-      publicIds,
-    );
-  }
+  const primary = resolveRequestedModel(catalog, requestedSlug, mode, publicIds);
 
   // 3. Unknown model — pass it straight to the primary provider so fresh models
   //    work before discovery catches up, subject to visibility/allow-list rules.
@@ -397,16 +441,16 @@ async function resolveAttempts(
       seen.add(fallbackProvider.id + "::" + requestedSlug);
     }
   } else {
+    // A requested primary that exists but is blocked must not silently fall
+    // through to an unrelated model in the fallback chain.
+    if (!isModelAllowed(primary, resolveOptions)) return [];
     pushModel(primary);
   }
 
   // 4. Append configured fallback chain.
   for (const slug of getFallbackChain()) {
     if (slug === requestedSlug) continue;
-    let model = catalog.bySlug.get(slug) ?? catalog.byUpstreamId.get(slug);
-    if (!model && mode !== "off") {
-      model = findModelByPublicId(catalog.models, slug, mode, publicIds);
-    }
+    const model = resolveRequestedModel(catalog, slug, mode, publicIds);
     if (model) pushModel(model);
   }
 
@@ -468,6 +512,9 @@ async function callAnthropic(
       abort.clear();
       throw new UpstreamError("upstream returned no stream body", 502, true);
     }
+    // The stream is established: stop the timeout timer so long-lived streams
+    // are not aborted mid-flight, but keep the client-abort listener active.
+    abort.clearTimeout();
     return {
       kind: "stream",
       status: 200,
@@ -490,13 +537,897 @@ async function callAnthropic(
   }
 }
 
+interface ServerToolState {
+  byFunctionName: Map<string, WebSearchToolConfig>;
+  maxUses: Map<string, number>;
+  uses: Map<string, number>;
+  webSearchRequests: number;
+  maxIterations: number;
+}
+
+function createServerToolState(
+  configs: WebSearchToolConfig[],
+  body: Dict = {},
+): ServerToolState {
+  const byFunctionName = new Map<string, WebSearchToolConfig>();
+  const maxUses = new Map<string, number>();
+  const taken = collectClientToolNames(body);
+  let total = 0;
+  for (const config of configs) {
+    const fn = allocateServerFunctionName(config, taken);
+    if (byFunctionName.has(fn)) continue;
+    byFunctionName.set(fn, config);
+    maxUses.set(fn, config.maxUses);
+    total += config.maxUses;
+  }
+  return {
+    byFunctionName,
+    maxUses,
+    uses: new Map(),
+    webSearchRequests: 0,
+    maxIterations: Math.min(15, Math.max(2, total + 3)),
+  };
+}
+
+function parseToolArgs(raw: unknown): Dict {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw as Dict;
+  if (typeof raw !== "string" || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Dict)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+async function runServerSearch(
+  state: ServerToolState,
+  fnName: string,
+  config: WebSearchToolConfig,
+  query: string,
+  signal?: AbortSignal,
+): Promise<WebSearchOutcome> {
+  const used = state.uses.get(fnName) ?? 0;
+  const max = state.maxUses.get(fnName) ?? config.maxUses;
+  if (used >= max) return { results: [], error: "max_uses_exceeded" };
+  state.uses.set(fnName, used + 1);
+  state.webSearchRequests += 1;
+  return executeWebSearch(query, config, signal);
+}
+
+function applyServerToolUsage(
+  result: Dict,
+  usage: Usage,
+  totalInput: number,
+  totalOutput: number,
+  state: ServerToolState,
+  sawInput = false,
+  sawOutput = false,
+): void {
+  const finalInput = sawInput ? totalInput : usage.input;
+  const finalOutput = sawOutput ? totalOutput : usage.output;
+  const resultUsage: Dict = { ...(result.usage ?? {}) };
+  resultUsage.input_tokens = finalInput;
+  resultUsage.output_tokens = finalOutput;
+  if (state.webSearchRequests > 0) {
+    const server = {
+      web_search_requests: state.webSearchRequests,
+      web_fetch_requests: 0,
+    };
+    resultUsage.server_tool_use = server;
+    usage.serverToolUse = server;
+  }
+  result.usage = resultUsage;
+  usage.input = finalInput;
+  usage.output = finalOutput;
+}
+
+async function fetchUpstream(
+  url: string,
+  headers: Record<string, string>,
+  payload: Dict,
+  providerName: string,
+  signal?: AbortSignal,
+): Promise<{ res: Response; abort: AbortHandle }> {
+  const abort = createAbort(signal, config.upstreamTimeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: abort.signal,
+    });
+    return { res, abort };
+  } catch (err) {
+    abort.clear();
+    if (abort.clientAborted) {
+      throw new UpstreamError("client disconnected", 499, false);
+    }
+    if (abort.timedOut) {
+      throw new UpstreamError(
+        `upstream timed out after ${config.upstreamTimeoutMs}ms`,
+        504,
+        true,
+      );
+    }
+    throw new UpstreamError(
+      `failed to reach ${providerName}: ${err instanceof Error ? err.message : String(err)}`,
+      502,
+      true,
+    );
+  }
+}
+
+async function openStreamTurn(
+  url: string,
+  headers: Record<string, string>,
+  payload: Dict,
+  providerName: string,
+  keyId: string | null,
+  signal: AbortSignal,
+): Promise<{ res: Response; abort: AbortHandle }> {
+  const { res, abort } = await fetchUpstream(
+    url,
+    headers,
+    payload,
+    providerName,
+    signal,
+  );
+  if (!res.ok) {
+    abort.clear();
+    await throwUpstreamError(res, keyId);
+  }
+  if (!res.body) {
+    abort.clear();
+    throw new UpstreamError("upstream returned no stream body", 502, true);
+  }
+  abort.clearTimeout();
+  return { res, abort };
+}
+
+interface StreamToolCall {
+  index: number;
+  id: string | null;
+  name: string;
+  args: string;
+}
+
+interface StreamTurnResult {
+  finishReason: string | null;
+  text: string;
+  toolCalls: Map<number, StreamToolCall>;
+  usagePrompt?: number;
+  usageCompletion?: number;
+}
+
+async function consumeOpenAISSE(
+  res: Response,
+  onText: (delta: string) => void,
+  onReasoning: (delta: string) => void,
+): Promise<StreamTurnResult> {
+  if (!res.body) {
+    throw new UpstreamError("upstream returned no stream body", 502, true);
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let sawDone = false;
+  const result: StreamTurnResult = {
+    finishReason: null,
+    text: "",
+    toolCalls: new Map(),
+  };
+  let anonOrder = -1;
+  let lastAnonTool: { order: number; id: string | null } | null = null;
+  const resolveToolOrder = (call: any, id: string | null): number => {
+    if (typeof call?.index === "number") return call.index;
+    if (id) {
+      if (lastAnonTool && lastAnonTool.id === id) return lastAnonTool.order;
+      anonOrder -= 1;
+      lastAnonTool = { order: anonOrder, id };
+      return anonOrder;
+    }
+    if (lastAnonTool) return lastAnonTool.order;
+    anonOrder -= 1;
+    lastAnonTool = { order: anonOrder, id: null };
+    return anonOrder;
+  };
+  const handleChunk = (chunk: any) => {
+    if (!chunk || typeof chunk !== "object") return;
+    if (chunk.error !== undefined && chunk.error !== null) {
+      throw new UpstreamError(upstreamErrorObjectMessage(chunk.error), 502, false);
+    }
+    if (chunk.usage) {
+      if (typeof chunk.usage.prompt_tokens === "number") {
+        result.usagePrompt = chunk.usage.prompt_tokens;
+      }
+      if (typeof chunk.usage.completion_tokens === "number") {
+        result.usageCompletion = chunk.usage.completion_tokens;
+      }
+    }
+    const choice = chunk.choices?.[0];
+    if (!choice) return;
+    const delta = choice.delta ?? {};
+    const reasoning =
+      typeof delta.reasoning_content === "string"
+        ? delta.reasoning_content
+        : typeof delta.reasoning === "string"
+          ? delta.reasoning
+          : "";
+    if (reasoning) onReasoning(reasoning);
+    if (typeof delta.content === "string" && delta.content.length > 0) {
+      result.text += delta.content;
+      onText(delta.content);
+    }
+    if (Array.isArray(delta.tool_calls)) {
+      for (const call of delta.tool_calls) {
+        if (!call || typeof call !== "object") continue;
+        const id = typeof call.id === "string" && call.id ? call.id : null;
+        const order = resolveToolOrder(call, id);
+        let buf = result.toolCalls.get(order);
+        if (!buf) {
+          buf = { index: order, id: null, name: "", args: "" };
+          result.toolCalls.set(order, buf);
+        }
+        if (id && !buf.id) buf.id = id;
+        const name = call.function?.name;
+        if (typeof name === "string" && name) {
+          if (!buf.name) buf.name = name;
+          else if (buf.name !== name && !buf.name.endsWith(name)) buf.name += name;
+        }
+        const args = call.function?.arguments;
+        if (typeof args === "string") buf.args += args;
+      }
+    }
+    if (choice.finish_reason) result.finishReason = choice.finish_reason;
+  };
+  const processEvent = (raw: string) => {
+    let errorEvent = false;
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("event:")) {
+        if (trimmed.slice(6).trim() === "error") errorEvent = true;
+        continue;
+      }
+      if (!trimmed.startsWith("data:")) continue;
+      const data = trimmed.slice(5).trim();
+      if (data === "[DONE]") {
+        sawDone = true;
+        return;
+      }
+      let parsed: any;
+      try {
+        parsed = JSON.parse(data);
+      } catch {
+        continue; /* ignore malformed keepalive noise */
+      }
+      if (parsed && typeof parsed === "object" && parsed.error !== undefined && parsed.error !== null) {
+        throw new UpstreamError(upstreamErrorObjectMessage(parsed.error), 502, false);
+      }
+      if (errorEvent) {
+        throw new UpstreamError(upstreamErrorObjectMessage(parsed), 502, false);
+      }
+      handleChunk(parsed);
+    }
+    if (errorEvent) {
+      throw new UpstreamError("upstream returned an error", 502, false);
+    }
+  };
+  const drain = () => {
+    let idx: number;
+    while ((idx = buffer.indexOf("\n\n")) >= 0) {
+      const raw = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      processEvent(raw);
+    }
+  };
+  try {
+    while (!sawDone) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer = (buffer + decoder.decode(value, { stream: true })).replace(
+        /\r\n/g,
+        "\n",
+      );
+      drain();
+    }
+    buffer = (buffer + decoder.decode()).replace(/\r\n/g, "\n");
+    if (buffer.trim()) processEvent(buffer);
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* already released */
+    }
+  }
+  return result;
+}
+
+async function callOpenAIServerToolsJson(
+  attempt: Attempt,
+  url: string,
+  headers: Record<string, string>,
+  keyId: string | null,
+  payload: Dict,
+  body: Dict,
+  usage: Usage,
+  state: ServerToolState,
+  signal?: AbortSignal,
+): Promise<JsonResult> {
+  const messages: Dict[] = Array.isArray(payload.messages)
+    ? payload.messages
+    : (payload.messages = []);
+  const accumulated: Dict[] = [];
+  let totalInput = 0;
+  let totalOutput = 0;
+  let sawInput = false;
+  let sawOutput = false;
+
+  const combineContent = (result: Dict): void => {
+    const content = Array.isArray(result.content) ? result.content : [];
+    if (!accumulated.length) {
+      result.content = content;
+      return;
+    }
+    const thinking = content.filter((block) => block?.type === "thinking");
+    const rest = content.filter((block) => block?.type !== "thinking");
+    result.content = [...thinking, ...accumulated, ...rest];
+  };
+
+  for (let iter = 0; iter < state.maxIterations; iter++) {
+    if (signal?.aborted) {
+      throw new UpstreamError("client disconnected", 499, false);
+    }
+    const { res, abort } = await fetchUpstream(
+      url,
+      headers,
+      payload,
+      attempt.provider.name,
+      signal,
+    );
+    if (!res.ok) {
+      abort.clear();
+      await throwUpstreamError(res, keyId);
+    }
+    let json: Dict;
+    try {
+      json = (await res.json()) as Dict;
+    } finally {
+      abort.clear();
+    }
+    const hasChoices = Array.isArray(json?.choices) && json.choices.length > 0;
+    if (!hasChoices && json?.error !== undefined && json?.error !== null) {
+      throw new UpstreamError(upstreamErrorObjectMessage(json.error), 502, false);
+    }
+    if (typeof json?.usage?.prompt_tokens === "number") {
+      totalInput += json.usage.prompt_tokens;
+      sawInput = true;
+    }
+    if (typeof json?.usage?.completion_tokens === "number") {
+      totalOutput += json.usage.completion_tokens;
+      sawOutput = true;
+    }
+    const choice = json?.choices?.[0];
+    const message = choice?.message ?? {};
+    const toolCalls: Dict[] = Array.isArray(message.tool_calls)
+      ? message.tool_calls
+      : [];
+    const serverCalls = toolCalls.filter((call) =>
+      state.byFunctionName.has(call?.function?.name),
+    );
+    const clientCalls = toolCalls.filter(
+      (call) => !state.byFunctionName.has(call?.function?.name),
+    );
+
+    if (serverCalls.length) {
+      if (
+        clientCalls.length === 0 &&
+        typeof message.content === "string" &&
+        message.content
+      ) {
+        accumulated.push({ type: "text", text: message.content });
+      }
+      const toolMessages: Dict[] = [];
+      for (const call of serverCalls) {
+        const fnName = String(call.function?.name ?? "");
+        const config = state.byFunctionName.get(fnName)!;
+        const args = parseToolArgs(call.function?.arguments);
+        const rawQuery = args.query;
+        const query = typeof rawQuery === "string" ? rawQuery : "";
+        const id = newServerToolUseId();
+        const outcome = await runServerSearch(
+          state,
+          fnName,
+          config,
+          query,
+          signal,
+        );
+        accumulated.push(
+          serverToolUseBlock(id, config.name, { query }),
+          webSearchResultBlock(id, outcome),
+        );
+        if (typeof call.id !== "string" || !call.id) {
+          call.id = `call_${crypto.randomUUID().replace(/-/g, "")}`;
+        }
+        toolMessages.push({
+          role: "tool",
+          tool_call_id: call.id,
+          content: webSearchToolMessageContent(query, outcome),
+        });
+      }
+
+      if (clientCalls.length) {
+        const finalJson = {
+          ...json,
+          choices: [
+            { ...choice, message: { ...message, tool_calls: clientCalls } },
+            ...(Array.isArray(json.choices) ? json.choices.slice(1) : []),
+          ],
+        };
+        const result = openAIToAnthropic(finalJson, body.model);
+        combineContent(result);
+        applyServerToolUsage(
+          result,
+          usage,
+          totalInput,
+          totalOutput,
+          state,
+          sawInput,
+          sawOutput,
+        );
+        return { kind: "json", status: 200, payload: result };
+      }
+
+      messages.push({
+        role: "assistant",
+        content: message.content ?? null,
+        tool_calls: serverCalls,
+      });
+      messages.push(...toolMessages);
+      continue;
+    }
+
+    const result = openAIToAnthropic(json, body.model);
+    combineContent(result);
+    applyServerToolUsage(
+      result,
+      usage,
+      totalInput,
+      totalOutput,
+      state,
+      sawInput,
+      sawOutput,
+    );
+    return { kind: "json", status: 200, payload: result };
+  }
+
+  throw new UpstreamError("server tool loop exceeded iteration limit", 502, false);
+}
+
+async function callOpenAIServerToolsStream(
+  attempt: Attempt,
+  url: string,
+  headers: Record<string, string>,
+  keyId: string | null,
+  payload: Dict,
+  body: Dict,
+  usage: Usage,
+  state: ServerToolState,
+  signal: AbortSignal | undefined,
+  outcome: StreamOutcome | undefined,
+): Promise<StreamResult> {
+  const life = createAbort(signal, 0);
+  let first: { res: Response; abort: AbortHandle };
+  try {
+    first = await openStreamTurn(
+      url,
+      headers,
+      payload,
+      attempt.provider.name,
+      keyId,
+      life.signal,
+    );
+  } catch (err) {
+    life.clear();
+    throw err;
+  }
+  const messages: Dict[] = Array.isArray(payload.messages)
+    ? payload.messages
+    : (payload.messages = []);
+  let cancelled = false;
+  let currentAbort: AbortHandle | null = first.abort;
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const emit = (event: string, data: unknown) => {
+        if (cancelled) return;
+        try {
+          controller.enqueue(
+            encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+          );
+        } catch {
+          /* downstream cancelled */
+        }
+      };
+      const messageId = `msg_${crypto.randomUUID().replace(/-/g, "")}`;
+      let started = false;
+      let closed = false;
+      let nextIndex = 0;
+      let textIndex = -1;
+      let textOpen = false;
+      let thinkingIndex = -1;
+      let thinkingOpen = false;
+      let totalInput = 0;
+      let totalOutput = 0;
+      let sawPrompt = false;
+      let sawCompletion = false;
+      let finalStopReason: string | null = null;
+
+      const ensureStart = () => {
+        if (started) return;
+        started = true;
+        emit("message_start", {
+          type: "message_start",
+          message: {
+            id: messageId,
+            type: "message",
+            role: "assistant",
+            model: body.model,
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: { input_tokens: usage.input, output_tokens: 0 },
+          },
+        });
+      };
+      const closeThinking = () => {
+        if (!thinkingOpen) return;
+        emit("content_block_stop", { type: "content_block_stop", index: thinkingIndex });
+        thinkingOpen = false;
+      };
+      const closeText = () => {
+        if (!textOpen) return;
+        emit("content_block_stop", { type: "content_block_stop", index: textIndex });
+        textOpen = false;
+      };
+      const openText = () => {
+        if (textOpen) return;
+        closeThinking();
+        textIndex = nextIndex++;
+        emit("content_block_start", {
+          type: "content_block_start",
+          index: textIndex,
+          content_block: { type: "text", text: "" },
+        });
+        textOpen = true;
+      };
+      const openThinking = () => {
+        if (thinkingOpen) return;
+        // Only surface reasoning before any content block has been emitted;
+        // late reasoning after server/text blocks is dropped for ordering.
+        if (nextIndex > 0) return;
+        closeText();
+        thinkingIndex = nextIndex++;
+        emit("content_block_start", {
+          type: "content_block_start",
+          index: thinkingIndex,
+          content_block: { type: "thinking", thinking: "" },
+        });
+        thinkingOpen = true;
+      };
+      const emitClientToolUse = (call: StreamToolCall) => {
+        const id = call.id || `toolu_${crypto.randomUUID().replace(/-/g, "")}`;
+        call.id = id;
+        const index = nextIndex++;
+        emit("content_block_start", {
+          type: "content_block_start",
+          index,
+          content_block: {
+            type: "tool_use",
+            id,
+            name: call.name || "tool",
+            input: {},
+          },
+        });
+        if (call.args) {
+          emit("content_block_delta", {
+            type: "content_block_delta",
+            index,
+            delta: { type: "input_json_delta", partial_json: call.args },
+          });
+        }
+        emit("content_block_stop", { type: "content_block_stop", index });
+      };
+      const finalize = () => {
+        if (closed) return;
+        closed = true;
+        const serverUsage =
+          state.webSearchRequests > 0
+            ? {
+                web_search_requests: state.webSearchRequests,
+                web_fetch_requests: 0,
+              }
+            : null;
+        const finalInput = sawPrompt ? totalInput : usage.input;
+        const finalOutput = sawCompletion ? totalOutput : usage.output;
+        usage.input = finalInput;
+        usage.output = finalOutput;
+        if (serverUsage) usage.serverToolUse = serverUsage;
+        const deltaUsage: Dict = {
+          input_tokens: finalInput,
+          output_tokens: finalOutput,
+        };
+        if (serverUsage) deltaUsage.server_tool_use = serverUsage;
+        emit("message_delta", {
+          type: "message_delta",
+          delta: {
+            stop_reason: finalStopReason ?? "end_turn",
+            stop_sequence: null,
+          },
+          usage: deltaUsage,
+        });
+        emit("message_stop", { type: "message_stop" });
+      };
+
+      try {
+        ensureStart();
+        let res = first.res;
+        let turnAbort = first.abort;
+        for (let iter = 0; iter < state.maxIterations; iter++) {
+          if (life.signal.aborted) {
+            throw new UpstreamError("client disconnected", 499, false);
+          }
+          let turn: StreamTurnResult;
+          try {
+            turn = await consumeOpenAISSE(
+              res,
+              (delta) => {
+                openText();
+                emit("content_block_delta", {
+                  type: "content_block_delta",
+                  index: textIndex,
+                  delta: { type: "text_delta", text: delta },
+                });
+              },
+              (delta) => {
+                openThinking();
+                if (thinkingOpen) {
+                  emit("content_block_delta", {
+                    type: "content_block_delta",
+                    index: thinkingIndex,
+                    delta: { type: "thinking_delta", thinking: delta },
+                  });
+                }
+              },
+            );
+          } finally {
+            try {
+              turnAbort.clear();
+            } catch {
+              /* ignore */
+            }
+            if (currentAbort === turnAbort) currentAbort = null;
+          }
+          totalInput += turn.usagePrompt ?? 0;
+          totalOutput += turn.usageCompletion ?? 0;
+          if (turn.usagePrompt !== undefined) sawPrompt = true;
+          if (turn.usageCompletion !== undefined) sawCompletion = true;
+          if (sawPrompt) usage.input = totalInput;
+          if (sawCompletion) usage.output = totalOutput;
+
+          const calls = [...turn.toolCalls.values()].sort(
+            (a, b) => a.index - b.index,
+          );
+          const serverCalls = calls.filter((call) =>
+            state.byFunctionName.has(call.name),
+          );
+          const clientCalls = calls.filter(
+            (call) => !state.byFunctionName.has(call.name),
+          );
+
+          if (serverCalls.length) {
+            closeThinking();
+            closeText();
+            const toolMessages: Dict[] = [];
+            for (const call of serverCalls) {
+              const config = state.byFunctionName.get(call.name)!;
+              const args = parseToolArgs(call.args);
+              const rawQuery = args.query;
+              const query = typeof rawQuery === "string" ? rawQuery : "";
+              const id = newServerToolUseId();
+              const useIndex = nextIndex++;
+              emit("content_block_start", {
+                type: "content_block_start",
+                index: useIndex,
+                content_block: {
+                  type: "server_tool_use",
+                  id,
+                  name: config.name,
+                  input: {},
+                },
+              });
+              emit("content_block_delta", {
+                type: "content_block_delta",
+                index: useIndex,
+                delta: {
+                  type: "input_json_delta",
+                  partial_json: JSON.stringify({ query }),
+                },
+              });
+              emit("content_block_stop", {
+                type: "content_block_stop",
+                index: useIndex,
+              });
+              const searchOutcome = await runServerSearch(
+                state,
+                call.name,
+                config,
+                query,
+                life.signal,
+              );
+              const resultBlock = webSearchResultBlock(id, searchOutcome);
+              const resultIndex = nextIndex++;
+              emit("content_block_start", {
+                type: "content_block_start",
+                index: resultIndex,
+                content_block: resultBlock,
+              });
+              emit("content_block_stop", {
+                type: "content_block_stop",
+                index: resultIndex,
+              });
+              if (!call.id) {
+                call.id = `call_${crypto.randomUUID().replace(/-/g, "")}`;
+              }
+              toolMessages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                content: webSearchToolMessageContent(query, searchOutcome),
+              });
+            }
+            if (clientCalls.length) {
+              // Mixed turn: server calls already executed above; emit the
+              // client tool_use blocks and stop looping so the client runs them.
+              for (const call of clientCalls) emitClientToolUse(call);
+              finalStopReason = "tool_use";
+              finalize();
+              return;
+            }
+            messages.push({
+              role: "assistant",
+              content: turn.text || null,
+              tool_calls: serverCalls.map((call) => ({
+                id: call.id,
+                type: "function",
+                function: { name: call.name, arguments: call.args || "{}" },
+              })),
+            });
+            messages.push(...toolMessages);
+            const next = await openStreamTurn(
+              url,
+              headers,
+              payload,
+              attempt.provider.name,
+              keyId,
+              life.signal,
+            );
+            res = next.res;
+            turnAbort = next.abort;
+            currentAbort = next.abort;
+            continue;
+          }
+
+          if (clientCalls.length) {
+            closeThinking();
+            closeText();
+            for (const call of clientCalls) emitClientToolUse(call);
+            finalStopReason = "tool_use";
+            finalize();
+            return;
+          }
+
+          closeThinking();
+          closeText();
+          finalStopReason = mapStopReason(turn.finishReason, false);
+          finalize();
+          return;
+        }
+        throw new Error("server tool loop exceeded iteration limit");
+      } catch (err) {
+        if (!cancelled) {
+          if (outcome) outcome.errored = true;
+          emit("error", {
+            type: "error",
+            error: {
+              type: "api_error",
+              message: err instanceof Error ? err.message : String(err),
+            },
+          });
+        }
+      } finally {
+        try {
+          currentAbort?.clear();
+        } catch {
+          /* ignore */
+        }
+        try {
+          first.abort.clear();
+        } catch {
+          /* ignore */
+        }
+        life.clear();
+        try {
+          controller.close();
+        } catch {
+          /* already closed */
+        }
+      }
+    },
+    cancel() {
+      cancelled = true;
+      try {
+        currentAbort?.abort();
+      } catch {
+        /* ignore */
+      }
+      try {
+        life.abort();
+      } catch {
+        /* ignore */
+      }
+    },
+  });
+
+  return { kind: "stream", status: 200, stream, abort: life };
+}
+
 async function callOpenAI(
   attempt: Attempt,
   body: Dict,
   usage: Usage,
   signal?: AbortSignal,
   outcome?: StreamOutcome,
+  serverToolState?: ServerToolState | null,
 ): Promise<AttemptResult> {
+  const webTools = extractWebSearchTools(body);
+  if (webTools.length) {
+    const base = attempt.provider.base_url.replace(/\/+$/, "");
+    const url = `${base}/chat/completions`;
+    const auth = authHeaders(attempt.provider);
+    const headers = auth.headers;
+    const payload = anthropicToOpenAI(body, { serverTools: true });
+    payload.model = attempt.upstreamId;
+    const state = serverToolState ?? createServerToolState(webTools, body);
+    if (body.stream) {
+      return callOpenAIServerToolsStream(
+        attempt,
+        url,
+        headers,
+        auth.keyId,
+        payload,
+        body,
+        usage,
+        state,
+        signal,
+        outcome,
+      );
+    }
+    return callOpenAIServerToolsJson(
+      attempt,
+      url,
+      headers,
+      auth.keyId,
+      payload,
+      body,
+      usage,
+      state,
+      signal,
+    );
+  }
+
   const base = attempt.provider.base_url.replace(/\/+$/, "");
   const url = `${base}/chat/completions`;
   const auth = authHeaders(attempt.provider);
@@ -541,6 +1472,7 @@ async function callOpenAI(
       abort.clear();
       throw new UpstreamError("upstream returned no stream body", 502, true);
     }
+    abort.clearTimeout();
     return {
       kind: "stream",
       status: 200,
@@ -566,6 +1498,12 @@ function wrapWithLogging(
   finalize: (ok: boolean) => void,
 ): ReadableStream<Uint8Array> {
   const reader = stream.getReader();
+  let finalized = false;
+  const finish = (ok: boolean) => {
+    if (finalized) return;
+    finalized = true;
+    finalize(ok);
+  };
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       try {
@@ -582,11 +1520,11 @@ function wrapWithLogging(
         } catch {
           /* ignore */
         }
-        finalize(!outcome.errored);
+        finish(!outcome.errored);
       }
     },
     cancel(reason) {
-      finalize(false);
+      finish(false);
       return reader.cancel(reason);
     },
   });
@@ -757,7 +1695,44 @@ async function dispatchMessages(
     meta.allowHidden || exposureMode === "all"
       ? new Set<string>()
       : getHiddenModels();
-  if (hidden.has(body.model)) {
+  const allowedModels = meta.clientKey?.allowedModels ?? [];
+  const deniedModels = meta.clientKey?.deniedModels ?? [];
+
+  const catalog = await getCatalog();
+  const publicIds = buildPublicIdMap(catalog.models, exposureMode);
+  const primaryModel = resolveRequestedModel(
+    catalog,
+    body.model,
+    exposureMode,
+    publicIds,
+  );
+  const publicIdForModel = (model: CatalogModel) =>
+    publicIds.get(model.slug) ?? aliasFor(model.slug);
+  const keyBlocksModel = (
+    slug: string,
+    upstreamId: string,
+    publicId: string,
+  ): boolean => {
+    if (
+      allowedModels.length &&
+      !matchesAnyModel(slug, allowedModels) &&
+      !matchesAnyModel(upstreamId, allowedModels) &&
+      !matchesAnyModel(publicId, allowedModels)
+    ) {
+      return true;
+    }
+    if (
+      deniedModels.length &&
+      (matchesAnyModel(slug, deniedModels) ||
+        matchesAnyModel(upstreamId, deniedModels) ||
+        matchesAnyModel(publicId, deniedModels))
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  if (hidden.has(body.model) || (primaryModel && hidden.has(primaryModel.slug))) {
     return errorResponse(
       404,
       `model '${body.model}' is not available`,
@@ -765,12 +1740,14 @@ async function dispatchMessages(
       meta.requestId,
     );
   }
-  const allowedModels = meta.clientKey?.allowedModels ?? [];
-  const deniedModels = meta.clientKey?.deniedModels ?? [];
-  if (
-    (allowedModels.length && !matchesAnyModel(body.model, allowedModels)) ||
-    (deniedModels.length && matchesAnyModel(body.model, deniedModels))
-  ) {
+  const blockedByKey = primaryModel
+    ? keyBlocksModel(
+        primaryModel.slug,
+        primaryModel.upstreamId,
+        publicIdForModel(primaryModel),
+      )
+    : keyBlocksModel(body.model, body.model, body.model);
+  if (blockedByKey) {
     return errorResponse(
       403,
       `this key is not allowed to use model '${body.model}'`,
@@ -782,16 +1759,31 @@ async function dispatchMessages(
   // Route auxiliary/compaction traffic to a cheaper configured model.
   let routeSlug = routedModelForClass(body.model, meta.requestClass);
   if (routeSlug !== body.model) {
+    const routeModel = resolveRequestedModel(
+      catalog,
+      routeSlug,
+      exposureMode,
+      publicIds,
+    );
     const routeAllowed =
       !hidden.has(routeSlug) &&
-      matchesAnyModel(routeSlug, allowedModels) &&
-      !(deniedModels.length && matchesAnyModel(routeSlug, deniedModels));
+      !(routeModel && hidden.has(routeModel.slug)) &&
+      (routeModel
+        ? !keyBlocksModel(
+            routeModel.slug,
+            routeModel.upstreamId,
+            publicIdForModel(routeModel),
+          )
+        : !keyBlocksModel(routeSlug, routeSlug, routeSlug));
     if (!routeAllowed) routeSlug = body.model;
   }
   const callBody = routeSlug === body.model ? body : { ...body, model: routeSlug };
 
-  // Exact-match response cache (non-streaming, tenant-scoped).
-  const wantCache = !body.stream && cacheEnabled();
+  // Exact-match response cache (non-streaming, tenant-scoped). Requests that
+  // execute server-side tools have side effects and must never be served from
+  // (or written to) the cache.
+  const wantCache =
+    !body.stream && cacheEnabled() && !hasWebSearchTools(body);
   const cacheId = wantCache
     ? cacheKey({
         key: meta.clientKey?.id ?? "master",
@@ -803,7 +1795,11 @@ async function dispatchMessages(
         max_tokens: body.max_tokens ?? null,
         temperature: body.temperature ?? null,
         top_p: body.top_p ?? null,
+        top_k: body.top_k ?? null,
         stop_sequences: body.stop_sequences ?? null,
+        thinking: body.thinking ?? null,
+        metadata: body.metadata ?? null,
+        headers: meta.headers ?? null,
       })
     : "";
 
@@ -867,6 +1863,14 @@ async function dispatchMessages(
     );
   }
 
+  // Server-tool state (search counters, max_uses) is shared across retries and
+  // fallback attempts within one request, so budget/attribution cannot reset
+  // and a request that already ran a search can stop retrying.
+  const requestWebTools = extractWebSearchTools(body);
+  const sharedServerToolState = requestWebTools.length
+    ? createServerToolState(requestWebTools, body)
+    : null;
+
   let lastError: UpstreamError | null = null;
   let dispatched = 0;
 
@@ -911,7 +1915,14 @@ async function dispatchMessages(
                 meta.signal,
                 outcome,
               )
-            : await callOpenAI(attempt, callBody, usage, meta.signal, outcome);
+            : await callOpenAI(
+                attempt,
+                callBody,
+                usage,
+                meta.signal,
+                outcome,
+                sharedServerToolState,
+              );
         attemptError = null;
         break;
       } catch (err) {
@@ -941,8 +1952,14 @@ async function dispatchMessages(
           attempt.slug,
         );
 
-        // Never retry a client abort.
-        const retryable = upstreamErr.retryable && upstreamErr.status !== 499;
+        // Never retry a client abort, and never retry once a server-side
+        // search has run (retrying could duplicate side effects).
+        const executedServerSearch =
+          !!sharedServerToolState && sharedServerToolState.webSearchRequests > 0;
+        const retryable =
+          upstreamErr.retryable &&
+          upstreamErr.status !== 499 &&
+          !executedServerSearch;
         if (!retryable || tryIndex >= maxTries - 1) break;
 
         await sleep(backoffDelayMs(tryIndex));
@@ -1007,6 +2024,9 @@ async function dispatchMessages(
       attemptError ??
       new UpstreamError("upstream attempt failed", 502, true);
 
+    const executedServerSearch =
+      !!sharedServerToolState && sharedServerToolState.webSearchRequests > 0;
+
     if (upstreamErr.status === 499) {
       return errorResponse(
         499,
@@ -1019,7 +2039,8 @@ async function dispatchMessages(
     // router key. Try another provider if possible, otherwise return a clear
     // 502 instead of leaking the upstream "invalid Authorization" body.
     if (upstreamErr.status === 401) {
-      if (i < attempts.length - 1) continue;
+      onFailure(attempt.provider.id);
+      if (!executedServerSearch && i < attempts.length - 1) continue;
       return errorResponse(
         502,
         `upstream provider '${attempt.provider.name}' rejected its API key (HTTP 401). Update that provider's key in the dashboard (Command Code: create one in Studio → API keys). Upstream said: ${upstreamErr.message}`,
@@ -1030,7 +2051,7 @@ async function dispatchMessages(
     if (upstreamErr.retryable) onFailure(attempt.provider.id);
 
     const hasNext = i < attempts.length - 1;
-    if (upstreamErr.retryable && hasNext) {
+    if (upstreamErr.retryable && hasNext && !executedServerSearch) {
       continue; // fall back to the next model in the chain
     }
 
@@ -1045,7 +2066,14 @@ async function dispatchMessages(
       });
     }
 
-    const status = upstreamErr.retryable ? 502 : upstreamErr.status || 502;
+    let status: number;
+    if (upstreamErr.status === 429 || upstreamErr.status === 529) {
+      status = upstreamErr.status;
+    } else if (upstreamErr.status === 504) {
+      status = 504;
+    } else {
+      status = upstreamErr.retryable ? 502 : upstreamErr.status || 502;
+    }
     return errorResponse(
       status,
       upstreamErr.message,
@@ -1084,7 +2112,11 @@ export async function countTokens(
   },
 ): Promise<number> {
   try {
+    const exposureMode = getClaudeExposure();
+    const hidden =
+      exposureMode === "all" ? new Set<string>() : getHiddenModels();
     const attempts = await resolveAttempts(String(body?.model ?? ""), {
+      hidden,
       allowedModels: meta?.clientKey?.allowedModels ?? [],
       deniedModels: meta?.clientKey?.deniedModels ?? [],
     });

@@ -4,6 +4,13 @@
  * rather than throwing, so one odd message doesn't break a whole request.
  */
 
+import {
+  allocateServerFunctionName,
+  collectClientToolNames,
+  extractWebSearchTools,
+  toOpenAIFunctionTool,
+} from "./server-tools";
+
 type Dict = Record<string, any>;
 
 /* -------------------------------------------------------------------------- */
@@ -103,6 +110,35 @@ export function mapToolChoice(choice: Dict | undefined): unknown {
   }
 }
 
+function webSearchToolResultText(block: Dict): string {
+  const content = block?.content;
+  if (content && typeof content === "object" && !Array.isArray(content)) {
+    if (
+      content.type === "web_search_tool_result_error" ||
+      typeof content.error_code === "string"
+    ) {
+      return `Web search error: ${content.error_code ?? "unavailable"}`;
+    }
+  }
+  if (Array.isArray(content)) {
+    const lines: string[] = [];
+    for (const item of content) {
+      if (!item || typeof item !== "object") continue;
+      if (item.type !== "web_search_result" && !item.url && !item.title) continue;
+      const title = typeof item.title === "string" && item.title ? item.title : "";
+      const url = typeof item.url === "string" && item.url ? item.url : "";
+      const label = title && url ? `${title} — ${url}` : title || url || "result";
+      lines.push(`${lines.length + 1}. ${label}`);
+    }
+    if (lines.length) return `Web search results:\n${lines.join("\n")}`;
+    return "Web search results: none";
+  }
+  if (typeof content === "string" && content) {
+    return `Web search results:\n${content}`;
+  }
+  return "";
+}
+
 function assistantMessage(blocks: Dict[]): Dict | null {
   let text = "";
   const toolCalls: Dict[] = [];
@@ -110,7 +146,7 @@ function assistantMessage(blocks: Dict[]): Dict | null {
   for (const block of blocks) {
     if (!block || typeof block !== "object") continue;
     if (block.type === "text") {
-      text += (text ? "\n" : "") + (block.text ?? "");
+      if (block.text) text += (text ? "\n" : "") + block.text;
     } else if (block.type === "tool_use") {
       toolCalls.push({
         id: block.id,
@@ -120,7 +156,14 @@ function assistantMessage(blocks: Dict[]): Dict | null {
           arguments: JSON.stringify(block.input ?? {}),
         },
       });
+    } else if (block.type === "web_search_tool_result") {
+      // Server tool execution is not replayed as OpenAI tool_calls: there is
+      // no matching tool message, so fold the results into assistant text.
+      const rendered = webSearchToolResultText(block);
+      if (rendered) text += (text ? "\n" : "") + rendered;
     }
+    // `server_tool_use` blocks are skipped: they are server-side executions
+    // with no client tool result message in the replayed conversation.
   }
 
   if (!text && toolCalls.length === 0) {
@@ -188,7 +231,15 @@ function applyThinkingHint(body: Dict, payload: Dict): void {
         : "high";
 }
 
-export function anthropicToOpenAI(body: Dict): Dict {
+export interface AnthropicToOpenAIOptions {
+  /** Emit synthetic OpenAI function tools for Anthropic web_search server tools. */
+  serverTools?: boolean;
+}
+
+export function anthropicToOpenAI(
+  body: Dict,
+  options: AnthropicToOpenAIOptions = {},
+): Dict {
   const messages: Dict[] = [];
 
   const systemText = extractSystem(body.system);
@@ -247,16 +298,45 @@ export function anthropicToOpenAI(body: Dict): Dict {
       if (typeof tool.input_schema === "object" && tool.input_schema) return true;
       return tool.type === "custom";
     });
-    if (clientTools.length) {
-      payload.tools = clientTools.map((tool: Dict) => ({
-        type: "function",
-        function: {
-          name: tool.name,
-          description: tool.description,
-          parameters: tool.input_schema ?? { type: "object", properties: {} },
-        },
-      }));
-      const choice = mapToolChoice(body.tool_choice);
+    const webTools =
+      options.serverTools === false ? [] : extractWebSearchTools(body);
+    if (clientTools.length || webTools.length) {
+      const taken = collectClientToolNames(body);
+      const serverFunctionNames: string[] = [];
+      for (const tool of webTools) {
+        serverFunctionNames.push(allocateServerFunctionName(tool, taken));
+      }
+      payload.tools = [
+        ...clientTools.map((tool: Dict) => ({
+          type: "function",
+          function: {
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.input_schema ?? { type: "object", properties: {} },
+          },
+        })),
+        ...webTools.map((tool, index) =>
+          toOpenAIFunctionTool(tool, serverFunctionNames[index]),
+        ),
+      ];
+      let choice = mapToolChoice(body.tool_choice);
+      if (body.tool_choice?.type === "tool" && typeof body.tool_choice.name === "string") {
+        const target = body.tool_choice.name;
+        const isClient = clientTools.some((tool: Dict) => tool?.name === target);
+        if (!isClient) {
+          const serverIndex = webTools.findIndex((tool) => tool.name === target);
+          if (serverIndex >= 0) {
+            choice = {
+              type: "function",
+              function: { name: serverFunctionNames[serverIndex]! },
+            };
+          } else if (
+            extractWebSearchTools(body).some((tool) => tool.name === target)
+          ) {
+            choice = undefined;
+          }
+        }
+      }
       if (choice !== undefined) payload.tool_choice = choice;
     }
     if (body.tool_choice?.disable_parallel_tool_use === true) {
@@ -264,6 +344,10 @@ export function anthropicToOpenAI(body: Dict): Dict {
     }
   }
 
+  // Anthropic-only extensions (e.g. `safeguards`, including unknown nested
+  // keys) are accepted but never copied to the OpenAI payload. Server-side
+  // safeguard execution requires a native Anthropic upstream; the native path
+  // forwards the request and response contract unchanged.
   applyThinkingHint(body, payload);
 
   return payload;

@@ -91,7 +91,7 @@ function userBlocks(content: unknown): Dict[] {
     }
     if (!isObj(part)) continue;
     if ((part.type === "text" || part.type === "input_text") && typeof part.text === "string") {
-      blocks.push({ type: "text", text: part.text });
+      if (part.text.length > 0) blocks.push({ type: "text", text: part.text });
     } else if (part.type === "image_url") {
       const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url;
       const block = imagePart(url);
@@ -109,7 +109,7 @@ function assistantBlocks(message: Dict): Dict[] {
     for (const part of message.content) {
       if (!isObj(part)) continue;
       if ((part.type === "text" || part.type === "output_text") && typeof part.text === "string") {
-        blocks.push({ type: "text", text: part.text });
+        if (part.text.length > 0) blocks.push({ type: "text", text: part.text });
       }
     }
   } else if (message.content != null) {
@@ -212,10 +212,9 @@ export function openaiToAnthropicRequest(body: any): any {
 
     if (role === "assistant") {
       const blocks = assistantBlocks(message);
-      messages.push({
-        role: "assistant",
-        content: blocks.length ? blocks : [{ type: "text", text: "" }],
-      });
+      if (blocks.length) {
+        messages.push({ role: "assistant", content: blocks });
+      }
       continue;
     }
 
@@ -234,7 +233,7 @@ export function openaiToAnthropicRequest(body: any): any {
     const target: Role = "user";
     messages.push({
       role: target,
-      content: blocks.length ? blocks : [{ type: "text", text: "" }],
+      content: blocks.length ? blocks : [{ type: "text", text: "(empty message)" }],
     });
   }
 
@@ -248,6 +247,8 @@ export function openaiToAnthropicRequest(body: any): any {
   if (typeof source.max_tokens === "number") out.max_tokens = source.max_tokens;
   else if (typeof source.max_completion_tokens === "number") {
     out.max_tokens = source.max_completion_tokens;
+  } else {
+    out.max_tokens = 4096;
   }
   if (typeof source.temperature === "number") out.temperature = source.temperature;
   if (typeof source.top_p === "number") out.top_p = source.top_p;

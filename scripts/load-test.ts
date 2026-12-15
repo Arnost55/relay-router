@@ -183,6 +183,14 @@ async function main(): Promise<void> {
     for (const [label, count] of top) {
       console.log(`  ${count}x ${label}`);
     }
+    if ([...errors.keys()].some((label) => label.startsWith("HTTP 404"))) {
+      console.log("");
+      console.log(
+        "hint: HTTP 404 usually means the model does not exist on this install. " +
+          "List available slugs with GET /v1/models and pass --model=<slug> " +
+          "(or set MODEL). Flags: --base-url, --key, --model, --concurrency, --duration.",
+      );
+    }
   }
 
   process.exit(failed > 0 ? 1 : 0);

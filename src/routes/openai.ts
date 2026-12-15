@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { apiKeyAuth } from "../auth";
 import { executeMessages } from "../core";
+import { checkRateLimitShared } from "../limits";
 import {
   anthropicSseToOpenAIChunks,
   anthropicToOpenAIChat,
@@ -29,6 +30,26 @@ function badRequest(message: string, code = "invalid_request_error"): Response {
   return Response.json(
     { error: { message, type: "invalid_request_error", code } },
     { status: 400, headers: { "content-type": "application/json" } },
+  );
+}
+
+async function rateLimited(c: Context): Promise<Response | null> {
+  const auth = c.get("auth");
+  const result = await checkRateLimitShared(auth?.id ?? "anonymous");
+  if (result.ok) return null;
+  const retryAfter = String(result.retryAfter ?? 60);
+  return Response.json(
+    {
+      error: {
+        message: "rate limit exceeded",
+        type: "rate_limit_error",
+        code: "rate_limit_error",
+      },
+    },
+    {
+      status: 429,
+      headers: { "content-type": "application/json", "retry-after": retryAfter },
+    },
   );
 }
 
@@ -73,7 +94,13 @@ function openAIStream(
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       let buffer = "";
-      const emit = (frame: string) => controller.enqueue(encoder.encode(frame));
+      const emit = (frame: string) => {
+        try {
+          controller.enqueue(encoder.encode(frame));
+        } catch {
+          /* stream was cancelled */
+        }
+      };
 
       const process = (raw: string) => {
         let event = "";
@@ -99,14 +126,17 @@ function openAIStream(
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-          buffer += decoder.decode(value, { stream: true });
+          buffer = (buffer + decoder.decode(value, { stream: true })).replace(
+            /\r\n/g,
+            "\n",
+          );
           let idx: number;
           while ((idx = buffer.indexOf("\n\n")) >= 0) {
             process(buffer.slice(0, idx));
             buffer = buffer.slice(idx + 2);
           }
         }
-        buffer += decoder.decode();
+        buffer = (buffer + decoder.decode()).replace(/\r\n/g, "\n");
         if (buffer.trim()) process(buffer);
       } catch (err) {
         emit(
@@ -158,15 +188,20 @@ openai.post("/chat/completions", async (c) => {
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
     return badRequest("messages must be a non-empty array", "messages_required");
   }
+  const limited = await rateLimited(c);
+  if (limited) return limited;
 
   const model = body.model;
   const anthropicBody = openaiToAnthropicRequest(body);
 
+  const requestId =
+    c.get("requestId") || c.req.header("x-request-id") || crypto.randomUUID();
   const response = await executeMessages(anthropicBody, {
     path: "/v1/chat/completions",
     headers: forwardAnthropicHeaders(c),
     signal: c.req.raw.signal,
     clientKey: c.get("auth"),
+    requestId,
   });
 
   if (body.stream !== true) {

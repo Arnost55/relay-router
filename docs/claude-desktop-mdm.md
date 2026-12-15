@@ -10,13 +10,19 @@ configuration. It complements [planned-features.md](./planned-features.md).
   `/v1/messages` and `/v1/models`.
 - Use HTTPS in production. Loopback (`http://127.0.0.1:4000`) is fine for local
   testing only.
-- `inferenceGatewayAuthScheme` is `"bearer"` or `"x-api-key"`. Interactive and
-  OIDC credential kinds always use Bearer.
+- `inferenceGatewayAuthScheme` (`"bearer"` default, or `"x-api-key"`) applies
+  to `static` and `helper-script`. Interactive and external-idp credential
+  kinds always send Bearer.
 - Set `deploymentMode: "3p"` and `disableDeploymentModeChooser: true` so users
   cannot fall back to Anthropic-hosted accounts.
 - Enable model exposure in Relay (**Settings → Claude Desktop models**) so
-  non-Claude models appear as `claude-*` IDs. Set the alias family tier if
-  sub-agents should resolve tier requests to custom models.
+  non-Claude models appear as `claude-<tier>--<hash>` IDs. Set the alias family
+  tier if sub-agents should resolve tier requests to custom models.
+
+Valid `inferenceCredentialKind` values for the `gateway` provider in Claude
+Desktop 19.x: `static`, `helper-script`, `interactive`, `external-idp`
+(`vendor-profile` and `workforce` belong to other providers). Older names such
+as `api-key` and `oidc` are not accepted.
 
 ## Credential kinds
 
@@ -29,7 +35,7 @@ Best for bootstrap, evaluation, or a single shared team key.
   "inferenceProvider": "gateway",
   "inferenceGatewayBaseUrl": "https://relay.example.com",
   "inferenceGatewayAuthScheme": "x-api-key",
-  "inferenceCredentialKind": "api-key",
+  "inferenceCredentialKind": "static",
   "inferenceGatewayApiKey": "sk-relay-…"
 }
 ```
@@ -49,17 +55,46 @@ The helper runs on the endpoint and prints a Relay client key.
   "inferenceGatewayBaseUrl": "https://relay.example.com",
   "inferenceGatewayAuthScheme": "bearer",
   "inferenceCredentialKind": "helper-script",
-  "inferenceCredentialHelper": "C:\\Program Files\\Relay\\credential-helper.ts",
-  "inferenceCredentialHelperTtlSec": 3600
+  "inferenceCredentialHelper": "C:\\Program Files\\Relay\\scripts\\credential-helper.cmd",
+  "inferenceCredentialHelperArgs": ["--json"],
+  "inferenceCredentialHelperTtlSec": 3600,
+  "inferenceCredentialHelperTimeoutSec": 60
 }
 ```
 
-Point the helper at `scripts/credential-helper.ts` in this repo (or a packaged
-copy). It reads `RELAY_CLIENT_KEY` or `RELAY_CLIENT_KEY_FILE` and can emit the
-`{"token":"…","headers":{}}` form with `--json`. `CLAUDE_HELPER_CONTEXT` is set
-by Desktop to `interactive`, `mid-session-refresh`, `setup-test`,
-`scheduled-task`, or `background`; the helper should exit non-zero when no
-credential is available. Diagnostics must go to stderr only.
+Optional keys: `inferenceCredentialHelperWindows` overrides the path on
+Windows, `inferenceCredentialHelperArgs` passes argv entries to the helper,
+and `inferenceCredentialHelperTimeoutSec` bounds each helper run (60 s default).
+
+Point `inferenceCredentialHelper` at the executable wrapper next to
+`scripts/credential-helper.ts` (or a packaged copy):
+
+- macOS/Linux: `scripts/credential-helper.sh` — POSIX sh wrapper that runs
+  `exec bun "<dir>/credential-helper.ts" "$@"` (`chmod +x` after copying).
+- Windows: `scripts/credential-helper.cmd` — batch wrapper that runs
+  `bun "%~dp0credential-helper.ts" %*`.
+- If your managed profile supports arguments, pass them via
+  `inferenceCredentialHelperArgs` (for example `["--json"]`).
+
+Do not point it at the bare `.ts` file: Desktop spawns the path directly, so it
+is not executable on macOS/Linux and cannot be spawned on Windows.
+
+**Output contract:** the helper must print only the credential to stdout — a
+bare token or JSON `{"token":"…","headers":{}}` (headers is an optional object
+of string values). Any extra stdout lines or non-JSON noise fail parsing; write
+diagnostics to stderr and exit non-zero on failure. The `.cmd` + `--json` form
+is verified against Claude Desktop 19.9903.1 on Windows.
+
+**Provision the credential on the endpoint.** The helper reads the Relay client
+key from `RELAY_CLIENT_KEY` or from a file path in `RELAY_CLIENT_KEY_FILE`
+(first non-empty wins). Set one of them in the endpoint environment via your
+MDM profile, launchd/systemd unit, or machine/system environment variables. If
+neither is set, the helper writes an error to stderr, prints nothing to stdout,
+and exits non-zero so Desktop surfaces the failure. `--json` emits the
+`{"token":"…","headers":{}}` form; stdout must contain only the credential and
+diagnostics must go to stderr only. `CLAUDE_HELPER_CONTEXT` is set by Desktop to
+`interactive`, `mid-session-refresh`, `setup-test`, `scheduled-task`, or
+`background`.
 
 ### 3. Identity-provider sign-in (OIDC)
 
@@ -71,11 +106,26 @@ policies.
 {
   "inferenceProvider": "gateway",
   "inferenceGatewayBaseUrl": "https://relay.example.com",
-  "inferenceGatewayAuthScheme": "bearer",
-  "inferenceCredentialKind": "oidc",
-  "inferenceGatewayOidc": "{\"clientId\":\"<desktop-public-client-id>\",\"issuer\":\"https://idp.example.com\",\"scopes\":\"openid profile email offline_access\"}"
+  "inferenceCredentialKind": "external-idp",
+  "inferenceIdpOidc": {
+    "clientId": "<desktop-public-client-id>",
+    "issuer": "https://idp.example.com",
+    "scopes": "openid profile email offline_access"
+  },
+  "inferenceIdpAuthFlow": "browser"
 }
 ```
+
+`inferenceIdpOidc` accepts `clientId`, `issuer` (or explicit
+`authorizationUrl` + `tokenUrl`), optional `scopes`, `bearerTokenType`
+(`"id_token"` default or `"access_token"`), and
+`additionalRedirectReferrerHosts`. Claude Desktop requires **HTTPS** for the
+IdP issuer/authorization/token endpoints — loopback `http://127.0.0.1:…` IdPs
+are rejected with `inferenceGatewayOidc / inferenceIdpOidc endpoints must be
+https`, even though the Relay dashboard's own SSO login accepts loopback HTTP
+for local testing. The legacy `inferenceCredentialKind: "interactive"` +
+`inferenceGatewayOidc` shape is read as `external-idp` for backwards
+compatibility, but `external-idp` + `inferenceIdpOidc` is the current form.
 
 Relay requirements:
 
@@ -105,27 +155,29 @@ Desktop runs RFC 8628 against Relay:
 {
   "inferenceProvider": "gateway",
   "inferenceGatewayBaseUrl": "https://relay.example.com",
-  "inferenceGatewayAuthScheme": "bearer",
   "inferenceCredentialKind": "interactive"
 }
 ```
 
-1. Desktop posts to `/oauth/device_authorization` and shows the user code.
-2. The user opens `<PUBLIC_URL>/device`, signs in with the master key or SSO
-   admin, and approves the code.
+1. Desktop fetches `/.well-known/oauth-authorization-server` from the gateway
+   origin, posts to `/oauth/device_authorization`, and opens the system browser
+   at `<PUBLIC_URL>/device?user_code=…`.
+2. The user signs in with the master key or an SSO admin session and approves
+   the code.
 3. Desktop polls `/oauth/token` and receives a Relay client key (1 h) plus a
    refresh token (30 d). Refresh rotates and revokes the previous key.
 4. Set `PUBLIC_URL` behind a proxy so verification links and discovery metadata
    use the public origin.
 
-Device state is in memory (single instance). Restarting Relay cancels pending
-logins; issued keys persist in SQLite until revoked.
+Do not set `inferenceGatewayAuthScheme` for this kind: interactive sign-in
+always uses Bearer. Device state is in memory (single instance). Restarting
+Relay cancels pending logins; issued keys persist in SQLite until revoked.
 
 ## Session and model settings
 
 ```json
 {
-  "inferenceModels": ["claude-sonnet-4-5", "claude-glm-4-6"],
+  "inferenceModels": ["claude-sonnet-4-5", "claude-sonnet--539581ed"],
   "inferenceStreamIdleTimeoutSec": 120,
   "inferenceSessionLifetimeSec": 28800,
   "inferenceCredentialHelperTtlSec": 3600
@@ -133,11 +185,49 @@ logins; issued keys persist in SQLite until revoked.
 ```
 
 - `inferenceModels` should list the public IDs returned by `GET /v1/models`
-  (the Claude-normalized aliases when exposure is enabled).
+  (the Claude-normalized aliases when exposure is enabled, e.g.
+  `claude-sonnet--539581ed` for `glm-4.6`).
+- Claude Desktop's managed-profile validator rejects gateway model names that
+  contain competitor brand tokens (`glm`, `qwen`, `deepseek`, `gpt`, `gemini`,
+  `kimi`, `minimax`, …), so aliases are generated as
+  `claude-<tier>--<short-hash>` without the brand. Always copy IDs from
+  `GET /v1/models` rather than hand-writing `claude-<slug>` names.
 - `inferenceStreamIdleTimeoutSec` should be below Relay's
   `UPSTREAM_TIMEOUT_MS` and any proxy idle timeout.
 - `inferenceSessionLifetimeSec` controls how long Desktop keeps a session
   before re-authenticating.
+
+## Test connection behavior
+
+The dashboard's **Test connection** button (provider add/edit form) and
+`POST /admin/providers/test` run the same probe against a saved provider or
+unsaved form values:
+
+1. **Model list first.** Relay calls the provider's `GET {base_url}/models`
+   (Ollama falls back to `/api/tags`) to count models. Most providers —
+   Command Code included — serve `/models` publicly, so a successful list does
+   **not** prove the key works.
+2. **Real inference probe.** Relay then sends a minimal authenticated inference
+   request with a bogus model (`__router_auth_probe__`, `max_tokens: 1`, one
+   `"ping"` message): `POST {base_url}/messages` for `anthropic` and
+   `commandcode` providers (adding `anthropic-version: 2023-06-01` if absent),
+   `POST {base_url}/chat/completions` for OpenAI-compatible providers. `ollama`
+   providers and providers with no configured key skip this step. The request
+   times out after 8 seconds.
+3. **Verdict.** HTTP 401 from the probe fails with
+   `API key rejected (HTTP 401)` (optionally followed by a truncated upstream
+   message); HTTP 403 fails with `provider rejected the request (HTTP 403)`.
+   Any other status — 400/404 included — means the key was accepted and only
+   the fake model was rejected, so the probe reports `ok: true`.
+
+The result is `{ ok, modelCount, error?, latencyMs }`; stored keys are never
+returned or echoed (provider listings expose only `has_key` / `key_hint`).
+When probing a **saved** provider, `base_url` is authoritative: passing a
+different `base_url` is rejected with
+`base_url cannot be changed when testing a saved provider`, so a stored
+credential is never sent to a caller-chosen URL. A non-empty `api_key` in the
+request is used for the probe; otherwise a saved provider's stored key is
+used.
 
 ## What the gateway cannot do
 
@@ -145,10 +235,19 @@ logins; issued keys persist in SQLite until revoked.
   Claude Desktop's `managedMcpServers`, org plugins, or user extensions. A
   plain custom gateway does not deliver `managed/settings`. Per-MCP-server
   `headersHelper` is separate from the inference credential helper.
-- **Server-side tools** such as `web_search` require an upstream that supports
-  them. Relay forwards tool definitions and `anthropic-beta` headers verbatim to
-  Anthropic-native upstreams; OpenAI-compatible upstreams get translated tool
-  definitions and cannot execute Anthropic server-side tools.
+- **Server-side tools** such as `web_search`: native Anthropic upstreams execute
+  them unchanged (server tool definitions, `safeguards`, `safeguard_results`,
+  and `anthropic-beta` headers pass through). For OpenAI-compatible upstreams,
+  Relay executes `web_search` itself when a search backend is configured
+  (`WEB_SEARCH_PROVIDER=auto|brave|tavily|custom|none`, default `auto` picks
+  `custom` when `WEB_SEARCH_ENDPOINT` is set, else `brave`, else `tavily`, else
+  `none`; `BRAVE_SEARCH_API_KEY`, `TAVILY_API_KEY`, or `WEB_SEARCH_ENDPOINT` +
+  `WEB_SEARCH_API_KEY`) and emits
+  `server_tool_use` / `web_search_tool_result` blocks; without a backend it
+  returns a `web_search_tool_result_error` (`unavailable`). Other server tools
+  (e.g. `web_fetch`, code execution) and server-side `safeguards` execution on
+  translated upstreams still require an Anthropic-native upstream or a remote
+  MCP connector.
 - **Push settings** to clients: use MDM or the Claude Admin Console; Relay
   cannot push desktop configuration.
 
@@ -162,6 +261,9 @@ logins; issued keys persist in SQLite until revoked.
       (expect filtered models) and an admin group (expect dashboard access).
 - [ ] Per-group budgets set; verify 402 `billing_error` behavior.
 - [ ] Static/helper keys have explicit `allowed_models` globs and expiry.
+- [ ] Helper-script deployments: the wrapper (`credential-helper.sh` / `.cmd`)
+      is present at the configured path and executable, and `RELAY_CLIENT_KEY`
+      or `RELAY_CLIENT_KEY_FILE` is provisioned on every endpoint.
 - [ ] MDM profile deployed with `deploymentMode: "3p"` and
       `disableDeploymentModeChooser: true`.
 - [ ] Logs and `/metrics` scraping enabled with `LOG_RETENTION_DAYS` set.

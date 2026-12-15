@@ -24,6 +24,8 @@ let providerId = "";
 let pendingNonce = "";
 let pendingChallenge = "";
 let pendingGroups: string[] = ["relay-admins"];
+let pendingEmail: string | null = "ada@acme.test";
+let pendingOid: string | null = null;
 
 function cookieValue(res: Response, name: string): string {
   const raw = res.headers.get("set-cookie") || "";
@@ -146,7 +148,8 @@ beforeAll(async () => {
           aud: "relay-dashboard",
           nonce: pendingNonce,
           groups: pendingGroups,
-          email: "ada@acme.test",
+          email: pendingEmail === null ? undefined : pendingEmail,
+          ...(pendingOid ? { oid: pendingOid } : {}),
         });
         return Response.json({
           id_token: idToken,
@@ -402,6 +405,56 @@ describe("OIDC authentication", () => {
     expect(row.principal_email).toBe("attr@acme.test");
     expect(JSON.parse(row.principal_groups)).toEqual(["eng"]);
     expect(row.policy_name).toBe("eng");
+  });
+
+  test("prefers immutable Entra oid claim and falls back to sub", async () => {
+    await configureOidc([
+      { name: "eng", groups: ["eng"], allowed_models: ["claude-*"] },
+    ]);
+    const withOid = await mint({
+      oid: "entra-oid-123",
+      sub: "pairwise-sub-1",
+      groups: ["eng"],
+      email: "oid@acme.test",
+    });
+    const response = await app.request("/v1/messages", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${withOid}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-mock",
+        max_tokens: 16,
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    });
+    expect(response.status).toBe(200);
+
+    const logs = (await (
+      await app.request("/admin/logs?limit=20&model=claude-sonnet-mock", {
+        headers: master,
+      })
+    ).json()) as any;
+    const row = logs.logs.find(
+      (log: any) => log.key_id === "oidc:entra-oid-123",
+    );
+    expect(row).toBeDefined();
+    expect(row.principal_sub).toBe("entra-oid-123");
+    expect(row.principal_email).toBe("oid@acme.test");
+    expect(row.policy_name).toBe("eng");
+    expect(
+      logs.logs.some((log: any) => log.key_id === "oidc:pairwise-sub-1"),
+    ).toBe(false);
+
+    const withoutOid = await mint({
+      sub: "pairwise-sub-2",
+      groups: ["eng"],
+    });
+    const verified = await verifyOidcToken(withoutOid);
+    expect(verified.subject).toBe("pairwise-sub-2");
+    const verifiedWithOid = await verifyOidcToken(withOid);
+    expect(verifiedWithOid.subject).toBe("entra-oid-123");
   });
 
   test("deny_models globs override allowed_models", async () => {
@@ -737,6 +790,44 @@ describe("OIDC authentication", () => {
     );
     expect(callback.status).toBe(403);
     expect(cookieValue(callback, "rc_session")).toBe("");
+  });
+
+  test("dashboard login falls back to the derived subject (oid) when email is absent", async () => {
+    await configureOidc([
+      {
+        name: "admins",
+        groups: ["relay-admins"],
+        allowed_models: ["*"],
+        admin: true,
+      },
+    ]);
+    pendingGroups = ["relay-admins"];
+    pendingEmail = null;
+    pendingOid = "entra-oid-777";
+    try {
+      const login = await app.request("/admin/oidc/login", {
+        redirect: "manual",
+      });
+      const loginCookie = cookieValue(login, "rc_oidc_state");
+      const location = new URL(login.headers.get("location")!);
+      pendingNonce = location.searchParams.get("nonce")!;
+      pendingChallenge = location.searchParams.get("code_challenge")!;
+      const state = location.searchParams.get("state")!;
+      const callback = await app.request(
+        `/admin/oidc/callback?code=test-code&state=${encodeURIComponent(state)}`,
+        { redirect: "manual", headers: { cookie: loginCookie } },
+      );
+      expect(callback.status).toBe(302);
+      const cookie = cookieValue(callback, "rc_session");
+      const me = await app.request("/admin/me", { headers: { cookie } });
+      expect(me.status).toBe(200);
+      const meBody = (await me.json()) as any;
+      expect(meBody.principal.email).toBe("entra-oid-777");
+      expect(meBody.principal.email).not.toBe("user-1");
+    } finally {
+      pendingEmail = "ada@acme.test";
+      pendingOid = null;
+    }
   });
 
   test("dashboard OIDC callback rejects unknown state", async () => {

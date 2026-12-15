@@ -1,4 +1,5 @@
 import { createApiKey, resolveApiKey, revokeApiKey } from "./keys";
+import { resolveOidcAccess } from "./policies";
 
 export interface DeviceGrant {
   sub: string;
@@ -6,6 +7,13 @@ export interface DeviceGrant {
   email?: string;
   groups: string[];
   allowedModels: string[];
+  /** Deny globs from the approving principal's OIDC policy (always win). */
+  deniedModels?: string[];
+  /** Budget from the approving principal's OIDC policy (0 = unlimited). */
+  budgetUsd?: number;
+  budgetPeriod?: string;
+  /** Who approved the grant; set by the approve route, inferred when absent. */
+  grantedBy?: "master" | "oidc";
   scope: "inference" | "admin";
 }
 
@@ -24,10 +32,14 @@ interface RefreshRecord {
   grant: DeviceGrant;
   keyId: string;
   expiresAt: number;
+  /** Original grant time; preserved across rotations for the absolute family cap. */
+  grantedAt: number;
 }
 
 const DEVICE_TTL_MS = 10 * 60 * 1000;
 const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** Absolute lifetime of a refresh family, regardless of rotations. */
+const REFRESH_FAMILY_LIFETIME_MS = REFRESH_TTL_MS;
 const TOKEN_TTL_SECONDS = 3600;
 const DEFAULT_INTERVAL = 5;
 const MAX_DEVICES = 10_000;
@@ -71,11 +83,20 @@ function normalizeUserCode(code: string): string {
 }
 
 function generateUserCode(): string {
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
+  const alphabet = USER_CODE_ALPHABET;
+  const length = alphabet.length;
+  // Rejection sampling: 256 is not a multiple of 40, so discard bytes above
+  // the largest multiple to keep every character uniformly distributed.
+  const limit = 256 - (256 % length);
   let raw = "";
-  for (const byte of bytes) {
-    raw += USER_CODE_ALPHABET[byte % USER_CODE_ALPHABET.length]!;
+  while (raw.length < 8) {
+    const bytes = new Uint8Array(8);
+    crypto.getRandomValues(bytes);
+    for (const byte of bytes) {
+      if (byte >= limit) continue;
+      raw += alphabet[byte % length]!;
+      if (raw.length === 8) break;
+    }
   }
   return `${raw.slice(0, 4)}-${raw.slice(4)}`;
 }
@@ -103,6 +124,16 @@ function cleanup(): void {
   for (const [id, expiresAt] of issuedKeyIds) {
     if (expiresAt > now) break;
     issuedKeyIds.delete(id);
+  }
+  // Prefer evicting pending requests; approved-but-uncollected records are
+  // worth keeping since the client is about to redeem them.
+  if (devices.size > MAX_DEVICES) {
+    for (const [hash, record] of devices) {
+      if (devices.size <= MAX_DEVICES) break;
+      if (record.status !== "pending") continue;
+      userCodes.delete(normalizeUserCode(record.userCode));
+      devices.delete(hash);
+    }
   }
   while (devices.size > MAX_DEVICES) {
     const first = devices.keys().next().value;
@@ -207,6 +238,12 @@ export function denyDevice(userCode: string): void {
   const hash = userCodes.get(normalizeUserCode(userCode));
   const record = hash ? devices.get(hash) : undefined;
   if (!record) throw new DeviceFlowError("expired_token", "unknown or expired user code");
+  if (record.expiresAt <= Date.now()) {
+    throw new DeviceFlowError("expired_token", "user code expired");
+  }
+  if (record.status === "approved") {
+    throw new DeviceFlowError("invalid_grant", "device request already approved");
+  }
   record.status = "denied";
   record.grant = undefined;
 }
@@ -219,12 +256,15 @@ interface TokenPayload {
   scope: string;
 }
 
-function issueTokens(grant: DeviceGrant): TokenPayload {
+function issueTokens(grant: DeviceGrant, grantedAt = Date.now()): TokenPayload {
   const name = grant.email || grant.name || grant.sub || "Device session";
   const { secret, key } = createApiKey({
     name,
     scope: grant.scope,
     allowedModels: grant.allowedModels,
+    deniedModels: grant.deniedModels,
+    budgetUsd: grant.budgetUsd,
+    budgetPeriod: grant.budgetPeriod,
     expiresAt: new Date(Date.now() + TOKEN_TTL_SECONDS * 1000).toISOString(),
   });
 
@@ -234,6 +274,7 @@ function issueTokens(grant: DeviceGrant): TokenPayload {
     grant,
     keyId: key.id,
     expiresAt: Date.now() + REFRESH_TTL_MS,
+    grantedAt,
   });
 
   return {
@@ -284,13 +325,52 @@ export function pollDeviceToken(deviceCode: string): TokenPayload {
   return issueTokens(grant);
 }
 
+/**
+ * OIDC-derived grants re-evaluate the stored policy on every refresh (claims
+ * are the ones captured at approval; IdP-side group removal takes effect when
+ * the refresh family's absolute lifetime ends). Master-key device grants are
+ * approved by the master key and stay unrestricted.
+ */
+function isOidcDerivedGrant(grant: DeviceGrant): boolean {
+  if (grant.grantedBy) return grant.grantedBy === "oidc";
+  if (grant.sub === "admin" || grant.sub === "master") return false;
+  return (grant.groups ?? []).length > 0 || !!grant.email;
+}
+
 export function refreshAccessToken(refreshToken: string): TokenPayload {
   cleanup();
   const hash = hashToken(refreshToken);
   const record = refreshes.get(hash);
-  if (!record || record.expiresAt <= Date.now()) {
+  const now = Date.now();
+  if (
+    !record ||
+    record.expiresAt <= now ||
+    record.grantedAt + REFRESH_FAMILY_LIFETIME_MS <= now
+  ) {
     if (record) refreshes.delete(hash);
     throw new DeviceFlowError("invalid_grant", "invalid or expired refresh_token");
+  }
+  let grant = record.grant;
+  if (isOidcDerivedGrant(grant)) {
+    const access = resolveOidcAccess(grant.groups, grant.email);
+    if (!access.matched) {
+      // The policy was deleted or no longer matches the captured claims.
+      refreshes.delete(hash);
+      issuedKeyIds.delete(record.keyId);
+      try {
+        revokeApiKey(record.keyId);
+      } catch {
+        /* ignore */
+      }
+      throw new DeviceFlowError("invalid_grant", "OIDC policy no longer grants access");
+    }
+    grant = {
+      ...grant,
+      allowedModels: access.allowedModels,
+      deniedModels: access.deniedModels,
+      budgetUsd: access.budgetUsd,
+      budgetPeriod: access.budgetPeriod,
+    };
   }
   refreshes.delete(hash);
   issuedKeyIds.delete(record.keyId);
@@ -299,7 +379,7 @@ export function refreshAccessToken(refreshToken: string): TokenPayload {
   } catch {
     /* ignore */
   }
-  return issueTokens(record.grant);
+  return issueTokens(grant, record.grantedAt);
 }
 
 export function revokeToken(token: string): boolean {

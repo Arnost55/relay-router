@@ -77,6 +77,7 @@ import {
 } from "../oidc-login";
 import { revokeAllDeviceTokens } from "../device-flow";
 import {
+  clientIp,
   isSecureCookieEnabled,
   loginBlocked,
   recordLoginFailure,
@@ -85,15 +86,6 @@ import {
 import type { Provider } from "../types";
 
 export const admin = new Hono();
-
-function clientIp(c: any): string {
-  if ((process.env.TRUST_PROXY || "").trim() !== "1") return "unknown";
-  return (
-    c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
-    c.req.header("x-real-ip") ||
-    "unknown"
-  );
-}
 
 /* -------------------------------------------------------------------------- */
 /* Login / logout (no auth)                                                   */
@@ -147,7 +139,7 @@ admin.post("/login", async (c) => {
     sameSite: "Lax",
     path: "/",
     maxAge: 60 * 60 * 24 * 7,
-    secure: isSecureCookieEnabled(),
+    secure: isSecureCookieEnabled(c),
   });
   return c.json({ ok: true });
 });
@@ -185,7 +177,7 @@ admin.get("/oidc/login", async (c) => {
       sameSite: "Lax",
       path: "/",
       maxAge: 600,
-      secure: isSecureCookieEnabled(),
+      secure: isSecureCookieEnabled(c),
     });
     return c.redirect(url, 302);
   } catch (error) {
@@ -245,7 +237,7 @@ admin.get("/oidc/callback", async (c) => {
       sameSite: "Lax",
       path: "/",
       maxAge: 8 * 60 * 60,
-      secure: isSecureCookieEnabled(),
+      secure: isSecureCookieEnabled(c),
     });
     insertAudit({
       event: "oidc.login",
@@ -420,28 +412,50 @@ admin.delete("/providers/keys/:keyId", (c) => {
   return c.json({ ok: true });
 });
 
-function providerForProbe(body: Record<string, any>): Provider {
+function providerForProbe(
+  body: Record<string, any>,
+): { provider: Provider } | { error: string } {
   const existing = body.id ? getProvider(String(body.id)) : null;
   const type = PROVIDER_TYPES.includes(body.type as Provider["type"])
     ? (body.type as Provider["type"])
     : (existing?.type ?? "openai");
-  return {
-    id: existing?.id ?? "probe",
-    name:
-      typeof body.name === "string" && body.name.trim()
-        ? body.name.trim()
-        : (existing?.name ?? "probe"),
-    type,
-    base_url: String(body.base_url ?? existing?.base_url ?? "")
+
+  let baseUrl: string;
+  if (existing) {
+    const savedBase = existing.base_url.trim().replace(/\/+$/, "");
+    const requestedBase =
+      typeof body.base_url === "string"
+        ? body.base_url.trim().replace(/\/+$/, "")
+        : "";
+    // Never allow a saved provider's stored credential to be sent to a
+    // caller-chosen URL. The saved base_url is authoritative for saved probes.
+    if (requestedBase && requestedBase.toLowerCase() !== savedBase.toLowerCase()) {
+      return { error: "base_url cannot be changed when testing a saved provider" };
+    }
+    baseUrl = savedBase;
+  } else {
+    baseUrl = String(body.base_url ?? "")
       .trim()
-      .replace(/\/+$/, ""),
-    api_key:
-      typeof body.api_key === "string" && body.api_key.trim()
-        ? body.api_key.trim()
-        : (existing?.api_key ?? ""),
-    enabled: 1,
-    priority: existing?.priority ?? 100,
-    created_at: existing?.created_at ?? new Date().toISOString(),
+      .replace(/\/+$/, "");
+  }
+
+  return {
+    provider: {
+      id: existing?.id ?? "probe",
+      name:
+        typeof body.name === "string" && body.name.trim()
+          ? body.name.trim()
+          : (existing?.name ?? "probe"),
+      type,
+      base_url: baseUrl,
+      api_key:
+        typeof body.api_key === "string" && body.api_key.trim()
+          ? body.api_key.trim()
+          : (existing?.api_key ?? ""),
+      enabled: 1,
+      priority: existing?.priority ?? 100,
+      created_at: existing?.created_at ?? new Date().toISOString(),
+    },
   };
 }
 
@@ -454,7 +468,11 @@ admin.post("/providers/test", async (c) => {
   if (!body || (!body.base_url && !body.id)) {
     return c.json({ error: { message: "base_url or id is required" } }, 400);
   }
-  const provider = providerForProbe(body);
+  const resolved = providerForProbe(body);
+  if ("error" in resolved) {
+    return c.json({ error: { message: resolved.error } }, 400);
+  }
+  const provider = resolved.provider;
   if (!provider.base_url) {
     return c.json({ error: { message: "base_url is required" } }, 400);
   }
@@ -759,7 +777,10 @@ function parseLogQuery(c: any, defaultLimit = 100): LogQuery {
 }
 
 function csvCell(value: unknown): string {
-  const text = value == null ? "" : String(value);
+  let text = value == null ? "" : String(value);
+  // Neutralize spreadsheet formulas (Excel/LibreOffice execute cells starting
+  // with these characters unless prefixed with a literal quote).
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
@@ -801,33 +822,112 @@ admin.get("/logs/export.csv", (c) => {
   return c.body(csv);
 });
 
+const MAX_LOG_STREAMS = 50;
+interface LogStreamHandle {
+  closed: boolean;
+  wake: (() => void) | null;
+  abort: (() => void) | null;
+}
+const logStreamHandles = new Set<LogStreamHandle>();
+
+/** Terminate every active `/admin/logs/stream` SSE connection (graceful shutdown). */
+export function closeLogStreams(): void {
+  for (const handle of [...logStreamHandles]) {
+    handle.closed = true;
+    handle.wake?.();
+    try {
+      handle.abort?.();
+    } catch {
+      /* ignore */
+    }
+  }
+  logStreamHandles.clear();
+}
+
+export function activeLogStreamCount(): number {
+  return logStreamHandles.size;
+}
+
 admin.get("/logs/stream", (c) => {
+  if (logStreamHandles.size >= MAX_LOG_STREAMS) {
+    return c.json({ error: { message: "too many open log streams" } }, 503);
+  }
   const afterParam = Number(c.req.query("after"));
   let lastId =
     Number.isFinite(afterParam) && afterParam > 0 ? afterParam : maxLogId();
 
-  return streamSSE(c, async (stream) => {
-    let closed = false;
-    stream.onAbort(() => {
-      closed = true;
-    });
+  // Register synchronously so a shutdown that races the stream callback still
+  // closes this connection.
+  const handle: LogStreamHandle = { closed: false, wake: null, abort: null };
+  logStreamHandles.add(handle);
 
-    // Keep-alive comment so proxies don't cut the connection.
-    await stream.writeSSE({ event: "ready", data: JSON.stringify({ lastId }) });
+  c.header("cache-control", "no-store");
+  const response = streamSSE(c, async (stream) => {
+    handle.abort = () => stream.abort();
+    if (handle.closed) {
+      logStreamHandles.delete(handle);
+      try {
+        stream.abort();
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+    const stop = () => {
+      handle.closed = true;
+      handle.wake?.();
+    };
+    stream.onAbort(stop);
 
-    while (!closed) {
-      const rows = logsAfter(lastId, 100);
-      for (const row of rows) {
-        lastId = Math.max(lastId, row.id);
-        await stream.writeSSE({
-          event: "log",
-          id: String(row.id),
-          data: JSON.stringify(row),
+    try {
+      // Keep-alive comment so proxies don't cut the connection.
+      await stream.writeSSE({ event: "ready", data: JSON.stringify({ lastId }) });
+
+      while (!handle.closed) {
+        try {
+          const rows = logsAfter(lastId, 100);
+          for (const row of rows) {
+            if (handle.closed) break;
+            lastId = Math.max(lastId, row.id);
+            await stream.writeSSE({
+              event: "log",
+              id: String(row.id),
+              data: JSON.stringify(row),
+            });
+          }
+        } catch (err) {
+          // DB may be closing during shutdown; keep the stream from crashing.
+          console.error(
+            "[router] log stream poll failed:",
+            err instanceof Error ? err.message : err,
+          );
+          handle.closed = true;
+          break;
+        }
+        if (handle.closed) break;
+        await new Promise<void>((resolve) => {
+          if (handle.closed) {
+            resolve();
+            return;
+          }
+          const timer = setTimeout(() => {
+            handle.wake = null;
+            resolve();
+          }, 1500);
+          handle.wake = () => {
+            clearTimeout(timer);
+            handle.wake = null;
+            resolve();
+          };
         });
       }
-      await stream.sleep(1500);
+    } finally {
+      logStreamHandles.delete(handle);
     }
   });
+  // streamSSE sets Cache-Control: no-cache; enforce no-store for log data.
+  response.headers.set("cache-control", "no-store");
+  return response;
 });
 
 admin.get("/logs/:id", (c) => {

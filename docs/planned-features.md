@@ -8,8 +8,7 @@ Scope decisions:
 
 ## Implementation status
 
-- **Done:** E1 helper script · E2 OIDC SSO (API tokens + dashboard PKCE login) · E3 interactive device flow · E4 model discovery metadata · E5 group → model policies (allow/deny/budgets) · E6 per-user keys/sessions/attribution · E7 MDM guide · T1 tool pass-through · O1, O2, O3 (logs + audit + metrics + OTLP traces), O4, O5 · D1–D6 · T3 boundary doc.
-- **Partial / remaining:** T2 actual execution of server-side tools (requires an Anthropic-native upstream or remote MCP; translated upstreams strip server tools).
+- **Done:** E1 helper script · E2 OIDC SSO (API tokens + dashboard PKCE login + immutable `oid` preference) · E3 interactive device flow · E4 model discovery metadata · E5 group → model policies (allow/deny/budgets) · E6 per-user keys/sessions/attribution · E7 MDM guide + Test connection behavior · T1 tool pass-through · T2 server-side tools (native pass-through + gateway-side `web_search` for translated upstreams + Auto-mode safeguards contract) · O1, O2, O3 (logs + audit + metrics + OTLP traces), O4, O5 · D1–D6 · T3 boundary doc.
 - **Not planned:** E8 managed-settings / MCP delivery (would require emulating Anthropic's managed bootstrap surface).
 - **Usage:** [README](../README.md) · **Deployment profiles:** [claude-desktop-mdm.md](./claude-desktop-mdm.md).
 
@@ -22,7 +21,7 @@ Claude Desktop's Gateway settings map to these managed config keys:
 | UI | Key | Status |
 | --- | --- | --- |
 | Inference provider = Gateway | `inferenceProvider: gateway` | Done (server side) |
-| Credential kind | `inferenceCredentialKind` | Done (static, helper, OIDC, interactive) |
+| Credential kind | `inferenceCredentialKind` | Done (static, helper, external-idp, interactive) |
 | Gateway base URL (no `/v1`) | `inferenceGatewayBaseUrl` | Done (documented) |
 | Gateway API key | `inferenceGatewayApiKey` | Done |
 | Gateway auth scheme (`bearer` / `x-api-key`) | `inferenceGatewayAuthScheme` | Done |
@@ -37,19 +36,21 @@ Claude Desktop's Gateway settings map to these managed config keys:
 - Not for MCP: each MCP server has its own `headersHelper`.
 
 ### E2 — Identity-provider sign-in (OIDC) SSO
-**Status:** Done (core) · **Complexity:** medium
+**Status:** Done · **Complexity:** medium
 
 - Desktop is a **public PKCE client** (no client secret) using loopback redirect (`http://127.0.0.1:<port>/callback`).
-- Config is a single JSON string: `inferenceGatewayOidc` / newer `inferenceIdpOidc` (`clientId`, `issuer` without `/.well-known/...`, optional explicit authorize/token URLs, `scopes` default `openid profile email offline_access`, `bearerTokenType` `id_token` default or `access_token`, `resource`, `redirectPort`, `redirectHost`).
+- Config uses `inferenceCredentialKind: "external-idp"` with `inferenceIdpOidc` (`clientId`, `issuer` without `/.well-known/...`, optional explicit authorize/token URLs, `scopes` default `openid profile email offline_access`, `bearerTokenType` `id_token` default or `access_token`, `resource`, `redirectPort`, `redirectHost`). The legacy `inferenceGatewayOidc` key and `"interactive"` + OIDC combination are deprecated aliases read as `external-idp`. Desktop requires HTTPS IdP endpoints (loopback HTTP is rejected).
 - Gateway must:
   - validate JWT signature via JWKS, `iss`, and **`aud`** (without `aud` it accepts any token in the tenant);
-  - key users on immutable claims (`oid` for Entra, `sub` otherwise), never email;
+  - key users on an immutable claim — the verifier prefers the Entra `oid` claim when present and falls back to `sub` (never email), and OIDC API principals (`id`, logs/`key_id=oidc:<subject>`, `principal_sub`, policy budgets) key on that derived subject;
   - read groups from the forwarded token (Desktop passes claims verbatim), map groups → model allow-lists;
   - mint a Relay session/client key (expiring, revocable) and enforce model access server-side.
 - Google Workspace is **not usable** as the IdP here (token endpoint requires a client secret and Desktop sends none). Entra ID, Okta, Keycloak are supported targets.
 - Default-deny for IdP-derived keys: an empty group/allow-list must not mean "all models" (unlike manually created keys).
 
-**Implemented (Steps 2–3):** `src/oidc.ts` (discovery + JWKS cache, RS/ES signature verification via WebCrypto, `iss`/`aud`/`exp`/`nbf`/`nonce`, group/email extraction), `src/policies.ts` (ordered group/domain policies, default-deny sentinel), Bearer-JWT auth on `/v1/*`, `/v1/models` allow-list filtering, Settings → Enterprise SSO UI, audit fields on auth (`oidc.sub`/`email`/`groups`). Dashboard login via `src/oidc-login.ts`: authorization code + PKCE S256, state/nonce with 10-min TTL, server-side code exchange, ID-token verification (audience = clientId), admin-policy gate, "Sign in with SSO" button gated by `/admin/auth-methods`. Remaining: per-user Relay key materialization (E6) and gateway-as-authorization-server for `interactive` (E3).
+**Implemented (Steps 2–3):** `src/oidc.ts` (discovery + JWKS cache, RS/ES signature verification via WebCrypto, `iss`/`aud`/`exp`/`nbf`/`nonce`, group/email extraction), `src/policies.ts` (ordered group/domain policies, default-deny sentinel), Bearer-JWT auth on `/v1/*`, `/v1/models` allow-list filtering, Settings → Enterprise SSO UI, audit fields on auth (`oidc.sub`/`email`/`groups`). Dashboard login via `src/oidc-login.ts`: authorization code + PKCE S256, state/nonce with 10-min TTL, server-side code exchange, ID-token verification (audience = clientId), admin-policy gate, "Sign in with SSO" button gated by `/admin/auth-methods`. Per-user Relay key materialization lives in E6 and gateway-as-authorization-server for `interactive` in E3. The verifier derives the principal subject from `oid` when present, falling back to `sub`; the dashboard login label/fallback uses the same derived subject.
+
+**Migration note (oid principal keying):** principals whose token carries an `oid` claim now key as `oidc:<oid>` instead of `oidc:<sub>` (API auth, logs/`key_id`, `principal_sub`, policy budgets, dashboards). Existing budgets/attribution for those users start fresh under the new ID. Tokens without `sub` remain rejected.
 
 ### E3 — Interactive sign-in (gateway as authorization server)
 **Status:** Done (core) · **Complexity:** large
@@ -81,7 +82,7 @@ Claude filters to IDs containing `claude`/`anthropic` and reads:
 **Status:** Done (core) · **Complexity:** medium
 
 - Ordered policies matching `groups` and/or `email_domain`; each carries `available_models`, denied models, and env/feature flags.
-- Enforce in `/v1/messages` (denied model → `400`) and filter `/v1/models`, not just the UI.
+- Enforce in `/v1/messages` (denied model → `403 permission_error`) and filter `/v1/models`, not just the UI.
 - Empty allow-list denies (for SSO-derived principals); explicit deny globs win over allow.
 - Record `principal_sub`, `email`, `groups` hash, `policy_id`, `key_id` in logs/audit.
 
@@ -94,7 +95,7 @@ Claude filters to IDs containing `claude`/`anthropic` and reads:
 - Rotate/revoke on logout or group change (re-check at refresh).
 - Keep prompt content out of logs; configurable retention.
 
-**Implemented:** device-flow approval mints a scoped Relay key per user (1 h, refresh rotation, bulk revoke via `POST /admin/oauth/revoke-all`); OIDC API principals re-resolve their group policy on every request (group changes take effect immediately), are attributed in logs as `key_id=oidc:<sub>` / `key_name=<email>` plus `principal_sub`/`principal_email`/`principal_groups`/`policy_name`, and can have per-policy budgets. Dashboard OIDC login now creates a per-user server-side session (8 h TTL, hashed token, stored with principal/email/groups/policy), revocable via `DELETE /admin/sessions/:id`, `DELETE /admin/sessions`, or logout; the shared master-derived cookie remains only for master-key login.
+**Implemented:** device-flow approval mints a scoped Relay key per user (1 h, refresh rotation, bulk revoke via `POST /admin/oauth/revoke-all`); OIDC API principals re-resolve their group policy on every request (group changes take effect immediately), are attributed in logs as `key_id=oidc:<subject>` (the derived `oid`/`sub` subject) / `key_name=<email>` plus `principal_sub`/`principal_email`/`principal_groups`/`policy_name`, and can have per-policy budgets. Dashboard OIDC login now creates a per-user server-side session (8 h TTL, hashed token, stored with principal/email/groups/policy), revocable via `DELETE /admin/sessions/:id`, `DELETE /admin/sessions`, or logout; the shared master-derived cookie remains only for master-key login.
 
 ### E7 — MDM / bootstrap deployment guidance
 **Status:** Done · **Complexity:** small (docs)
@@ -102,9 +103,9 @@ Claude filters to IDs containing `claude`/`anthropic` and reads:
 - Document managed keys: `inferenceProvider: gateway`, base URL **without `/v1`** (HTTPS or loopback), credential kind, auth scheme, OIDC JSON string, `inferenceModels`, `inferenceStreamIdleTimeoutSec`, `inferenceSessionLifetimeSec`.
 - `deploymentMode: 3p` + `disableDeploymentModeChooser: true` to prevent fallback.
 - Static gateway key is MDM/bootstrap only (Admin Console cannot store secrets).
-- Document the “Test connection” behavior (real inference probe, may call `/v1/models` first).
+- Document the “Test connection” behavior (real inference probe, may call `/v1/models` first). **Done** — see “Test connection behavior” in [docs/claude-desktop-mdm.md](./claude-desktop-mdm.md).
 
-**Implemented:** [docs/claude-desktop-mdm.md](./claude-desktop-mdm.md) covers static key, helper-script, OIDC, and interactive profiles, base-URL rules, `deploymentMode: "3p"`, session/model settings, IdP/policy setup, MCP/tools boundaries, and a rollout checklist.
+**Implemented:** [docs/claude-desktop-mdm.md](./claude-desktop-mdm.md) covers static key, helper-script, OIDC, and interactive profiles, base-URL rules, `deploymentMode: "3p"`, session/model settings, IdP/policy setup, MCP/tools boundaries, a rollout checklist, and Relay's provider “Test connection” probe behavior.
 
 ### E8 — Managed settings / MCP delivery (optional)
 **Status:** Not planned (unless we choose to emulate a Claude apps gateway) · **Complexity:** large
@@ -128,16 +129,16 @@ Reality check: **the Gateway panel does not define tools/MCP**. The gateway only
 **Verified:** integration test confirms native pass-through forwards `tools` (including `strict`, `defer_loading`, `tool_reference`), `tool_choice` (including `disable_parallel_tool_use`), and all `anthropic-*` headers (including `anthropic-beta`) byte-for-byte. OpenAI-translated upstreams keep tool-call IDs unchanged through `translate.ts`/`stream.ts`.
 
 ### T2 — Server-side tools
-**Status:** Research complete · **Complexity:** medium
+**Status:** Done · **Complexity:** medium
 
-- `web_search` is a server-side tool: the gateway must implement/forward it, or the client uses a built-in `websearch` connector or remote MCP.
+- `web_search` is a server-side tool: native Anthropic upstreams receive it unchanged and execute it themselves.
 - Web Fetch is client-side and can be replaced by an MCP server via `replacesBuiltinTools`.
-- If Auto-mode server checks are enabled: accept `safeguards` (unknown keys included), return `safeguard_results`, pass `anthropic-beta: dangerous-tool-use-2026-09-03`, keep IDs unchanged.
+- If Auto-mode server checks are enabled: accept `safeguards` (unknown keys included), return `safeguard_results`, pass `anthropic-beta: dangerous-tool-use-2026-09-03`, keep IDs unchanged (native Anthropic upstream contract; see below for the translated-upstream boundary).
 
-**Implemented (partial):** native Anthropic pass-through forwards server-side tool entries unchanged; OpenAI-compatible translation now strips server-tool definitions (tools without `input_schema` that are not `type: "custom"`) and keeps client tools and `disable_parallel_tool_use`. Actual server-tool execution (`web_search`, Auto-mode safeguards) still requires an Anthropic-native upstream or a remote MCP connector.
+**Implemented:** native Anthropic pass-through forwards server-side tool entries, `safeguards` (including unknown nested keys), `anthropic-*` beta headers, response `safeguard_results`, and server/client tool IDs byte-for-byte. OpenAI-compatible upstreams get gateway-side `web_search` execution in `src/server-tools.ts`: `web_search*` tool definitions are converted to synthetic OpenAI function tools, the model's calls are intercepted, searches run through a configurable backend (`WEB_SEARCH_PROVIDER=auto|brave|tavily|custom|none`, default `auto`; `BRAVE_SEARCH_API_KEY`, `TAVILY_API_KEY`, `WEB_SEARCH_ENDPOINT`/`WEB_SEARCH_API_KEY`, default max uses 5 / cap 20), domain allow/block filters are enforced (trailing-dot hosts normalized; only `http(s)` result URLs accepted), and the response/SSE stream emits Anthropic `server_tool_use` + `web_search_tool_result` blocks with `srvtoolu_*` IDs, `usage.server_tool_use` counters, and accumulated token usage. Both non-streaming and streaming loops are supported, `max_uses` is enforced (`max_uses_exceeded`), missing backends return a `web_search_tool_result_error` (`unavailable`) so the model can still answer, and client tools/IDs are preserved. Client/server tool-name collisions allocate a unique server function name (`__relay_<name>` plus numeric suffix when still taken); upstream SSE/JSON error objects are surfaced as errors (no `message_stop` on stream errors); server-tool state persists across retries/fallback attempts, while an attempt that already executed a search is not retried or failed over (avoiding duplicate searches); server-tool responses bypass the response cache; omitted upstream `usage` preserves the seeded estimate; request aborts cancel in-flight searches; replayed `server_tool_use`/`web_search_tool_result` history is folded into assistant text; and thinking is ordered before server tool blocks in JSON and suppressed after server blocks in streams. Other server tools (e.g. `web_fetch`, code execution) are still stripped for translated upstreams; server-side safeguards execution (not just forwarding) requires a native Anthropic upstream or a remote MCP connector.
 
 ### T3 — MCP configuration boundary
-**Status:** Documented · **Complexity:** n/a
+**Status:** Done (documented) · **Complexity:** n/a
 
 - MCP servers are configured in Claude Desktop (`managedMcpServers`: `http`/`sse`/`stdio`, `toolPolicy` allow/ask/blocked), org plugins, or user extensions.
 - Per-MCP-server `headersHelper` is separate from the inference credential helper.
@@ -164,7 +165,7 @@ Reality check: **the Gateway panel does not define tools/MCP**. The gateway only
 | --- | --- | --- | --- |
 | O1 | Group → model enforcement | Done | Server-side in `/v1/models` and `/v1/messages` (see E5). |
 | O2 | Per-user spend / budgets | Done | Key budgets + OIDC policy `budget_usd`/`budget_period`; over-budget returns `402 billing_error`. |
-| O3 | Audit / telemetry | Done | Request logs persist `key_id=oidc:<sub>`, `key_name`, `principal_sub`, `principal_email`, `principal_groups`, `policy_name`; `/metrics`; audit table (`audit_events`, `/admin/audit`, Settings → Auth audit); optional OTLP/HTTP JSON trace export (`src/otel.ts`) with W3C `traceparent`, 5 s / 64-span batching, 1024-span cap, deterministic sampling, and principal/policy span attributes. |
+| O3 | Audit / telemetry | Done | Request logs persist `key_id=oidc:<subject>` (derived `oid`/`sub`), `key_name`, `principal_sub`, `principal_email`, `principal_groups`, `policy_name`; `/metrics`; audit table (`audit_events`, `/admin/audit`, Settings → Auth audit); optional OTLP/HTTP JSON trace export (`src/otel.ts`) with W3C `traceparent`, 5 s / 64-span batching, 1024-span cap, deterministic sampling, and principal/policy span attributes. |
 | O4 | OIDC login audit | Done | `audit_events` records OIDC sign-in success/denied/failure, admin login/logout, device authorize/approve/deny, token issuance/refresh, and revocation with principal, email, groups, policy, detail, and IP. |
 | O5 | Session revocation | Done | Dashboard sessions (master and OIDC) are server-side, hashed, expiring, listed at `GET /admin/sessions`, and revocable individually, in bulk, or on logout; `POST /admin/oauth/revoke-all` revokes every device-flow key and refresh token. |
 

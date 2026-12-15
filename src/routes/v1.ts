@@ -194,7 +194,8 @@ v1.post("/messages", async (c) => {
   const limited = await rateLimited(c);
   if (limited) return limited;
 
-  const requestId = c.req.header("x-request-id") || crypto.randomUUID();
+  const requestId =
+    c.get("requestId") || c.req.header("x-request-id") || crypto.randomUUID();
   return executeMessages(body, {
     path: "/v1/messages",
     headers: forwardedHeaders(c),

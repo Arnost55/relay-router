@@ -178,7 +178,50 @@ export function resetLoginThrottle(): void {
 /* Cookie transport                                                           */
 /* -------------------------------------------------------------------------- */
 
-/** Secure session cookies require `COOKIE_SECURE=1` or a trusted TLS proxy. */
-export function isSecureCookieEnabled(): boolean {
-  return process.env.COOKIE_SECURE === "1" || process.env.TRUST_PROXY === "1";
+/**
+ * Resolve the peer address used for login throttling and audit rows.
+ * Direct connections use Bun's socket peer address; behind a trusted proxy we
+ * take the RIGHTMOST `x-forwarded-for` entry (the hop appended by our proxy),
+ * never the client-controlled leftmost value.
+ */
+export function clientIp(c: any): string {
+  if ((process.env.TRUST_PROXY || "").trim() === "1") {
+    const xff = c.req.header("x-forwarded-for");
+    if (xff) {
+      const parts = String(xff)
+        .split(",")
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (parts.length) return parts[parts.length - 1]!;
+    }
+    return c.req.header("x-real-ip")?.trim() || "unknown";
+  }
+  try {
+    const ip = c.env?.server?.requestIP?.(c.req.raw);
+    if (ip && typeof ip.address === "string" && ip.address) return ip.address;
+  } catch {
+    /* ignore */
+  }
+  return "unknown";
+}
+
+/** Secure session cookies: explicit `COOKIE_SECURE`, else HTTPS/proxy TLS. */
+export function isSecureCookieEnabled(c?: any): boolean {
+  const explicit = (process.env.COOKIE_SECURE || "").trim();
+  if (explicit === "1") return true;
+  if (explicit === "0") return false;
+  if (c) {
+    if ((process.env.TRUST_PROXY || "").trim() === "1") {
+      const proto = (c.req.header("x-forwarded-proto") || "").split(",")[0]?.trim();
+      // A trusted TLS-terminating proxy may omit X-Forwarded-Proto; fail safe.
+      if (!proto) return true;
+      return proto.toLowerCase() === "https";
+    }
+    try {
+      return new URL(c.req.url).protocol === "https:";
+    } catch {
+      /* ignore */
+    }
+  }
+  return process.env.TRUST_PROXY === "1";
 }

@@ -37,6 +37,7 @@ db.exec(`
     hash           TEXT NOT NULL,
     scope          TEXT NOT NULL DEFAULT 'inference',
     allowed_models TEXT NOT NULL DEFAULT '[]',
+    denied_models  TEXT NOT NULL DEFAULT '[]',
     budget_usd     REAL NOT NULL DEFAULT 0,
     budget_period  TEXT NOT NULL DEFAULT 'monthly',
     expires_at     TEXT,
@@ -135,6 +136,11 @@ ensureColumn(
   "providers",
   "priority",
   "priority INTEGER NOT NULL DEFAULT 100",
+);
+ensureColumn(
+  "api_keys",
+  "denied_models",
+  "denied_models TEXT NOT NULL DEFAULT '[]'",
 );
 ensureColumn("api_keys", "budget_usd", "budget_usd REAL NOT NULL DEFAULT 0");
 ensureColumn(

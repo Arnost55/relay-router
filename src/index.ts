@@ -1,24 +1,26 @@
 import { Hono } from "hono";
 import { config } from "./config";
 import { db } from "./db";
-import { pruneLogs, seedDefaultProvider } from "./store";
+import { pruneLogs, seedDefaultProvider, warnAboutSecretEncryption } from "./store";
 import { pruneRateLimits } from "./limits";
 import { renderMetrics } from "./metrics";
 import { corsMiddleware, securityHeaders } from "./middleware";
 import { otelMiddleware, shutdownOtel } from "./otel";
 import { v1 } from "./routes/v1";
 import { openai } from "./routes/openai";
-import { admin } from "./routes/admin";
+import { admin, closeLogStreams } from "./routes/admin";
 import { dashboard } from "./routes/dashboard";
 import { oauth } from "./routes/oauth";
 
 seedDefaultProvider();
+warnAboutSecretEncryption();
 
 const app = new Hono();
 
 // Correlate requests across logs and responses.
 app.use("*", async (c, next) => {
   const requestId = c.req.header("x-request-id") || crypto.randomUUID();
+  c.set("requestId", requestId);
   c.header("x-request-id", requestId);
   await next();
 });
@@ -93,7 +95,8 @@ app.onError((err, c) => {
 const server = Bun.serve({
   port: config.port,
   hostname: config.host,
-  fetch: app.fetch,
+  // Expose the Bun server to handlers so `clientIp()` can read the socket peer.
+  fetch: (request, srv) => app.fetch(request, { server: srv }),
   maxRequestBodySize: config.maxBodyBytes,
   idleTimeout: 255,
 });
@@ -151,6 +154,10 @@ async function shutdown(signal: string): Promise<void> {
     process.exit(1);
   }, 10_000);
   (force as { unref?: () => void }).unref?.();
+
+  // Active log SSE streams never end on their own; close them so stop() can
+  // drain rather than waiting for the force timer.
+  closeLogStreams();
 
   try {
     await server.stop(false);

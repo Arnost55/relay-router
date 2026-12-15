@@ -34,6 +34,11 @@ export interface OidcClaims {
 
 export interface VerifiedOidcToken {
   claims: OidcClaims;
+  /**
+   * Immutable principal subject used for auth keys, logs, budgets, and
+   * attribution. Prefers the Entra `oid` claim when present, otherwise `sub`.
+   */
+  subject: string;
   groups: string[];
   email: string;
   config: OidcConfig;
@@ -603,8 +608,15 @@ export async function verifyOidcToken(
     sub: payload.sub,
   };
 
+  const oid =
+    typeof payload.oid === "string" && payload.oid.trim()
+      ? payload.oid.trim()
+      : "";
+  const subject = oid || payload.sub;
+
   return {
     claims,
+    subject,
     groups: extractGroups(payload, cfg.groupsClaim),
     email: extractEmail(payload, cfg.emailClaim),
     config: cfg,

@@ -12,6 +12,16 @@ export interface SharedState {
 const DEFAULT_WINDOW_MS = 60_000;
 const CALL_TIMEOUT_MS = 1_500;
 const CONNECT_TIMEOUT_MS = 2_000;
+const FAILURE_COOLDOWN_MS = 30_000;
+const INCR_WINDOW_SCRIPT = `
+local count = redis.call("INCR", KEYS[1])
+local ttl = redis.call("PTTL", KEYS[1])
+if ttl <= 0 then
+  redis.call("PEXPIRE", KEYS[1], ARGV[1])
+  ttl = tonumber(ARGV[1])
+end
+return {count, ttl}
+`;
 
 interface MemoryEntry {
   raw: string;
@@ -153,9 +163,20 @@ export class RedisState implements SharedState {
 
   private readonly fallback = new MemoryState();
   private readonly client: Bun.RedisClient | null;
+  private readonly failureCooldownMs: number;
+  /** While now < downUntil, fail fast to the in-memory fallback. */
+  private downUntil = 0;
 
-  constructor(url: string) {
-    this.client = createRedisClient(url);
+  constructor(
+    url: string,
+    options: {
+      client?: Bun.RedisClient | null;
+      failureCooldownMs?: number;
+    } = {},
+  ) {
+    this.client =
+      options.client !== undefined ? options.client : createRedisClient(url);
+    this.failureCooldownMs = options.failureCooldownMs ?? FAILURE_COOLDOWN_MS;
   }
 
   async getJson<T>(key: string): Promise<T | null> {
@@ -197,14 +218,43 @@ export class RedisState implements SharedState {
     windowMs = DEFAULT_WINDOW_MS,
   ): Promise<{ count: number; ttlMs: number }> {
     const span = windowMs > 0 ? windowMs : DEFAULT_WINDOW_MS;
+    const client = this.client;
+    if (client && typeof client.eval === "function") {
+      try {
+        // Atomic INCR + PTTL + PEXPIRE: a key can never be left without a TTL
+        // even if this process dies between commands.
+        const result = await this.run((c) =>
+          c.eval(INCR_WINDOW_SCRIPT, 1, key, span),
+        );
+        if (!Array.isArray(result) || result.length < 2) {
+          throw new Error("unexpected redis reply");
+        }
+        const count = Number(result[0]);
+        const ttlMs = Number(result[1]);
+        if (!Number.isFinite(count) || !Number.isFinite(ttlMs)) {
+          throw new Error("unexpected redis reply");
+        }
+        return { count, ttlMs: Math.max(0, ttlMs) };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        // Some managed Redis/Valkey proxies block EVAL; fall back to the plain
+        // command sequence instead of silently degrading to per-instance state.
+        if (!/unknown command|noscript|not allowed|disabled/i.test(message)) {
+          warnOnce(err);
+          return this.fallback.incrWindow(key, span);
+        }
+      }
+    }
     try {
-      const raw = await this.run((client) => client.incr(key));
-      const count =
-        typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
-      let ttlMs = await this.run((client) => client.pttl(key));
+      const raw = await this.run((c) => c.incr(key));
+      const count = typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
+      let ttlMs = await this.run((c) => c.pttl(key));
       if (!(ttlMs > 0)) {
-        await this.run((client) => client.pexpire(key, span));
+        await this.run((c) => c.pexpire(key, span));
         ttlMs = span;
+      } else {
+        // Re-apply an expiry in case an old key was created without one.
+        await this.run((c) => c.pexpire(key, Math.max(1, Math.round(ttlMs))));
       }
       return { count, ttlMs: Math.max(0, ttlMs) };
     } catch (err) {
@@ -226,10 +276,22 @@ export class RedisState implements SharedState {
   private async run<T>(op: (client: Bun.RedisClient) => Promise<T>): Promise<T> {
     const client = this.client;
     if (!client) throw new Error("redis client unavailable");
-    return await withTimeout(async () => {
-      if (!client.connected) await client.connect();
-      return await op(client);
-    }, CALL_TIMEOUT_MS);
+    if (Date.now() < this.downUntil) {
+      throw new Error("redis unavailable (cooldown)");
+    }
+    try {
+      const value = await withTimeout(async () => {
+        if (!client.connected) await client.connect();
+        return await op(client);
+      }, CALL_TIMEOUT_MS);
+      this.downUntil = 0;
+      return value;
+    } catch (err) {
+      // Short-circuit subsequent calls so one outage does not add a connect /
+      // timeout stall to every inference request.
+      this.downUntil = Date.now() + this.failureCooldownMs;
+      throw err;
+    }
   }
 }
 

@@ -2,18 +2,20 @@
 
 A lightweight LLM router and gateway built with **Bun + TypeScript + Hono**. It speaks the **Anthropic Messages wire format**, so Claude Desktop (and any Anthropic-compatible client) can point at it directly, while it fans out to Command Code, OpenRouter, Groq, local Ollama, or any OpenAI-compatible upstream.
 
+Requires **Bun >= 1.2** (`bun.lock` uses the text lockfile format introduced in Bun 1.2; the Docker image uses `oven/bun:1.4-slim`).
+
 It ships with a **dark monochrome dashboard** at `/` (Space Grotesk + Geist, inline Lucide-style icons, vanilla JS — no frameworks, no build step).
 
 ```
-Claude Desktop ──▶ /v1/messages ──▶ resolve slug ──┬─▶ claude-*       → Anthropic /messages (SSE passthrough)
-                                                   ├─▶ glm/kimi/qwen… → OpenAI /chat/completions (translated to Anthropic SSE)
+Claude Desktop ──▶ /v1/messages ──▶ resolve slug ──┬─▶ anthropic-mode → Anthropic /messages (SSE passthrough)
+                                                   ├─▶ open-weight/OpenAI → /chat/completions (translated to Anthropic SSE)
                                                    └─▶ 429/5xx        → fallback chain
 ```
 
 ## Features
 
 - **Anthropic-compatible API** — `/v1/models`, `/v1/messages`, `/v1/messages/count_tokens`.
-- **Wire fidelity** — forwards `anthropic-*` request headers (`anthropic-beta`, `anthropic-version`) verbatim to native upstreams, returns upstream error bodies unchanged, preserves thinking blocks, and reports cache/usage fields.
+- **Wire fidelity** — forwards `anthropic-*` request headers (`anthropic-beta`, `anthropic-version`) verbatim to native upstreams, returns non-retryable upstream error bodies unchanged (except a provider-key 401, which is rewritten to `502 authentication_error` — see **Notes**), preserves thinking blocks, and reports cache/usage fields.
 - **Client keys & scopes** — create hashed per-client keys with model allow-lists, expiry, and revoke; inference/admin scopes; logs are attributed per key.
 - **Encryption at rest** — provider API keys are encrypted with AES-256-GCM when `ROUTER_ENCRYPTION_KEY` is set; only masked hints leave the server.
 - **Safety rails** — per-key rate limiting, upstream timeouts with client-abort propagation, payload caps, log retention, `/readyz`, and graceful SIGTERM shutdown.
@@ -28,7 +30,7 @@ Claude Desktop ──▶ /v1/messages ──▶ resolve slug ──┬─▶ cla
 - **Claude Desktop model exposure** — toggle `claude-*` aliases for all discovered models or a selected (visible) subset, so open-weight models appear in Claude Desktop/Code.
 - **Shared state** — optional Valkey/Redis for the model catalog and rate-limit counters (Bun's native Redis client, no extra dependency).
 - **Hardening & CI** — security headers, configurable CORS, login throttling, secure cookies, GitHub Actions CI, docker-compose, and a load-test script.
-- **Dual-mode routing** — `claude-*` models proxy straight through to the Anthropic `/messages` endpoint; open-weight models (`glm-*`, `kimi-*`, `qwen-*`, `deepseek-*`, …) are translated to OpenAI Chat Completions and streamed back as valid Anthropic SSE.
+- **Dual-mode routing** — `claude-*` models proxied to the Anthropic `/messages` endpoint when the provider is `type: "anthropic"`, or when a `commandcode` provider's resolved upstream model ID contains `claude`; all other models (including `claude-*` on `openai`/`ollama` providers) are translated to OpenAI Chat Completions and streamed back as valid Anthropic SSE.
 - **Live auto-discovery** — models are fetched from each enabled provider, normalized to flat slugs (org prefix stripped), cached for 60s, and exposed in Anthropic’s exact schema.
 - **Fallback chain** — configurable ordered list; retries the next model when an upstream returns 429 or 5xx.
 - **Dashboard** — providers & keys, live catalog with per-model visibility toggles and inline test ping, real-time request logs, stats, fallback editor.
@@ -82,7 +84,7 @@ If `ROUTER_MASTER_KEY` is not set, a temporary key is generated and printed at s
 | `OTEL_SERVICE_NAME` | `relay` | `service.name` resource attribute. |
 | `OTEL_TRACES_SAMPLE_RATIO` | `1` | Deterministic trace-id sampling ratio (0–1). |
 | `MAX_CONCURRENT_REQUESTS` | `0` | Global in-flight cap (0 = unlimited). |
-| `RETRY_ATTEMPTS` | `2` | Retries per attempt for pre-stream 429/5xx/network errors. |
+| `RETRY_ATTEMPTS` | `2` | Extra retries per upstream attempt for pre-stream 429/5xx/network errors. Total attempts per model = `floor(RETRY_ATTEMPTS) + 1` (default 3). |
 | `RETRY_BASE_MS` | `250` | Exponential backoff base (capped at 2s, full jitter). |
 | `BREAKER_FAILURE_THRESHOLD` | `5` | Consecutive failures before a provider breaker opens. |
 | `BREAKER_COOLDOWN_MS` | `30000` | Breaker open duration before a half-open probe. |
@@ -91,6 +93,20 @@ If `ROUTER_MASTER_KEY` is not set, a temporary key is generated and printed at s
 | `COOKIE_SECURE` / `TRUST_PROXY` | — | `1` sends the session cookie with `Secure`. `TRUST_PROXY=1` also trusts `X-Forwarded-*` for login-throttle/audit IPs and `redirect_uri` origin. |
 | `LOGIN_MAX_FAILURES` | `5` | Failed admin logins per IP before blocking. |
 | `LOGIN_WINDOW_MS` | `300000` | Login-throttle window. |
+| `WEB_SEARCH_PROVIDER` | `auto` | Search backend for Anthropic `web_search` server tools on translated OpenAI upstreams: `auto`, `brave`, `tavily`, `custom`, `none`. `auto` picks `custom` when `WEB_SEARCH_ENDPOINT` is set, else `brave`, else `tavily`, else `none`. |
+| `WEB_SEARCH_ENDPOINT` | — | Custom search endpoint: POST JSON `{query,max_results}`, response array, `{results:[…]}`, or `{web:{results:[…]}}`. |
+| `WEB_SEARCH_API_KEY` | — | Bearer token for the custom search endpoint. |
+| `BRAVE_SEARCH_API_KEY` | — | Brave Search API key. |
+| `TAVILY_API_KEY` | — | Tavily API key. |
+| `WEB_SEARCH_MAX_USES` | `5` | Default `web_search` calls per request when the tool omits `max_uses` (capped at 20). |
+| `OIDC_ISSUER` | — | OIDC issuer URL (without `/.well-known/...`). Enables SSO when set with an audience. |
+| `OIDC_AUDIENCE` | — | Allowed token audience(s), comma/space-separated. If unset, defaults to `OIDC_CLIENT_ID`. |
+| `OIDC_CLIENT_ID` | — | Client ID used for dashboard SSO authorization-code + PKCE login. |
+| `OIDC_CLIENT_SECRET` | — | Optional client secret for the dashboard login token exchange (never required for Desktop's public-client tokens). |
+| `OIDC_GROUPS_CLAIM` | `groups` | Token claim holding group names (array or comma-separated string). |
+| `OIDC_EMAIL_CLAIM` | `email` | Token claim holding the user's email. |
+| `OIDC_SCOPES` | `openid profile email` | Scopes requested by the dashboard SSO login redirect. |
+| `PUBLIC_URL` | derived from request | Public origin (e.g. `https://relay.example.com`) used for the OIDC `redirect_uri`, device-flow verification links and discovery metadata. Required for OIDC dashboard login on non-loopback origins. |
 
 ## Connect Claude Desktop
 
@@ -118,7 +134,7 @@ curl -X POST http://localhost:4000/admin/keys \
   -d '{"name":"laptop","scope":"inference","allowed_models":["claude-*","glm-*"],"expires_in_days":30}'
 ```
 
-The response contains the full `secret` **once**; only its SHA-256 hash and a prefix are stored. Keys can be scoped `inference` (only `/v1/*`) or `admin` (also admin API). `allowed_models` accepts globs (`*`); empty means all models. Optional `budget_usd` + `budget_period` (`daily`/`monthly`/`total`) block requests with `402 billing_error` once spend reaches the cap. Revoke with `DELETE /admin/keys/:id`. Hidden models are never routable, and logs show the calling key name.
+The response contains the full `secret` **once**; only its SHA-256 hash and a prefix are stored. Keys can be scoped `inference` (only `/v1/*`) or `admin` (also admin API). `allowed_models` accepts globs (`*`); empty means all models. Optional `budget_usd` + `budget_period` (`daily`/`monthly`/`total`) block requests with `402 billing_error` once spend reaches the cap. Revoke with `DELETE /admin/keys/:id`. Hidden models are a **catalog/discovery visibility filter**, not authorization: hiding a model removes it from `/v1/models` and rejects it in normal exposure modes, but it is bypassed when `claude_exposure` is `"all"` (which intentionally exposes every discovered model). Hiding is not a security boundary — enforce access with key `allowed_models` and OIDC policy `allowed_models`/`deny_models`. Logs show the calling key name.
 
 ## API
 
@@ -153,15 +169,15 @@ curl http://localhost:4000/v1/messages \
   }'
 ```
 
-Claude models proxy to the Anthropic endpoint. Open-weight models emit Anthropic SSE events:
+Claude models route to the Anthropic endpoint when the provider is `type: "anthropic"` or a `commandcode` provider whose upstream model ID contains `claude`; other models (including `claude-*` on `openai`/`ollama` providers) emit Anthropic SSE events:
 
 `message_start` → `content_block_start` → `content_block_delta` (`text_delta`, `thinking_delta`, or `input_json_delta`) → `content_block_stop` → `message_delta` → `message_stop`.
 
-For native (Anthropic) upstreams, `anthropic-beta` and `anthropic-version` are forwarded verbatim, so betas like `context-1m` and `interleaved-thinking` reach the upstream. If an upstream returns an error, its status and body are returned to the client unchanged.
+For native (Anthropic) upstreams, `anthropic-beta` and `anthropic-version` are forwarded verbatim, so betas like `context-1m` and `interleaved-thinking` reach the upstream. If an upstream returns a non-retryable error, its status and body are returned to the client unchanged — except HTTP 401 from a provider's own key, which Relay rewrites to `502 authentication_error` after trying fallbacks (see **Notes → Upstream vs. router auth errors**).
 
 ### `POST /v1/messages/count_tokens`
 
-Returns token counts so Claude Desktop’s context bar works instead of 404ing. When the resolved model is served by an Anthropic-native provider, the request is proxied to that upstream’s `/messages/count_tokens` for exact numbers; otherwise a local estimate is returned:
+Returns token counts so Claude Desktop’s context bar works instead of 404ing. When the resolved model is served by an Anthropic-native provider (`type: "anthropic"`, or a `commandcode` provider whose upstream model ID contains `claude`), the request is proxied to that upstream’s `/messages/count_tokens` for exact numbers; otherwise a local estimate is returned:
 
 ```json
 { "input_tokens": 23 }
@@ -192,33 +208,41 @@ Claude Desktop/Code only lists models whose ID contains `claude` or `anthropic`.
 | Mode | Behavior |
 | --- | --- |
 | **Off** | Native flat slugs (`glm-4.6`, `gpt-4o`, …). |
-| **On → All discovered models** | Every discovered model is listed under a Claude-compatible alias (`glm-4.6` → `claude-glm-4-6`); hidden models are included. |
+| **On → All discovered models** | Every discovered model is listed under a brand-free Claude-compatible alias (`glm-4.6` → `claude-sonnet--539581ed`); hidden models are included. |
 | **On → Only visible models** | Same aliasing, but only models currently visible in `/v1/models` (use the Catalog toggles to curate the selection). |
 
-Aliases are generated as `claude-<slug>` (IDs already containing `claude`/`anthropic` are unchanged), then **normalized to Anthropic’s model-ID shape** — lowercase `[a-z0-9-]` only, so dots/uppercase/colons become hyphens (`glm-4.6` → `claude-glm-4-6`, `GLM-5.2` → `claude-glm-5-2`). Claude silently drops IDs that don’t match that shape, which is why unnormalized aliases showed up as only a few dozen models. Normalized collisions get a deterministic `-2`, `-3`, … suffix.
+**Why the alias looks like `claude-<tier>--<short-hash>`:** Claude Desktop’s managed-profile validator only accepts gateway model routes that look like Anthropic models, and rejects any model name containing a competitor brand token (`glm`, `qwen`, `deepseek`, `gpt`, `gemini`, `kimi`, `minimax`, …). Older `claude-<slug>` aliases such as `claude-glm-4-6` were therefore dropped from the Desktop model list with a “Configuration may need attention” warning.
 
-Original slugs **remain routable**, responses echo the ID the client asked for, and cost/pricing is still computed against the real model. `POST /admin/settings {"claude_exposure":"off|all|selected"}` controls it programmatically.
+Real Claude/anthropic model IDs that contain no brand token (e.g. `claude-sonnet-4-6`, `claude-3-5-sonnet`, `anthropic-claude`) stay unchanged (normalized to Anthropic’s `[a-z0-9-]` shape). Every other model — and any slug carrying a brand token — gets a deterministic alias of the form `claude-<tier>--<hash>`: the tier is inferred from the slug (`haiku` for haiku/flash/lite/mini/nano, `opus` for opus/pro/max/ultra/reasoning, otherwise `sonnet`) and the token is the first 8 hex chars of `sha256(slug)` (rehashed with a salt in the rare case the hash would contain a brand token such as `abab`). Examples: `glm-4.6` → `claude-sonnet--539581ed`, `deepseek-v4-flash` → `claude-haiku--f61ff5cf`, `Kimi-K3.1-Pro` → `claude-opus--e9915925`. Real-Claude collisions get a deterministic `-2`, `-3`, … suffix.
+
+Because aliases still start with `claude-`, existing `claude-*` allow-list globs keep matching. Original slugs **remain routable**, responses echo the ID the client asked for, and cost/pricing is still computed against the real model. `POST /admin/settings {"claude_exposure":"off|all|selected"}` controls it programmatically.
 
 **Family tiers:** Settings → *Family tier for aliases* (`claude_alias_tier` = `none|haiku|sonnet|opus`) lets Claude sessions and sub-agents that ask for a tier resolve to a custom model. Real Claude models keep their own detected tier; exactly one model per tier is marked `is_family_default` (a real Claude model wins over an alias).
 
 ### Credential helper
 
-For Claude Desktop's **Helper script** credential kind, point `inferenceCredentialHelper` at `scripts/credential-helper.ts`:
+For Claude Desktop's **Helper script** credential kind, point `inferenceCredentialHelper` at the executable wrapper (recommended), or invoke Bun explicitly. Desktop spawns the path directly, so a bare `.ts` file is not executable on macOS/Linux and cannot be spawned on Windows:
 
-```
-inferenceCredentialKind: "helper-script"
-inferenceCredentialHelper: "<absolute path>/scripts/credential-helper.ts"
-inferenceGatewayAuthScheme: "bearer"   # or x-api-key
+```json
+{
+  "inferenceCredentialKind": "helper-script",
+  "inferenceCredentialHelper": "/opt/relay/scripts/credential-helper.sh",
+  "inferenceGatewayAuthScheme": "bearer"
+}
 ```
 
-The helper prints a Relay client key from `RELAY_CLIENT_KEY` (or `RELAY_CLIENT_KEY_FILE`); `--json` emits `{"token":"…","headers":{}}`. Exit code is non-zero when no key is configured, so Desktop surfaces the failure. Its stdout must contain only the credential; diagnostics go to stderr.
+- macOS/Linux: `scripts/credential-helper.sh` (POSIX sh wrapper that runs `exec bun "<dir>/credential-helper.ts" "$@"`; ensure `chmod +x`).
+- Windows: `C:\\Program Files\\Relay\\scripts\\credential-helper.cmd` (batch wrapper using `bun "%~dp0credential-helper.ts" %*`).
+- Alternative if your profile supports arguments: use `args: ["/path/to/scripts/credential-helper.ts"]` on the helper command. `inferenceGatewayAuthScheme` (`"bearer"` default, or `"x-api-key"`) applies to `static` and `helper-script`; `inferenceCredentialHelperArgs`, `inferenceCredentialHelperTtlSec` and `inferenceCredentialHelperTimeoutSec` are also supported. The helper's stdout must be a bare token or `{"token":"…","headers":{}}`; anything else fails parsing.
+
+**Provision the credential on the endpoint:** the helper reads the Relay client key from `RELAY_CLIENT_KEY` (or from a file path in `RELAY_CLIENT_KEY_FILE`). Set one of them in the endpoint environment via MDM/profile, launchd/systemd environment, or machine variables; without one it prints an error to stderr, emits nothing on stdout, and exits non-zero so Desktop surfaces the failure. `--json` emits `{"token":"…","headers":{}}`; stdout must contain only the credential; diagnostics go to stderr.
 
 ### Enterprise SSO (OIDC)
 
-Claude Desktop's **OIDC** credential kind sends the IdP token to the gateway as `Authorization: Bearer`. Relay validates it locally — no client secret, no token exchange:
+Claude Desktop's **`external-idp`** credential kind sends the IdP token to the gateway as `Authorization: Bearer`. In the managed profile use `"inferenceCredentialKind": "external-idp"` with `"inferenceIdpOidc": {"clientId": "...", "issuer": "https://idp.example.com", "scopes": "openid profile email"}` (the older `inferenceGatewayOidc` key is a deprecated alias); Desktop requires HTTPS IdP endpoints. Relay validates the token locally — no client secret, no token exchange:
 
 - OIDC discovery (`<issuer>/.well-known/openid-configuration`) and JWKS fetch, cached for 1 h (refetched once on an unknown key).
-- Signature verified with WebCrypto (RS256/384/512, ES256/384/512); `iss`, `aud`, `exp`/`nbf` checked with 60 s skew.
+- Signature verified with WebCrypto (`RS256`/`RS384`/`RS512`, `ES256`/`ES384`/`ES512`); `iss`, `aud` checked, `exp` checked with 5 s skew and `nbf` with 60 s skew.
 - Claims mapped to **group → model policies**; access is **default-deny** (unlike a manually created client key, an SSO principal with no matching policy gets no models).
 - `/v1/models` is filtered to the policy's `allowed_models`; disallowed models return `403 permission_error` on `/v1/messages` and `404` on `/v1/models/:id`.
 
@@ -227,7 +251,7 @@ Configure in **Settings → Enterprise SSO** (or env `OIDC_ISSUER`, `OIDC_AUDIEN
 ```json
 [
   { "name": "eng", "groups": ["eng"], "allowed_models": ["claude-*"], "deny_models": ["claude-opus-*"] },
-  { "name": "ops", "groups": ["ops"], "email_domains": ["acme.com"], "allowed_models": ["glm-*", "claude-glm-*"], "budget_usd": 50, "budget_period": "monthly" },
+  { "name": "ops", "groups": ["ops"], "email_domains": ["acme.com"], "allowed_models": ["glm-*", "claude-*"], "budget_usd": 50, "budget_period": "monthly" },
   { "name": "admins", "groups": ["relay-admins"], "allowed_models": ["*"], "admin": true }
 ]
 ```
@@ -237,6 +261,8 @@ Configure in **Settings → Enterprise SSO** (or env `OIDC_ISSUER`, `OIDC_AUDIEN
 **Dashboard sign-in:** set a Client ID (and secret if your IdP requires one) and register `<PUBLIC_URL>/admin/oidc/callback` as an allowed redirect URI. When enabled, the login screen shows **Sign in with SSO**. Relay sends an authorization-code + PKCE (`S256`) request with `state` and `nonce`, exchanges the code server-side, verifies the `id_token` (audience = Client ID, nonce, signature, `iss`/`exp`), and only creates a dashboard session when the account matches a policy with `"admin": true`. OIDC dashboard sessions are per-user (hashed token in `dashboard_sessions`, 8 h expiry, principal/email/groups/policy recorded), revoked on logout, and manageable under **Settings → Dashboard sessions** (`GET /admin/sessions`, `DELETE /admin/sessions/:id`, `DELETE /admin/sessions`). Set `PUBLIC_URL` when running behind a proxy so the redirect URI stays stable.
 
 Auth events (OIDC sign-in success/denied/failure, admin login/logout, device authorize/approve/deny, token issuance/refresh, and revocation) are stored in `audit_events`, exposed at `GET /admin/audit?event=&outcome=&limit=&before=`, and shown under **Settings → Auth audit**. Audit rows carry principal, email, groups, policy, detail, and IP, and are pruned with `LOG_RETENTION_DAYS`.
+
+**Principal identity / migration note:** when a token carries an `oid` claim, the OIDC principal is keyed as `oidc:<oid>` (logs, budgets, and attribution) instead of `oidc:<sub>`; tokens without `sub` are still rejected. Existing budgets/attribution for users whose IdP added `oid` start fresh under the new ID — re-check per-principal budget history after enabling this behavior.
 
 ### Interactive sign-in (device flow)
 
@@ -262,14 +288,16 @@ Each provider can have multiple API keys (**Providers → Keys** in the dashboar
 
 The dashboard manages providers. Any OpenAI-compatible endpoint works.
 
-| Preset | Base URL |
-| --- | --- |
-| Command Code | `https://api.commandcode.ai/provider/v1` |
-| OpenRouter | `https://openrouter.ai/api/v1` |
-| Groq | `https://api.groq.com/openai/v1` |
-| Ollama (local) | `http://localhost:11434/v1` |
-| OpenAI | `https://api.openai.com/v1` |
-| Anthropic | `https://api.anthropic.com/v1` |
+| Preset | Provider `type` | Base URL |
+| --- | --- | --- |
+| Command Code | `commandcode` | `https://api.commandcode.ai/provider/v1` |
+| OpenRouter | `openai` | `https://openrouter.ai/api/v1` |
+| Groq | `openai` | `https://api.groq.com/openai/v1` |
+| Ollama (local) | `ollama` | `http://localhost:11434/v1` |
+| OpenAI | `openai` | `https://api.openai.com/v1` |
+| Anthropic | `anthropic` | `https://api.anthropic.com/v1` |
+
+The dashboard provider **Type** selector only offers `commandcode`, `openai`, `anthropic`, and `ollama`; OpenRouter, Groq, and any other OpenAI-compatible endpoint use type `openai` with the base URL shown above. `anthropic` selects Anthropic-native `/messages` routing; `ollama` additionally falls back to `/api/tags` for discovery.
 
 Models are discovered from `GET <base_url>/models` (Ollama falls back to `/api/tags`). IDs are normalized by stripping any leading `org/` segment, so `z-ai/glm-4.6` becomes `glm-4.6` and resolves back to the full ID at request time.
 
@@ -307,17 +335,21 @@ All admin data lives behind `/admin/*` and requires a session cookie (7 days) or
 
 ## Docker
 
+Generate the keys once and reuse them; `ROUTER_MASTER_KEY` must stay stable across restarts (otherwise clients/Claude Desktop configured with the old key get 401s):
+
 ```bash
+export ROUTER_MASTER_KEY=$(openssl rand -hex 24)
+export ROUTER_ENCRYPTION_KEY=$(openssl rand -hex 32)   # optional, enables encryption at rest
 docker build -t relay .
 docker run -p 4000:4000 \
-  -e ROUTER_MASTER_KEY=$(openssl rand -hex 24) \
-  -e ROUTER_ENCRYPTION_KEY=$(openssl rand -hex 32) \
+  -e ROUTER_MASTER_KEY="$ROUTER_MASTER_KEY" \
+  -e ROUTER_ENCRYPTION_KEY="$ROUTER_ENCRYPTION_KEY" \
   -e COMMANDCODE_API_KEY=sk-… \
   -v relay-data:/data \
   relay
 ```
 
-The image exposes port `4000`, persists SQLite under `/data`, and includes a `/health` healthcheck. A `docker-compose.yml` is included (`docker compose up --build`).
+The image exposes port `4000`, persists SQLite under `/data`, and includes a `/health` healthcheck that honors `PORT`. A `docker-compose.yml` is included (`ROUTER_MASTER_KEY=… docker compose up --build`); compose requires `ROUTER_MASTER_KEY` and fails fast if it is unset instead of starting with a temporary key. Compose passes through the documented environment variables (reading values from your shell or a `.env` file next to `docker-compose.yml`) and gives the container a 20 s stop grace period for graceful shutdown.
 
 > **On image size:** the runtime is the official `oven/bun` slim image (~90 MB). Bun’s binary is large, so a ~40 MB image is not realistic with a Bun runtime; if you need the smallest possible footprint, swap the runtime stage to `oven/bun:1-distroless`. The app itself adds only `hono` and a few KB of source.
 
@@ -359,9 +391,11 @@ src/
 - Token counts from `count_tokens` are exact when proxied to an Anthropic-native upstream; for OpenAI-compatible providers they fall back to an estimate (~4 chars/token plus per-message overhead).
 - **Documents/PDFs:** on the OpenAI path, text-source documents become text parts and base64 PDFs become OpenAI `file` parts. Providers that don’t support file inputs will return a visible 400 rather than silently dropping the document. Anthropic-native upstreams receive documents untouched.
 - **Extended thinking:** reasoning content from open-weight reasoning models (`reasoning_content`) is surfaced as Anthropic `thinking` blocks/`thinking_delta`. On the request side, `thinking` is mapped to `reasoning_effort` only for known reasoning model families; other OpenAI providers get no reasoning hint.
-- **Safety rails:** per-key rate limiting returns `429` with `Retry-After`; upstream fetches time out (`UPSTREAM_TIMEOUT_MS`) and abort when the client disconnects; request bodies are capped at `MAX_BODY_BYTES` and message counts at `MAX_MESSAGES`. Logs are pruned on boot and every 6h by `LOG_RETENTION_DAYS` / `LOG_MAX_ROWS`.
+- **Server-side tools** — native Anthropic upstreams forward `web_search`, `safeguards` (unknown keys included), `safeguard_results`, tool IDs, and `anthropic-*` headers unchanged. For OpenAI-compatible upstreams, Relay executes `web_search` itself (Brave/Tavily/custom backend, domain allow/block filters, `max_uses`, `usage.server_tool_use`) and returns `server_tool_use` + `web_search_tool_result` blocks in both JSON and streaming; with no backend configured it returns `web_search_tool_result_error: unavailable`. If a client tool already uses the same name as the synthetic server function (for example a client tool named `web_search`), the server function is exposed to the upstream as `__relay_web_search` (with `_2`, `_3`, … suffixes if still taken) while client tool names stay unchanged; `tool_choice` targeting a duplicated name refers to the client tool. Server-tool responses bypass the response cache, stop retrying/falling back once a search has run (to avoid duplicate side-effectful searches), keep the seeded input-token estimate when upstreams omit `usage`, and cancel in-flight searches when the client disconnects. Replayed assistant history containing `server_tool_use` / `web_search_tool_result` blocks is folded into readable assistant text (server blocks are not replayed as OpenAI `tool_calls`). Other server tools (e.g. `web_fetch`) remain native/remote-MCP only.
+- **Safety rails:** per-key rate limiting returns `429` with `Retry-After`; upstream fetches time out (`UPSTREAM_TIMEOUT_MS`) and abort when the client disconnects; request bodies are capped at `MAX_BODY_BYTES` and message counts at `MAX_MESSAGES`. Logs are pruned shortly after boot and every 6h by `LOG_RETENTION_DAYS` / `LOG_MAX_ROWS`.
 - **Cost is estimated**, not billed: `input_tokens`/`output_tokens` are priced with explicit overrides (Settings) or approximate built-in family defaults. Treat the dollar figures as guidance and set your real prices in Settings.
-- **Response cache** is off by default (`RESPONSE_CACHE_TTL_MS=0`), applies only to non-streaming requests, and is scoped per client key so tenants never share entries. Streaming responses are not cached.
+- **Budgets are computed from the `logs` table** (`SUM(cost_usd)` per key within the budget period). Because `pruneLogs` deletes old rows per `LOG_RETENTION_DAYS` / `LOG_MAX_ROWS`, pruning history also reduces recorded spend — budgets can reset once their rows are pruned. Keep retention long enough for your budget period if you rely on hard caps.
+- **Response cache** is off by default (`RESPONSE_CACHE_TTL_MS=0`), applies only to non-streaming requests, is scoped per client key so tenants never share entries, and is bypassed for requests that include server-side `web_search` tools (they have side effects). Streaming responses are not cached.
 - **Request-class routing** reads `x-claude-code-request-class` (or `x-request-class`). If a class is mapped in Settings but the target model is hidden or outside the key's allow-list, the request falls back to the originally requested model rather than bypassing policy.
 - **Prometheus metrics** are in-process counters since startup (they reset on restart); scrape `/metrics` from your monitoring system and set `METRICS_TOKEN` to require auth.
 - **Multi-instance:** with `REDIS_URL`/`VALKEY_URL` set, the model catalog and per-key RPM counters are shared across replicas. Everything else — SQLite logs, budgets/spend, client/provider key tables, response cache, circuit breakers and concurrency slots — is still per-instance; run a single writer or point replicas at a shared database volume, and expect spend/quota accounting to be per-replica.
@@ -380,7 +414,21 @@ src/
 
 ```bash
 bun test          # unit + integration (mock upstream), no network required
-bun run typecheck
+bun run typecheck # tsc --noEmit; tsconfig includes only src/**/*.ts
 ```
 
-Tests use `bunfig.toml` to preload `test/setup.ts`, which isolates each run to a temp `DATA_DIR` and forces test credentials, so they never touch your real `data/` or `.env`. CI (`.github/workflows/ci.yml`) runs typecheck, tests, and a Docker image build; `scripts/load-test.ts` provides a concurrency/latency load test.
+`bun run typecheck` covers `src/**/*.ts` only (see `tsconfig.json` `include`); it does not typecheck `test/` or `scripts/`.
+
+Tests use `bunfig.toml` to preload `test/setup.ts`, which isolates each run to a temp `DATA_DIR` and forces test credentials, so they never touch your real `data/` or `.env`. CI (`.github/workflows/ci.yml`) runs typecheck, tests, and a Docker image build.
+
+### Load test
+
+`scripts/load-test.ts` sends concurrent non-streaming `POST /v1/messages` requests and prints throughput, latency percentiles (p50/p95/p99), and error summaries:
+
+```bash
+bun scripts/load-test.ts --key="$ROUTER_MASTER_KEY" --model=glm-4.6
+```
+
+Flags (each also has an env fallback): `--base-url` (`BASE_URL`, default `http://127.0.0.1:4000`), `--key` (`ROUTER_MASTER_KEY`), `--model` (`MODEL`, default `claude-3-5-haiku-20241022`), `--concurrency` (`CONCURRENCY`, default `20`, max `500`), `--duration` (`DURATION_MS`, default `10000`). `--flag=value` and `--flag value` both work.
+
+The default model is only a placeholder: a fresh install seeded from `COMMANDCODE_API_KEY` exposes whatever catalog its provider returns, so an unknown model returns `404` and the script exits non-zero. List slugs with `GET /v1/models` and pass `--model=<slug>`; the script prints a hint when it sees 404s.

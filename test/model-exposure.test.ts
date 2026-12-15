@@ -4,6 +4,7 @@ import {
   buildFamilyMetadata,
   buildPublicIdMap,
   findModelByPublicId,
+  isClaudeDesktopSafeModelId,
   isModelExposed,
   publicIdFor,
 } from "../src/model-exposure";
@@ -21,18 +22,55 @@ function model(slug: string, upstreamId = slug): CatalogModel {
 }
 
 describe("model exposure", () => {
-  test("aliases non-Claude models and leaves Claude ids alone", () => {
-    expect(aliasFor("glm-4.6")).toBe("claude-glm-4-6");
-    expect(aliasFor("GLM-5.2")).toBe("claude-glm-5-2");
-    expect(aliasFor("Kimi-K3.1-Pro")).toBe("claude-kimi-k3-1-pro");
-    expect(aliasFor("gpt-4o")).toBe("claude-gpt-4o");
-    expect(aliasFor("claude-3-5-sonnet")).toBe("claude-3-5-sonnet");
-    expect(aliasFor("anthropic-claude")).toBe("anthropic-claude");
-    expect(aliasFor("beam-contributor:free")).toBe(
-      "claude-beam-contributor-free",
+  test("aliases non-Claude models safely and leaves real Claude ids alone", () => {
+    const glm = aliasFor("glm-4.6");
+    expect(glm).toMatch(/^claude-sonnet--[a-z0-9]+$/);
+    expect(glm).not.toContain("glm");
+    expect(isClaudeDesktopSafeModelId(glm)).toBe(true);
+
+    // Deterministic per slug.
+    expect(aliasFor("glm-4.6")).toBe(glm);
+
+    // Tier inference from slug tokens.
+    expect(aliasFor("deepseek-v4-flash")).toMatch(/^claude-haiku--[a-z0-9]+$/);
+    expect(aliasFor("Kimi-K3.1-Pro")).toMatch(/^claude-opus--[a-z0-9]+$/);
+    expect(aliasFor("gpt-4o")).toMatch(/^claude-sonnet--[a-z0-9]+$/);
+    expect(aliasFor("GLM-5.2")).toMatch(/^claude-sonnet--[a-z0-9]+$/);
+
+    for (const slug of [
+      "glm-4.6",
+      "GLM-5.2",
+      "Kimi-K3.1-Pro",
+      "gpt-4o",
+      "beam-contributor:free",
+    ]) {
+      const alias = aliasFor(slug);
+      expect(alias).toMatch(/^claude-/);
+      expect(alias).toMatch(/^[a-z0-9-]+$/);
+      expect(alias).not.toBe(slug.toLowerCase().replace(/[^a-z0-9-]+/g, "-"));
+      expect(isClaudeDesktopSafeModelId(alias)).toBe(true);
+      for (const brand of ["glm", "kimi", "gpt", "deepseek", "qwen", "gemini"]) {
+        expect(alias).not.toContain(brand);
+      }
+    }
+
+    // Slugs without a claude/anthropic token are aliased, not left as-is.
+    expect(aliasFor("beam-contributor:free")).toMatch(
+      /^claude-sonnet--[a-z0-9]{8}$/,
     );
+
+    // Real Claude/anthropic IDs without brand tokens stay unchanged.
+    expect(aliasFor("claude-3-5-sonnet")).toBe("claude-3-5-sonnet");
+    expect(aliasFor("claude-sonnet-4-6")).toBe("claude-sonnet-4-6");
+    expect(aliasFor("anthropic-claude")).toBe("anthropic-claude");
+
+    // Slugs that contain a brand token are hashed even with a claude prefix.
+    expect(isClaudeDesktopSafeModelId("claude-glm-4-6")).toBe(false);
+    expect(aliasFor("claude-glm-4-6")).not.toContain("glm");
+    expect(isClaudeDesktopSafeModelId(aliasFor("claude-glm-4-6"))).toBe(true);
+
     expect(publicIdFor(model("glm-4.6"), "off")).toBe("glm-4.6");
-    expect(publicIdFor(model("glm-4.6"), "all")).toBe("claude-glm-4-6");
+    expect(publicIdFor(model("glm-4.6"), "all")).toBe(aliasFor("glm-4.6"));
     expect(aliasFor("glm-4.6")).toMatch(/^[a-z0-9-]+$/);
   });
 
@@ -45,14 +83,13 @@ describe("model exposure", () => {
 
   test("resolves slugs, upstream ids, and aliases", () => {
     const models = [model("glm-4.6", "z-ai/glm-4.6"), model("gpt-4o")];
+    const alias = aliasFor("glm-4.6");
     expect(findModelByPublicId(models, "glm-4.6", "off")?.slug).toBe("glm-4.6");
     expect(findModelByPublicId(models, "z-ai/glm-4.6", "off")?.slug).toBe(
       "glm-4.6",
     );
-    expect(findModelByPublicId(models, "claude-glm-4-6", "off")).toBeUndefined();
-    expect(findModelByPublicId(models, "claude-glm-4-6", "all")?.slug).toBe(
-      "glm-4.6",
-    );
+    expect(findModelByPublicId(models, alias, "off")).toBeUndefined();
+    expect(findModelByPublicId(models, alias, "all")?.slug).toBe("glm-4.6");
   });
 
   test("assigns alias tiers while preferring real Claude defaults", () => {
@@ -83,15 +120,29 @@ describe("model exposure", () => {
       model("claude-3-5-sonnet"),
       model("3-5-sonnet"),
       model("Kimi-K3"),
+      model("claude-sonnet-4-6"),
+      model("CLAUDE-sonnet-4-6"),
     ];
     const ids = buildPublicIdMap(models, "all");
     const values = [...ids.values()];
     expect(new Set(values).size).toBe(values.length);
-    for (const id of values) expect(id).toMatch(/^[a-z0-9-]+$/);
+    for (const id of values) {
+      expect(id).toMatch(/^[a-z0-9-]+$/);
+      expect(isClaudeDesktopSafeModelId(id)).toBe(true);
+    }
     expect(ids.get("claude-3-5-sonnet")).toBe("claude-3-5-sonnet");
-    expect(ids.get("3-5-sonnet")).toBe("claude-3-5-sonnet-2");
-    expect(ids.get("Kimi-K3")).toBe("claude-kimi-k3");
-    expect(ids.get("glm-4.6")).toMatch(/^claude-glm-4-6(-2)?$/);
-    expect(ids.get("glm-4-6")).toMatch(/^claude-glm-4-6(-2)?$/);
+    expect(ids.get("3-5-sonnet")).toBe(aliasFor("3-5-sonnet"));
+    expect(ids.get("3-5-sonnet")).not.toBe("claude-3-5-sonnet");
+    expect(ids.get("Kimi-K3")).toBe(aliasFor("Kimi-K3"));
+    expect(ids.get("glm-4.6")).toBe(aliasFor("glm-4.6"));
+    expect(ids.get("glm-4-6")).toBe(aliasFor("glm-4-6"));
+    expect(ids.get("glm-4.6")).not.toBe(ids.get("glm-4-6"));
+
+    // Slugs that normalize to the same real-Claude ID still collide safely.
+    const collided = [
+      ids.get("claude-sonnet-4-6"),
+      ids.get("CLAUDE-sonnet-4-6"),
+    ].sort();
+    expect(collided).toEqual(["claude-sonnet-4-6", "claude-sonnet-4-6-2"]);
   });
 });

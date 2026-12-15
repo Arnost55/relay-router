@@ -53,13 +53,14 @@ async function authenticateOidc(token: string): Promise<ResolvedAuth | null> {
   try {
     const verified = await verifyOidcToken(token);
     const access = resolveOidcAccess(verified.groups, verified.email);
+    const subject = verified.subject;
     return {
-      id: `oidc:${verified.claims.sub}`,
+      id: `oidc:${subject}`,
       name:
         verified.email ||
         (typeof verified.claims.name === "string"
           ? verified.claims.name
-          : verified.claims.sub),
+          : subject),
       scope: access.admin ? "admin" : "inference",
       allowedModels: access.allowedModels,
       deniedModels: access.deniedModels,
@@ -67,7 +68,7 @@ async function authenticateOidc(token: string): Promise<ResolvedAuth | null> {
       budgetUsd: access.budgetUsd,
       budgetPeriod: access.budgetPeriod,
       oidc: {
-        sub: verified.claims.sub,
+        sub: subject,
         email: verified.email || undefined,
         groups: verified.groups,
       },
@@ -91,6 +92,12 @@ export async function authenticate(c: Context): Promise<ResolvedAuth | null> {
 
 /** Middleware for `/v1/*` — requires master key, client key, or valid OIDC JWT. */
 export const apiKeyAuth: MiddlewareHandler = async (c, next) => {
+  // The v1 and openai sub-apps are both mounted under /v1, so their `use("*")`
+  // middlewares both match. Skip re-authenticating once a principal is set.
+  if (c.get("auth")) {
+    await next();
+    return;
+  }
   const auth = await authenticate(c);
   if (!auth) {
     return c.json(

@@ -10,7 +10,16 @@ const MAX_DECRYPT_CACHE = 256;
 
 let cachedRawKey: string | null = null;
 let cachedDerivedKey: Buffer | null = null;
+let decryptFailureWarned = false;
 const decryptCache = new Map<string, string>();
+
+function warnDecryptFailure(): void {
+  if (decryptFailureWarned) return;
+  decryptFailureWarned = true;
+  console.error(
+    "[router] failed to decrypt stored provider key — check ROUTER_ENCRYPTION_KEY; re-enter the credential in the dashboard",
+  );
+}
 
 function rawKey(): string | null {
   const raw = (process.env.ROUTER_ENCRYPTION_KEY || "").trim();
@@ -52,7 +61,12 @@ export function encryptSecret(plain: string): string {
   return PREFIX + Buffer.concat([iv, tag, encrypted]).toString("base64");
 }
 
-/** Decrypt a stored provider key. Plaintext values pass through unchanged. */
+/**
+ * Decrypt a stored provider key. Plaintext values pass through unchanged.
+ * Encrypted values that cannot be decrypted (missing/wrong key or corrupt
+ * ciphertext) yield "" — never the ciphertext, which would be sent as a bearer
+ * token upstream.
+ */
 export function decryptSecret(value: string): string {
   if (!isEncrypted(value)) return value;
 
@@ -60,7 +74,10 @@ export function decryptSecret(value: string): string {
   if (cached !== undefined) return cached;
 
   const key = deriveKey();
-  if (!key) return value; // cannot decrypt without the key
+  if (!key) {
+    warnDecryptFailure();
+    return "";
+  }
 
   try {
     const buf = Buffer.from(value.slice(PREFIX.length), "base64");
@@ -76,14 +93,17 @@ export function decryptSecret(value: string): string {
     decryptCache.set(value, plain);
     return plain;
   } catch {
-    return value;
+    warnDecryptFailure();
+    return "";
   }
 }
 
 /** Masked hint for the UI, computed from the decrypted key. */
 export function secretHint(value: string): string {
   if (!value) return "";
-  if (isEncrypted(value) && !rawKey()) return "••••(encrypted)";
-  const plain = decryptSecret(value);
-  return plain ? `••••${plain.slice(-4)}` : "";
+  if (isEncrypted(value)) {
+    const plain = decryptSecret(value);
+    return plain ? `••••${plain.slice(-4)}` : "••••(unreadable)";
+  }
+  return `••••${value.slice(-4)}`;
 }

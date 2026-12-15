@@ -16,6 +16,7 @@ const store = await import("../src/store");
 const { getCatalog, invalidateCatalog } = await import("../src/catalog");
 const { v1 } = await import("../src/routes/v1");
 const { admin } = await import("../src/routes/admin");
+const { aliasFor } = await import("../src/model-exposure");
 
 let lastHeaders: Record<string, string> = {};
 let lastBody = "";
@@ -108,6 +109,46 @@ beforeAll(async () => {
         const raw = await req.text();
         lastBody = raw;
         const body = JSON.parse(raw) as any;
+        if (body.safeguards) {
+          return Response.json({
+            id: "msg_safeguards",
+            type: "message",
+            role: "assistant",
+            model: body.model,
+            content: [
+              {
+                type: "server_tool_use",
+                id: "srvtoolu_server_keep_unchanged",
+                name: "web_search",
+                input: { query: "kept" },
+              },
+              {
+                type: "web_search_tool_result",
+                tool_use_id: "srvtoolu_server_keep_unchanged",
+                content: [
+                  {
+                    type: "web_search_result",
+                    title: "Example",
+                    url: "https://example.com/kept",
+                  },
+                ],
+              },
+              {
+                type: "tool_use",
+                id: "toolu_client_keep_unchanged",
+                name: "get",
+                input: { a: 1 },
+              },
+              { type: "text", text: "done" },
+            ],
+            stop_reason: "tool_use",
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 1 },
+            safeguard_results: [
+              { id: "sg_1", verdict: "allow", details: { nested: { unknown: true } } },
+            ],
+          });
+        }
         if (String(body.model).includes("claude-bad")) {
           return new Response(
             JSON.stringify({
@@ -654,12 +695,14 @@ describe("wire fidelity integration", () => {
         body: JSON.stringify({ claude_exposure: mode }),
       });
 
+    const glmAlias = aliasFor("glm-4.6");
+
     await setExposure("all");
     const all = (await (
       await app.request("/v1/models", { headers: auth })
     ).json()) as any;
     const ids = all.data.map((m: any) => m.id);
-    expect(ids).toContain("claude-glm-4-6");
+    expect(ids).toContain(glmAlias);
     expect(ids).toContain("claude-sonnet-mock");
     for (const id of ids) expect(id).toMatch(/^[a-z0-9-]+$/);
 
@@ -667,14 +710,14 @@ describe("wire fidelity integration", () => {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify({
-        model: "claude-glm-4-6",
+        model: glmAlias,
         max_tokens: 8,
         messages: [{ role: "user", content: "hi" }],
       }),
     });
     const aliasJson = (await aliasRes.json()) as any;
     expect(aliasJson.content[0].text).toBe("Hello world");
-    expect(aliasJson.model).toBe("claude-glm-4-6");
+    expect(aliasJson.model).toBe(glmAlias);
 
     const nativeJson = (await (
       await app.request("/v1/messages", {
@@ -689,9 +732,9 @@ describe("wire fidelity integration", () => {
     ).json()) as any;
     expect(nativeJson.content[0].text).toBe("Hello world");
 
-    const one = await app.request("/v1/models/claude-glm-4-6", { headers: auth });
+    const one = await app.request(`/v1/models/${glmAlias}`, { headers: auth });
     expect(one.status).toBe(200);
-    expect(((await one.json()) as any).id).toBe("claude-glm-4-6");
+    expect(((await one.json()) as any).id).toBe(glmAlias);
 
     store.setModelVisibility("glm-4.6", false);
     try {
@@ -699,13 +742,13 @@ describe("wire fidelity integration", () => {
       const selected = (await (
         await app.request("/v1/models", { headers: auth })
       ).json()) as any;
-      expect(selected.data.some((m: any) => m.id === "claude-glm-4-6")).toBe(false);
+      expect(selected.data.some((m: any) => m.id === glmAlias)).toBe(false);
 
       await setExposure("all");
       const allAgain = (await (
         await app.request("/v1/models", { headers: auth })
       ).json()) as any;
-      expect(allAgain.data.some((m: any) => m.id === "claude-glm-4-6")).toBe(true);
+      expect(allAgain.data.some((m: any) => m.id === glmAlias)).toBe(true);
 
       // "all" also routes the hidden model through its alias.
       const hiddenAlias = (await (
@@ -713,7 +756,7 @@ describe("wire fidelity integration", () => {
           method: "POST",
           headers: { ...auth, "content-type": "application/json" },
           body: JSON.stringify({
-            model: "claude-glm-4-6",
+            model: glmAlias,
             max_tokens: 8,
             messages: [{ role: "user", content: "hi" }],
           }),
@@ -804,6 +847,57 @@ describe("wire fidelity integration", () => {
     );
   });
 
+  test("native pass-through preserves safeguards, server tools, beta headers, and IDs", async () => {
+    const safeguards = {
+      type: "auto",
+      enabled: true,
+      unknown_top_level: { nested: ["keep", { deep: 1 }] },
+    };
+    const tools = [
+      {
+        type: "web_search_20250305",
+        name: "web_search",
+        max_uses: 3,
+        allowed_domains: ["example.com"],
+      },
+      { name: "get", description: "get", input_schema: { type: "object" } },
+    ];
+    const res = await app.request("/v1/messages", {
+      method: "POST",
+      headers: {
+        ...auth,
+        "content-type": "application/json",
+        "anthropic-beta": "dangerous-tool-use-2026-09-03",
+      },
+      body: JSON.stringify({
+        model: "claude-sonnet-mock",
+        max_tokens: 32,
+        messages: [{ role: "user", content: "search safely" }],
+        tools,
+        safeguards,
+      }),
+    });
+    expect(res.status).toBe(200);
+    const json = (await res.json()) as any;
+    expect(json.safeguard_results).toEqual([
+      { id: "sg_1", verdict: "allow", details: { nested: { unknown: true } } },
+    ]);
+    expect(json.content[0].id).toBe("srvtoolu_server_keep_unchanged");
+    expect(json.content[1].tool_use_id).toBe("srvtoolu_server_keep_unchanged");
+    expect(json.content[2].id).toBe("toolu_client_keep_unchanged");
+
+    const forwarded = (await (
+      await fetch(`http://127.0.0.1:${server.port}/_last-body`)
+    ).json()) as any;
+    expect(forwarded.safeguards).toEqual(safeguards);
+    expect(forwarded.tools).toEqual(tools);
+
+    const headers = (await (
+      await fetch(`http://127.0.0.1:${server.port}/_last`)
+    ).json()) as Record<string, string>;
+    expect(headers["anthropic-beta"]).toBe("dangerous-tool-use-2026-09-03");
+  });
+
   test("/v1/models supports optional limit/after_id/before_id pagination", async () => {
     const full = (await (
       await app.request("/v1/models", { headers: auth })
@@ -851,7 +945,8 @@ describe("wire fidelity integration", () => {
       const models = (await (
         await app.request("/v1/models", { headers: auth })
       ).json()) as any;
-      const alias = models.data.find((m: any) => m.id === "claude-glm-4-6");
+      const glmAlias = aliasFor("glm-4.6");
+      const alias = models.data.find((m: any) => m.id === glmAlias);
       const real = models.data.find((m: any) => m.id === "claude-sonnet-mock");
       expect(alias?.anthropic_family_tier).toBe("sonnet");
       expect(real?.anthropic_family_tier).toBe("sonnet");
@@ -859,7 +954,7 @@ describe("wire fidelity integration", () => {
       expect(alias?.is_family_default).toBeUndefined();
 
       const one = (await (
-        await app.request("/v1/models/claude-glm-4-6", { headers: auth })
+        await app.request(`/v1/models/${glmAlias}`, { headers: auth })
       ).json()) as any;
       expect(one.anthropic_family_tier).toBe("sonnet");
     } finally {

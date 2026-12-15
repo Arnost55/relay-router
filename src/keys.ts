@@ -29,6 +29,7 @@ interface ApiKeyRow {
   hash: string;
   scope: string;
   allowed_models: string;
+  denied_models: string;
   budget_usd: number;
   budget_period: string;
   expires_at: string | null;
@@ -43,6 +44,7 @@ export interface PublicApiKey {
   prefix: string;
   scope: string;
   allowed_models: string[];
+  denied_models: string[];
   budget_usd: number;
   budget_period: string;
   expires_at: string | null;
@@ -119,6 +121,7 @@ function toPublic(row: ApiKeyRow): PublicApiKey {
     prefix: row.prefix,
     scope: row.scope,
     allowed_models: parseModels(row.allowed_models),
+    denied_models: parseModels(row.denied_models ?? "[]"),
     budget_usd: row.budget_usd ?? 0,
     budget_period: row.budget_period ?? "monthly",
     expires_at: row.expires_at,
@@ -133,6 +136,7 @@ export interface CreateKeyInput {
   name: string;
   scope?: string;
   allowedModels?: string[];
+  deniedModels?: string[];
   expiresAt?: string | null;
   budgetUsd?: number;
   budgetPeriod?: string;
@@ -145,6 +149,9 @@ export function createApiKey(input: CreateKeyInput): {
   const name = (input.name || "").trim() || "Untitled key";
   const scope: KeyScope = input.scope === "admin" ? "admin" : "inference";
   const models = (input.allowedModels ?? [])
+    .map((m) => m.trim())
+    .filter(Boolean);
+  const deniedModels = (input.deniedModels ?? [])
     .map((m) => m.trim())
     .filter(Boolean);
   const secret = `sk-relay-${crypto.randomUUID().replace(/-/g, "")}`;
@@ -160,8 +167,8 @@ export function createApiKey(input: CreateKeyInput): {
 
   db.run(
     `INSERT INTO api_keys
-       (id, name, prefix, hash, scope, allowed_models, budget_usd, budget_period, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, name, prefix, hash, scope, allowed_models, denied_models, budget_usd, budget_period, expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       name,
@@ -169,6 +176,7 @@ export function createApiKey(input: CreateKeyInput): {
       hashSecret(secret),
       scope,
       JSON.stringify(models),
+      JSON.stringify(deniedModels),
       Number.isFinite(budgetUsd) && budgetUsd > 0 ? budgetUsd : 0,
       budgetPeriod,
       input.expiresAt ?? null,
@@ -238,6 +246,7 @@ export function resolveApiKey(secret: string): ResolvedAuth | null {
     name: row.name,
     scope: row.scope === "admin" ? "admin" : "inference",
     allowedModels: parseModels(row.allowed_models),
+    deniedModels: parseModels(row.denied_models ?? "[]"),
     isMaster: false,
     budgetUsd: row.budget_usd ?? 0,
     budgetPeriod: row.budget_period ?? "monthly",

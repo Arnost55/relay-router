@@ -5,6 +5,10 @@ export interface Usage {
   output: number;
   cacheRead?: number;
   cacheCreation?: number;
+  serverToolUse?: {
+    web_search_requests: number;
+    web_fetch_requests: number;
+  };
 }
 
 /** Mutable flag shared with the logging wrapper to avoid re-decoding chunks. */
@@ -58,9 +62,15 @@ export function transformOpenAIStream(
       let toolCount = 0;
 
       const toolBuffers = new Map<number, ToolBuffer>();
+      let anonOrder = -1;
+      let lastAnonTool: { order: number; id: string | null } | null = null;
 
       const emit = (event: string, data: unknown) => {
-        controller.enqueue(sseFrame(event, data));
+        try {
+          controller.enqueue(sseFrame(event, data));
+        } catch {
+          /* stream was cancelled */
+        }
       };
 
       const ensureStart = () => {
@@ -154,6 +164,20 @@ export function transformOpenAIStream(
         buf.pendingBytes = 0;
       };
 
+      const resolveToolOrder = (call: any, id: string | null): number => {
+        if (typeof call?.index === "number") return call.index;
+        if (id) {
+          if (lastAnonTool && lastAnonTool.id === id) return lastAnonTool.order;
+          anonOrder -= 1;
+          lastAnonTool = { order: anonOrder, id };
+          return anonOrder;
+        }
+        if (lastAnonTool) return lastAnonTool.order;
+        anonOrder -= 1;
+        lastAnonTool = { order: anonOrder, id: null };
+        return anonOrder;
+      };
+
       const handleToolCall = (call: any) => {
         const id = typeof call?.id === "string" && call.id ? call.id : null;
         const name =
@@ -164,7 +188,7 @@ export function transformOpenAIStream(
             : "";
         if (!id && !name && !args) return;
 
-        const order = typeof call.index === "number" ? call.index : 0;
+        const order = resolveToolOrder(call, id);
         let buf = toolBuffers.get(order);
         if (!buf) {
           buf = {
@@ -181,7 +205,7 @@ export function transformOpenAIStream(
         if (id && !buf.id) buf.id = id;
         if (name) {
           if (!buf.name) buf.name = name;
-          else if (!buf.name.includes(name)) buf.name += name;
+          else if (buf.name !== name && !buf.name.endsWith(name)) buf.name += name;
         }
 
         if (args) {
@@ -288,10 +312,13 @@ export function transformOpenAIStream(
         while (!sawDone) {
           const { done, value } = await reader.read();
           if (done) break;
-          buffer += decoder.decode(value, { stream: true });
+          buffer = (buffer + decoder.decode(value, { stream: true })).replace(
+            /\r\n/g,
+            "\n",
+          );
           drain();
         }
-        buffer += decoder.decode();
+        buffer = (buffer + decoder.decode()).replace(/\r\n/g, "\n");
         if (buffer.trim()) processEvent(buffer);
       } catch (err) {
         errored = true;
@@ -344,7 +371,11 @@ export function transformOpenAIStream(
           } catch {
             /* already released */
           }
-          controller.close();
+          try {
+            controller.close();
+          } catch {
+            /* already closed or cancelled */
+          }
         }
       }
     },
@@ -397,33 +428,49 @@ export function passthroughAnthropicStream(
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-          controller.enqueue(value);
-          buffer += decoder.decode(value, { stream: true });
+          try {
+            controller.enqueue(value);
+          } catch {
+            /* stream was cancelled */
+          }
+          buffer = (buffer + decoder.decode(value, { stream: true })).replace(
+            /\r\n/g,
+            "\n",
+          );
           let idx: number;
           while ((idx = buffer.indexOf("\n\n")) >= 0) {
             process(buffer.slice(0, idx));
             buffer = buffer.slice(idx + 2);
           }
         }
+        buffer = (buffer + decoder.decode()).replace(/\r\n/g, "\n");
         if (buffer.trim()) process(buffer);
       } catch (err) {
         if (outcome) outcome.errored = true;
-        controller.enqueue(
-          sseFrame("error", {
-            type: "error",
-            error: {
-              type: "api_error",
-              message: err instanceof Error ? err.message : String(err),
-            },
-          }),
-        );
+        try {
+          controller.enqueue(
+            sseFrame("error", {
+              type: "error",
+              error: {
+                type: "api_error",
+                message: err instanceof Error ? err.message : String(err),
+              },
+            }),
+          );
+        } catch {
+          /* stream was cancelled */
+        }
       } finally {
         try {
           reader.releaseLock();
         } catch {
           /* ignore */
         }
-        controller.close();
+        try {
+          controller.close();
+        } catch {
+          /* already closed or cancelled */
+        }
       }
     },
     cancel(reason) {

@@ -15,7 +15,12 @@ interface BreakerEntry {
   openUntil: number;
   /** Start of the in-flight half-open probe (0 when none). */
   probeAt: number;
+  /** Timestamp of the most recent recorded failure (0 when none). */
+  lastFailureAt: number;
 }
+
+/** Failures older than this no longer count toward the open threshold. */
+export const FAILURE_DECAY_MS = 60_000;
 
 const breakers = new Map<string, BreakerEntry>();
 
@@ -27,6 +32,7 @@ function entryFor(id: string): BreakerEntry {
     failures: 0,
     openUntil: 0,
     probeAt: 0,
+    lastFailureAt: 0,
   };
   breakers.set(id, fresh);
   return fresh;
@@ -57,13 +63,20 @@ export function onSuccess(id: string): void {
   entry.failures = 0;
   entry.openUntil = 0;
   entry.probeAt = 0;
+  entry.lastFailureAt = 0;
 }
 
 export function onFailure(id: string): void {
   const entry = entryFor(id);
   const now = Date.now();
   const threshold = Math.max(1, Math.floor(config.breakerFailureThreshold));
+  // Old failures decay so sporadic errors spread over hours do not
+  // accumulate into an eventual open breaker.
+  if (entry.lastFailureAt && now - entry.lastFailureAt > FAILURE_DECAY_MS) {
+    entry.failures = 0;
+  }
   entry.failures += 1;
+  entry.lastFailureAt = now;
   entry.probeAt = 0;
   if (
     entry.state === "half-open" ||
