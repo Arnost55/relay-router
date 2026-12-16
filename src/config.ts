@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { version } from "../package.json";
 
 const dataDir = process.env.DATA_DIR
   ? process.env.DATA_DIR
@@ -55,7 +56,7 @@ export const config = {
   ),
   commandCodeKey: (process.env.COMMANDCODE_API_KEY || "").trim(),
   modelCacheTtlMs: Number(process.env.MODEL_CACHE_TTL_MS || 60_000),
-  version: "1.0.0",
+  version,
   // Governance / safety limits
   maxBodyBytes: numEnv("MAX_BODY_BYTES", 10 * 1024 * 1024),
   // Opt-in: overlay a local user's sync profile when an external OIDC
