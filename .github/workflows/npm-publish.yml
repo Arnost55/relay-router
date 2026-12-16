@@ -1,0 +1,49 @@
+name: Publish npm
+
+# Tag-driven release publish via npm trusted publishing (GitHub Actions OIDC).
+# No NPM_TOKEN / NODE_AUTH_TOKEN is set: the npm CLI exchanges the GitHub OIDC
+# token for a short-lived publish credential.
+#
+# One-time npm-side setup (npmjs.com -> @arnost55/relay-router -> Settings ->
+# Trusted publishing -> GitHub Actions):
+#   Organization/user: Arnost55
+#   Repository:        relay-router
+#   Workflow filename: npm-publish.yml   (filename only, exact case + .yml)
+#   Environment:       (leave blank)
+# and enable direct "npm publish" (configs created after 2026-09-03 default to
+# stage-only). The first successful OIDC publish must happen within 2 days.
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  id-token: write   # Required for npm OIDC trusted publishing
+  contents: read
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+
+      # Trusted publishing requires npm CLI >= 11.5.1 (Node >= 22.14).
+      - name: Ensure npm CLI is current
+        run: npm install -g npm@latest
+
+      # No `npm ci` / build / test: this repo uses Bun (bun.lock, no committed
+      # package-lock.json), there is no build step, and the CI workflow already
+      # typechecks, lints, tests and smoke-builds the tagged commit. The `files`
+      # allowlist in package.json controls the tarball contents.
+      - name: Publish to npm (OIDC trusted publishing)
+        run: npm publish --access public
