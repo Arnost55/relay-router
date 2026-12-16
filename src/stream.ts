@@ -1,5 +1,5 @@
 import { config } from "./config";
-import { mapStopReason } from "./translate";
+import { extractOpenAIReasoningText, mapStopReason } from "./translate";
 
 export interface Usage {
   input: number;
@@ -436,12 +436,7 @@ export function transformOpenAIStream(
 
         ensureStart();
 
-        const reasoning =
-          typeof delta.reasoning_content === "string"
-            ? delta.reasoning_content
-            : typeof delta.reasoning === "string"
-              ? delta.reasoning
-              : "";
+        const reasoning = extractOpenAIReasoningText(delta, true);
         if (reasoning) {
           openThinking();
           if (thinkingOpen) {

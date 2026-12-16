@@ -214,6 +214,41 @@ describe("openaiToAnthropicRequest", () => {
         { type: "text", text: "ok" },
       ],
     });
+
+    const encrypted =
+      "rt1.prd1.F/7Ox6U2SHposu8V5bvhAyVQbFvBkRW5RhT+SWqDt6yxllxQbZoQ3BHMfgYOMpDiAvkX7f3JJWq/YZsNuNBa/C7u+IxBQEHmGoYAcK8983tWq2KfmzpY+9ku/8bQSI/2hwb/c+LtZvm+wdE=";
+    const hidden = openaiToAnthropicRequest({
+      model: "m",
+      messages: [
+        { role: "assistant", content: "ok", reasoning: encrypted },
+      ],
+    });
+    expect(hidden.messages[0]).toEqual({
+      role: "assistant",
+      content: [{ type: "text", text: "ok" }],
+    });
+
+    const summarized = openaiToAnthropicRequest({
+      model: "m",
+      messages: [
+        {
+          role: "assistant",
+          content: "ok",
+          reasoning: encrypted,
+          reasoning_details: [
+            { type: "reasoning.encrypted", data: encrypted },
+            { type: "reasoning.summary", summary: "Visible summary" },
+          ],
+        },
+      ],
+    });
+    expect(summarized.messages[0]).toEqual({
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "Visible summary", signature: "" },
+        { type: "text", text: "ok" },
+      ],
+    });
   });
 });
 

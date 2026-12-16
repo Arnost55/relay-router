@@ -37,7 +37,12 @@ import {
 import { resolveModelRequestMap } from "./model-map";
 import { markProviderKeyCooldown, pickProviderKey } from "./provider-keys";
 import type { Catalog, CatalogModel, Provider } from "./types";
-import { anthropicToOpenAI, mapStopReason, openAIToAnthropic } from "./translate";
+import {
+  anthropicToOpenAI,
+  extractOpenAIReasoningText,
+  mapStopReason,
+  openAIToAnthropic,
+} from "./translate";
 import {
   createBackpressure,
   createSseNormalizer,
@@ -993,12 +998,7 @@ async function consumeOpenAISSE(
     const choice = chunk.choices?.[0];
     if (!choice) return;
     const delta = choice.delta ?? {};
-    const reasoning =
-      typeof delta.reasoning_content === "string"
-        ? delta.reasoning_content
-        : typeof delta.reasoning === "string"
-          ? delta.reasoning
-          : "";
+    const reasoning = extractOpenAIReasoningText(delta, true);
     if (reasoning) {
       result.reasoning += reasoning;
       onReasoning(reasoning);
@@ -1265,12 +1265,7 @@ async function callOpenAIServerToolsJson(
         content: message.content ?? null,
         tool_calls: serverCalls,
       };
-      const serverReasoning =
-        typeof message.reasoning_content === "string"
-          ? message.reasoning_content
-          : typeof message.reasoning === "string"
-            ? message.reasoning
-            : "";
+      const serverReasoning = extractOpenAIReasoningText(message, false);
       if (serverReasoning) {
         serverAssistant.reasoning_content = serverReasoning;
       }

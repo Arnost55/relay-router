@@ -303,6 +303,93 @@ describe("openAIToAnthropic", () => {
   });
 });
 
+describe("encrypted reasoning and summaries", () => {
+  const encrypted =
+    "rt1.prd1.F/7Ox6U2SHposu8V5bvhAyVQbFvBkRW5RhT+SWqDt6yxllxQbZoQ3BHMfgYOMpDiAvkX7f3JJWq/YZsNuNBa/C7u+IxBQEHmGoYAcK8983tWq2KfmzpY+9ku/8bQSI/2hwb/c+LtZvm+wdE=";
+
+  test("hides encrypted reasoning blobs from thinking blocks", () => {
+    const out = openAIToAnthropic(
+      {
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { content: "hi", reasoning: encrypted },
+          },
+        ],
+      },
+      "m",
+    );
+    expect(out.content).toEqual([{ type: "text", text: "hi" }]);
+  });
+
+  test("prefers visible reasoning_details summaries over encrypted payloads", () => {
+    const summaryOut = openAIToAnthropic(
+      {
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              content: "hi",
+              reasoning: encrypted,
+              reasoning_details: [
+                { type: "reasoning.encrypted", data: encrypted },
+                { type: "reasoning.summary", summary: "Short summary" },
+              ],
+            },
+          },
+        ],
+      },
+      "m",
+    );
+    expect(summaryOut.content[0]).toEqual({
+      type: "thinking",
+      thinking: "Short summary",
+      signature: "",
+    });
+    expect(summaryOut.content[1]).toEqual({ type: "text", text: "hi" });
+
+    const textOut = openAIToAnthropic(
+      {
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              content: "hi",
+              reasoning_details: [
+                { type: "reasoning.encrypted", data: encrypted },
+                { type: "reasoning.text", text: "Visible thought" },
+              ],
+            },
+          },
+        ],
+      },
+      "m",
+    );
+    expect(textOut.content[0]).toEqual({
+      type: "thinking",
+      thinking: "Visible thought",
+      signature: "",
+    });
+
+    const plain = openAIToAnthropic(
+      {
+        choices: [
+          {
+            finish_reason: "stop",
+            message: { content: "hi", reasoning: "Plain reasoning" },
+          },
+        ],
+      },
+      "m",
+    );
+    expect(plain.content[0]).toEqual({
+      type: "thinking",
+      thinking: "Plain reasoning",
+      signature: "",
+    });
+  });
+});
+
 describe("mapStopReason", () => {
   test("maps finish reasons", () => {
     expect(mapStopReason("stop")).toBe("end_turn");

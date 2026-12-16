@@ -125,6 +125,69 @@ describe("transformOpenAIStream", () => {
     expect(thinkingStop).toBeLessThan(textStartIdx);
   });
 
+  test("encrypted reasoning deltas are suppressed while summaries stream", async () => {
+    const encrypted =
+      "rt1.prd1.F/7Ox6U2SHposu8V5bvhAyVQbFvBkRW5RhT+SWqDt6yxllxQbZoQ3BHMfgYOMpDiAvkX7f3JJWq/YZsNuNBa/C7u+IxBQEHmGoYAcK8983tWq2KfmzpY+9ku/8bQSI/2hwb/c+LtZvm+wdE=";
+    const hidden = transformOpenAIStream(
+      streamFrom([
+        frame({ choices: [{ delta: { reasoning: encrypted } }] }),
+        frame({ choices: [{ delta: { content: "Answer" } }] }),
+        frame({ choices: [{ delta: {}, finish_reason: "stop" }] }),
+        "data: [DONE]\n\n",
+      ]),
+      "m",
+      { input: 0, output: 0 },
+    );
+    const hiddenEvents = await collect(hidden);
+    expect(
+      hiddenEvents.some(
+        (e) =>
+          e.event === "content_block_start" &&
+          e.data.content_block.type === "thinking",
+      ),
+    ).toBe(false);
+    expect(
+      hiddenEvents
+        .filter((e) => e.event === "content_block_delta" && e.data.delta.type === "text_delta")
+        .map((e) => e.data.delta.text)
+        .join(""),
+    ).toBe("Answer");
+
+    const summarized = transformOpenAIStream(
+      streamFrom([
+        frame({
+          choices: [
+            {
+              delta: {
+                reasoning: encrypted,
+                reasoning_details: [
+                  { type: "reasoning.encrypted", data: encrypted },
+                  { type: "reasoning.summary", summary: "Summary" },
+                ],
+              },
+            },
+          ],
+        }),
+        frame({ choices: [{ delta: { content: "Answer" } }] }),
+        frame({ choices: [{ delta: {}, finish_reason: "stop" }] }),
+        "data: [DONE]\n\n",
+      ]),
+      "m",
+      { input: 0, output: 0 },
+    );
+    const summarizedEvents = await collect(summarized);
+    expect(
+      summarizedEvents
+        .filter(
+          (e) =>
+            e.event === "content_block_delta" &&
+            e.data.delta.type === "thinking_delta",
+        )
+        .map((e) => e.data.delta.thinking)
+        .join(""),
+    ).toBe("Summary");
+  });
+
   test("tool calls with a split name stream valid tool_use blocks", async () => {
     const stream = transformOpenAIStream(
       streamFrom([

@@ -13,6 +13,75 @@ import {
 
 type Dict = Record<string, any>;
 
+/**
+ * Providers such as SubQ Savant via Vercel AI Gateway return encrypted
+ * reasoning tokens (e.g. `rt1.prd1....`) in `message.reasoning` /
+ * `delta.reasoning`. Those blobs are opaque and must not be shown as thinking
+ * text. Detect them so callers can fall back to `reasoning_details` summaries.
+ */
+export function isEncryptedReasoningText(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (/^rt\d+\.[a-z0-9]+\./i.test(trimmed)) return true;
+  if (
+    trimmed.length >= 64 &&
+    !/\s/.test(trimmed) &&
+    /^[A-Za-z0-9+/=_-]+$/.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function reasoningDetailText(detail: unknown): string {
+  if (!detail || typeof detail !== "object" || Array.isArray(detail)) {
+    return "";
+  }
+  const record = detail as Dict;
+  const type = typeof record.type === "string" ? record.type : "";
+  if (type === "reasoning.encrypted") return "";
+  if (type === "reasoning.summary" || type === "reasoning.text") {
+    if (typeof record.summary === "string") return record.summary;
+    if (typeof record.text === "string") return record.text;
+    return "";
+  }
+  if (typeof record.summary === "string") return record.summary;
+  if (typeof record.text === "string") return record.text;
+  return "";
+}
+
+/**
+ * Extract displayable reasoning from an OpenAI-compatible message or delta.
+ * Structured `reasoning_details` summaries/text win; an encrypted flat
+ * `reasoning`/`reasoning_content` blob is ignored rather than surfaced.
+ */
+export function extractOpenAIReasoningText(
+  source: unknown,
+  streaming = false,
+): string {
+  if (!source || typeof source !== "object" || Array.isArray(source)) {
+    return "";
+  }
+  const record = source as Dict;
+  if (Array.isArray(record.reasoning_details)) {
+    const parts = record.reasoning_details
+      .map((detail: unknown) => reasoningDetailText(detail))
+      .filter((part: string) => part.trim().length > 0);
+    if (parts.length > 0) {
+      return parts.join(streaming ? "" : "\n\n");
+    }
+  }
+  const flat =
+    typeof record.reasoning_content === "string"
+      ? record.reasoning_content
+      : typeof record.reasoning === "string"
+        ? record.reasoning
+        : "";
+  if (!flat || isEncryptedReasoningText(flat)) return "";
+  return flat;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Anthropic -> OpenAI                                                        */
 /* -------------------------------------------------------------------------- */
@@ -397,9 +466,7 @@ function safeParseArgs(raw: unknown): unknown {
 }
 
 function reasoningText(message: Dict): string {
-  if (typeof message?.reasoning_content === "string") return message.reasoning_content;
-  if (typeof message?.reasoning === "string") return message.reasoning;
-  return "";
+  return extractOpenAIReasoningText(message, false);
 }
 
 export function openAIToAnthropic(json: Dict, modelSlug: string): Dict {

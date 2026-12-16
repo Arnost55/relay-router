@@ -5,6 +5,11 @@
  * instead of throwing so a single odd message cannot fail the whole request.
  */
 
+import {
+  extractOpenAIReasoningText,
+  isEncryptedReasoningText,
+} from "./translate";
+
 type Dict = Record<string, any>;
 
 type Role = "user" | "assistant";
@@ -102,11 +107,7 @@ function userBlocks(content: unknown): Dict[] {
 }
 
 function assistantReasoning(message: Dict): string {
-  if (typeof message.reasoning_content === "string") {
-    return message.reasoning_content;
-  }
-  if (typeof message.reasoning === "string") return message.reasoning;
-  return "";
+  return extractOpenAIReasoningText(message, false);
 }
 
 function assistantBlocks(message: Dict): Dict[] {
@@ -315,7 +316,11 @@ export function anthropicToOpenAIChat(message: any, model: string): any {
   for (const block of blocks) {
     if (!isObj(block)) continue;
     if (block.type === "thinking") {
-      if (typeof block.thinking === "string" && block.thinking.length > 0) {
+      if (
+        typeof block.thinking === "string" &&
+        block.thinking.length > 0 &&
+        !isEncryptedReasoningText(block.thinking)
+      ) {
         reasoningParts.push(block.thinking);
       }
     } else if (block.type === "text" && typeof block.text === "string") {
@@ -479,7 +484,8 @@ export function anthropicSseToOpenAIChunks(
       } else if (
         delta.type === "thinking_delta" &&
         typeof delta.thinking === "string" &&
-        delta.thinking
+        delta.thinking &&
+        !isEncryptedReasoningText(delta.thinking)
       ) {
         out.push(chunkFrame(state, { reasoning_content: delta.thinking }));
       } else if (delta.type === "input_json_delta") {
