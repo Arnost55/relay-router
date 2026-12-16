@@ -443,30 +443,37 @@ checkout). It uses only Node built-ins and runs under Node or Bun. You do not
 need to clone the repo — run it from npm, or download the release asset:
 
 ```bash
-# No clone: from the npm registry (Node or Bun)
-npx relay-apply-desktop-config '<base64-bundle>'
-bunx relay-apply-desktop-config '<base64-bundle>'
+# Recommended for real bundles: pass a FILE, not base64 on the command line.
+# Large inline arguments hit the OS command-length limit (Windows cmd ~8 KB).
+# Save the copied base64 as relay-desktop-bundle.txt, then run one of:
+npx relay-apply-desktop-config --from-file relay-desktop-bundle.txt
+bunx relay-apply-desktop-config --from-file relay-desktop-bundle.txt
 
-# Or the single-file GitHub release asset (v0.1.0 and later)
+# Or pipe the file via stdin (no length limit):
+cat relay-desktop-bundle.txt | npx relay-apply-desktop-config --stdin
+# PowerShell: Get-Content -Raw relay-desktop-bundle.txt | npx relay-apply-desktop-config --stdin
+
+# No npx/bunx? use the single-file release asset (v0.1.0+):
 curl -fsSL -o apply-desktop-config.mjs \
   https://github.com/Arnost55/relay-router/releases/download/v0.1.0/apply-desktop-config.mjs
-node apply-desktop-config.mjs '<base64-bundle>'
+node apply-desktop-config.mjs --from-file relay-desktop-bundle.txt
 
-# From a checkout: paste the base64 bundle as an argument
-bun scripts/apply-desktop-config.mjs '<base64-bundle>'
-
-# Or read it from a file / stdin
+# From a source checkout:
 bun scripts/apply-desktop-config.mjs --from-file relay-desktop-bundle.txt
-cat relay-desktop-bundle.txt | bun scripts/apply-desktop-config.mjs --stdin
 
-# Validate and show target files without writing
-bun scripts/apply-desktop-config.mjs --dry-run --json '<base64-bundle>'
+# The inline '<base64-bundle>' argument is for SMALL bundles only:
+npx relay-apply-desktop-config '<base64-bundle>'
+
+# Validate target files without writing:
+npx relay-apply-desktop-config --dry-run --json --from-file relay-desktop-bundle.txt
 ```
 
-Run a downloaded file by path (`node apply-desktop-config.mjs …`); piping the
-script itself to `node -` does not trigger the CLI entry point, so download it
-to a file first. The unscoped `relay-router` npm name is an unrelated
-third-party package — use `relay-apply-desktop-config` for this tool.
+Prefer `--from-file` (or `--stdin`) for anything beyond a short bundle;
+`--from-file` also accepts a raw JSON bundle. Run a downloaded script by path
+(`node apply-desktop-config.mjs …`); piping the script itself to `node -` does
+not trigger the CLI entry point, so download it to a file first. The unscoped
+`relay-router` npm name is an unrelated third-party package — use
+`relay-apply-desktop-config` for this tool.
 
 Options: `--bundle <base64>`, `--from-file <path>`, `--stdin`,
 `--config-library <dir>`, `--claude-user-data-dir <dir>`, `--profile-id <id>`,

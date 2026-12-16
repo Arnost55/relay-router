@@ -856,10 +856,11 @@
                 <textarea id="dc-output" rows="4" readonly spellcheck="false"></textarea>
               </div>
               <div class="inline-flex" style="margin-top:8px;gap:10px;align-items:center;flex-wrap:wrap">
-                <button class="btn sm" id="dc-copy">Copy</button>
+                <button class="btn sm" id="dc-copy">Copy base64</button>
+                <button class="btn sm" id="dc-download">Download bundle.txt</button>
                 <span class="muted" id="dc-key-info" style="font-size:12px" aria-live="polite"></span>
               </div>
-              <p class="muted" style="font-size:11px;margin:8px 0 0">Apply with <span class="mono">bun scripts/apply-desktop-config.mjs '&lt;base64&gt;'</span> (or the <span class="mono">relay-apply-desktop-config</span> bin); base64 is not encryption — treat the bundle like a secret.</p>
+              <p class="muted" style="font-size:11px;margin:8px 0 0">Large bundles exceed the OS command-line length limit when passed inline. Download or copy the base64 to a file, then run <span class="mono">npx relay-apply-desktop-config --from-file bundle.txt</span> (or <span class="mono">bunx</span> / <span class="mono">node apply-desktop-config.mjs</span>); stdin also works: <span class="mono">Get-Content -Raw bundle.txt | npx relay-apply-desktop-config --stdin</span>. The inline <span class="mono">'&lt;base64&gt;'</span> argument is for small bundles only. Base64 is not encryption — treat the bundle like a secret.</p>
             </div>
           </div>
         </div>
@@ -3802,6 +3803,24 @@ $('#dc-copy').addEventListener('click', async () => {
   const el = $('#dc-output');
   const ok = await copyToClipboard(el.value, el);
   toast(ok ? 'Copied to clipboard' : 'Copy failed — select the config and copy manually', !ok);
+});
+
+$('#dc-download').addEventListener('click', () => {
+  const value = $('#dc-output').value || '';
+  if (!value.trim()) {
+    toast('Generate a config first', true);
+    return;
+  }
+  const blob = new Blob([value], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'relay-desktop-bundle.txt';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+  toast('Downloaded relay-desktop-bundle.txt');
 });
 
 $('#claude-mode').addEventListener('change', () => {
