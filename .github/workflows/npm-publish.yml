@@ -55,3 +55,40 @@ jobs:
       # allowlist in package.json controls the tarball contents.
       - name: Publish to npm (OIDC trusted publishing)
         run: npm publish --access public
+
+  publish-applier:
+    name: Publish desktop installer to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+
+      - name: Ensure npm CLI is current
+        run: npm install -g npm@latest
+
+      # The standalone relay-apply-desktop-config installer is the
+      # dependency-free applier CLI living in scripts/. Publish that directory
+      # as its own npm package. On a v* tag, stamp the version from the tag
+      # (v0.1.2 -> 0.1.2); manual workflow_dispatch uses the committed version.
+      # Requires an npm trusted publisher for relay-apply-desktop-config
+      # pointing at this same workflow (Arnost55/relay-router, npm-publish.yml);
+      # the GitHub OIDC token (id-token: write, inherited from workflow
+      # permissions) is exchanged per package by the npm CLI.
+      - name: Publish installer package (OIDC trusted publishing)
+        working-directory: scripts
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME#v}"
+            npm version "$TAG" --no-git-tag-version --allow-same-version
+          fi
+          npm publish --access public

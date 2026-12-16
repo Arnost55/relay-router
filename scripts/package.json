@@ -1,0 +1,22 @@
+{
+  "name": "relay-apply-desktop-config",
+  "version": "0.1.2",
+  "description": "Standalone Relay Claude Desktop 3P config applier. Zero runtime dependencies; runs under Node or Bun.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Arnost55/relay-router.git",
+    "directory": "scripts"
+  },
+  "bin": {
+    "relay-apply-desktop-config": "apply-desktop-config.mjs"
+  },
+  "files": [
+    "apply-desktop-config.mjs",
+    "LICENSE",
+    "README.md"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
