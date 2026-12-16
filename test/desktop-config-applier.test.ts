@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve as resolvePath, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 
 // @ts-ignore plain ESM CLI helper
 import * as applier from "../scripts/apply-desktop-config.mjs";
@@ -190,13 +190,13 @@ describe("desktop config applier merge and path resolution", () => {
       homeDir: home,
     });
     expect(darwin.appDataDir).toBe(
-      join(home, "Library", "Application Support", "Claude-3p"),
+      posix.join(home, "Library", "Application Support", "Claude-3p"),
     );
     expect(darwin.configLibraryDir).toBe(
-      join(darwin.appDataDir, "configLibrary"),
+      posix.join(darwin.appDataDir, "configLibrary"),
     );
     expect(darwin.profilePath).toBe(
-      join(darwin.configLibraryDir, `${applier.RELAY_DESKTOP_PROFILE_ID}.json`),
+      posix.join(darwin.configLibraryDir, `${applier.RELAY_DESKTOP_PROFILE_ID}.json`),
     );
 
     const win = applier.resolveClaudeDesktopPaths({
@@ -216,16 +216,16 @@ describe("desktop config applier merge and path resolution", () => {
       env: { XDG_CONFIG_HOME: "/tmp/xdg" },
       homeDir: home,
     });
-    expect(linuxXdG.appDataDir).toBe(join("/tmp/xdg", "Claude-3p"));
+    expect(linuxXdG.appDataDir).toBe(posix.join("/tmp/xdg", "Claude-3p"));
 
     const userDataOverride = applier.resolveClaudeDesktopPaths({
       platform: "darwin",
       env: { CLAUDE_USER_DATA_DIR: "/tmp/claude-user-data" },
       homeDir: home,
     });
-    expect(userDataOverride.appDataDir).toBe(resolvePath("/tmp/claude-user-data"));
+    expect(userDataOverride.appDataDir).toBe(posix.resolve("/tmp/claude-user-data"));
     expect(userDataOverride.configLibraryDir).toBe(
-      join(resolvePath("/tmp/claude-user-data"), "configLibrary"),
+      posix.join(posix.resolve("/tmp/claude-user-data"), "configLibrary"),
     );
 
     const explicitLibrary = applier.resolveClaudeDesktopPaths({
@@ -234,9 +234,9 @@ describe("desktop config applier merge and path resolution", () => {
       homeDir: home,
       configLibrary: "/tmp/custom-lib",
     });
-    expect(explicitLibrary.configLibraryDir).toBe(resolvePath("/tmp/custom-lib"));
+    expect(explicitLibrary.configLibraryDir).toBe(posix.resolve("/tmp/custom-lib"));
     expect(explicitLibrary.profilePath).toBe(
-      join(resolvePath("/tmp/custom-lib"), `${applier.RELAY_DESKTOP_PROFILE_ID}.json`),
+      posix.join(posix.resolve("/tmp/custom-lib"), `${applier.RELAY_DESKTOP_PROFILE_ID}.json`),
     );
   });
 });

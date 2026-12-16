@@ -34,7 +34,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, posix, resolve, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const RELAY_DESKTOP_CONFIG_FORMAT = "relay-desktop-config";
@@ -689,16 +689,17 @@ export function resolveClaudeDesktopPaths(options = {}) {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
   const home = options.homeDir ?? homedir();
+  const pp = platform === "win32" ? win32 : posix;
 
   if (options.configLibrary) {
-    const configLibraryDir = resolve(options.configLibrary);
-    const appDataDir = dirname(configLibraryDir);
+    const configLibraryDir = pp.resolve(options.configLibrary);
+    const appDataDir = pp.dirname(configLibraryDir);
     return {
       appDataDir,
       configLibraryDir,
-      profilePath: join(configLibraryDir, `${options.profileId ?? RELAY_DESKTOP_PROFILE_ID}.json`),
-      metaPath: join(configLibraryDir, "_meta.json"),
-      desktopConfigPath: join(appDataDir, "claude_desktop_config.json"),
+      profilePath: pp.join(configLibraryDir, `${options.profileId ?? RELAY_DESKTOP_PROFILE_ID}.json`),
+      metaPath: pp.join(configLibraryDir, "_meta.json"),
+      desktopConfigPath: pp.join(appDataDir, "claude_desktop_config.json"),
     };
   }
 
@@ -706,26 +707,26 @@ export function resolveClaudeDesktopPaths(options = {}) {
     options.claudeUserDataDir || env.CLAUDE_USER_DATA_DIR || "";
   let appDataDir;
   if (userDataOverride) {
-    appDataDir = resolve(userDataOverride);
+    appDataDir = pp.resolve(userDataOverride);
   } else if (platform === "win32") {
     const local =
-      env.LOCALAPPDATA || join(home, "AppData", "Local");
-    appDataDir = join(local, "Claude-3p");
+      env.LOCALAPPDATA || pp.join(home, "AppData", "Local");
+    appDataDir = pp.join(local, "Claude-3p");
   } else if (platform === "darwin") {
-    appDataDir = join(home, "Library", "Application Support", "Claude-3p");
+    appDataDir = pp.join(home, "Library", "Application Support", "Claude-3p");
   } else {
-    const configHome = env.XDG_CONFIG_HOME || join(home, ".config");
-    appDataDir = join(configHome, "Claude-3p");
+    const configHome = env.XDG_CONFIG_HOME || pp.join(home, ".config");
+    appDataDir = pp.join(configHome, "Claude-3p");
   }
 
-  const configLibraryDir = join(appDataDir, "configLibrary");
+  const configLibraryDir = pp.join(appDataDir, "configLibrary");
   const profileId = options.profileId ?? RELAY_DESKTOP_PROFILE_ID;
   return {
     appDataDir,
     configLibraryDir,
-    profilePath: join(configLibraryDir, `${profileId}.json`),
-    metaPath: join(configLibraryDir, "_meta.json"),
-    desktopConfigPath: join(appDataDir, "claude_desktop_config.json"),
+    profilePath: pp.join(configLibraryDir, `${profileId}.json`),
+    metaPath: pp.join(configLibraryDir, "_meta.json"),
+    desktopConfigPath: pp.join(appDataDir, "claude_desktop_config.json"),
   };
 }
 
