@@ -11,3 +11,4 @@ bun.lockb
 package-lock.json
 .verify*.ts
 test-out.txt
+.mcp.json
