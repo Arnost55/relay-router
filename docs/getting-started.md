@@ -335,6 +335,18 @@ losing both the device and the recovery codes requires an admin reset
 > (**Settings → Enterprise SSO**, `OIDC_ISSUER`/`OIDC_AUDIENCE`) used for
 > Claude Desktop `external-idp` and dashboard SSO.
 
+### Optional: per-user account sync (memories, connectors, skills)
+
+With local accounts enabled, each user can store a personal profile at
+`/account` → **Account sync** (`/account/sync`): memories/instructions
+(≤3000 chars), MCP connectors (≤100), and personal skills (≤50). Relay delivers
+the profile to Claude Desktop (configure **Bootstrap OIDC** with a public OIDC
+client and `bootstrapOidc` in the Desktop bootstrap server) and to Claude Code
+(`GET /managed/settings` with the user's Relay provider Bearer token). Skills
+are distributed through the Relay-hosted `relay-personal` plugin marketplace.
+Organization policy always wins conflicts. Full guide:
+[account-sync.md](./account-sync.md).
+
 ## Optional hardening before real traffic
 
 - Set `ROUTER_ENCRYPTION_KEY`; startup warns when stored secrets are plaintext
@@ -359,6 +371,7 @@ losing both the device and the recovery codes requires an admin reset
 - [README](../README.md) — full API, env vars, dashboard and admin API.
 - [docs/claude-desktop-mdm.md](./claude-desktop-mdm.md) — Claude Desktop / MDM rollout.
 - [docs/oidc-provider.md](./oidc-provider.md) — built-in OIDC Provider, local accounts, registration policy, clients.
+- [docs/account-sync.md](./account-sync.md) — per-user account sync: memories/instructions, connectors, skills marketplace, Claude Desktop `bootstrapOidc`, Claude Code delivery.
 - [docs/postgres.md](./postgres.md) — running Relay on PostgreSQL.
 - [docs/troubleshooting.md](./troubleshooting.md) — status code and symptom matrix, including password reset and 2FA.
 - [docs/planned-features.md](./planned-features.md) — implementation status.

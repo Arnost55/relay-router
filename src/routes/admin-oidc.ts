@@ -14,6 +14,12 @@ import { hashPassword, randomBytes, randomToken, sha256Hex } from "../oidc-provi
 import { publicOrigin } from "../oidc-login";
 import { clientIp } from "../middleware";
 import { insertAudit } from "../store";
+import {
+  deleteUserSyncProfile,
+  getUserSyncProfile,
+  saveUserSyncProfile,
+  SyncProfileError,
+} from "../account-sync";
 
 export const adminOidc = new Hono();
 
@@ -701,6 +707,53 @@ adminOidc.patch("/users/:id", async (c) => {
   const updated = dbm.getUserViewById(id)!;
   audit(c, "oidc.user.update", "success", id, { email: updated.email });
   return c.json({ ok: true, user: updated });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Per-user account sync profile                                              */
+/* -------------------------------------------------------------------------- */
+
+adminOidc.get("/users/:id/sync", (c) => {
+  const id = c.req.param("id");
+  const existing = dbm.getUserRowById(id);
+  if (!existing) return jsonError(c, 404, "not_found", "user not found");
+  return c.json({ ok: true, profile: getUserSyncProfile(id) });
+});
+
+async function updateUserSync(c: Context) {
+  const id = c.req.param("id") || "";
+  const existing = dbm.getUserRowById(id);
+  if (!existing) return jsonError(c, 404, "not_found", "user not found");
+  const body = await readJson(c);
+  if (!body) return jsonError(c, 400, "invalid_request", "invalid JSON body");
+  try {
+    const profile = saveUserSyncProfile(id, body);
+    audit(c, "oidc.user.sync_update", "success", id, {
+      principal: adminActor(c),
+      email: existing.email,
+    });
+    return c.json({ ok: true, profile });
+  } catch (error) {
+    if (error instanceof SyncProfileError) {
+      return jsonError(c, error.status, error.code, error.message);
+    }
+    throw error;
+  }
+}
+
+adminOidc.put("/users/:id/sync", updateUserSync);
+adminOidc.patch("/users/:id/sync", updateUserSync);
+
+adminOidc.delete("/users/:id/sync", (c) => {
+  const id = c.req.param("id");
+  const existing = dbm.getUserRowById(id);
+  if (!existing) return jsonError(c, 404, "not_found", "user not found");
+  deleteUserSyncProfile(id);
+  audit(c, "oidc.user.sync_update", "success", "reset", {
+    principal: adminActor(c),
+    email: existing.email,
+  });
+  return c.json({ ok: true, profile: getUserSyncProfile(id) });
 });
 
 adminOidc.delete("/users/:id/2fa", (c) => {

@@ -35,6 +35,7 @@ const master = { "x-api-key": "test-key" };
 /* -------------------------------------------------------------------------- */
 
 const TABLES = [
+  "user_sync_profiles",
   "user_sessions",
   "password_reset_tokens",
   "user_recovery_codes",

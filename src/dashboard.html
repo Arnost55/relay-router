@@ -953,7 +953,7 @@
 
         <div class="card" id="boots-card" style="margin-top:18px">
           <div class="card-title"><h3>Desktop bootstrap server (3P)</h3><span class="hint">central 3P config delivery</span></div>
-          <p class="muted" style="font-size:12.5px;margin:0 0 14px">Devices only need the minimal local bootstrap snippet below. Claude Desktop fetches this endpoint for a flat managed config delivered with <span class="mono">bootstrapEnabled</span>, <span class="mono">bootstrapUrl</span>, <span class="mono">bootstrapHeaders</span> and <span class="mono">trustBootstrapDelivery: true</span>, and applies inference, models, MCP servers, skills/plugins and Claude Code settings centrally.</p>
+          <p class="muted" style="font-size:12.5px;margin:0 0 14px">Devices only need the minimal local bootstrap snippet below. Claude Desktop fetches this endpoint for a flat managed config delivered with <span class="mono">bootstrapEnabled</span>, <span class="mono">bootstrapUrl</span>, <span class="mono">bootstrapHeaders</span> or <span class="mono">bootstrapOidc</span> and <span class="mono">trustBootstrapDelivery: true</span>, and applies inference, models, MCP servers, skills/plugins and Claude Code settings centrally. With <span class="mono">bootstrapOidc</span> configured, each user signs in through Relay's OIDC Provider and receives their per-user account sync (memories/instructions, connectors, skills).</p>
 
           <div class="field">
             <label for="boots-endpoint">Bootstrap endpoint</label>
@@ -1049,6 +1049,20 @@
               <label for="boots-models-custom">Custom model list (JSON array of strings)</label>
               <textarea id="boots-models-custom" rows="2" spellcheck="false" class="mono" placeholder="[&quot;claude-sonnet-4-5&quot;,&quot;claude-opus-4-1&quot;]"></textarea>
             </div>
+
+            <div class="ent-grid">
+              <div class="field">
+                <label for="boots-bootstrap-oidc-client-id">Bootstrap OIDC client ID (optional)</label>
+                <input id="boots-bootstrap-oidc-client-id" type="text" class="mono" placeholder="relay-desktop-bootstrap" autocomplete="off" spellcheck="false" aria-describedby="boots-bootstrap-oidc-client-id-note" />
+                <p class="muted" id="boots-bootstrap-oidc-client-id-note" style="font-size:11px;margin:6px 0 0">Set to a public OIDC client ID created in <a href="#identity-clients">Identity → OIDC clients</a> with redirect URI <span class="mono">http://127.0.0.1/callback</span>. When set, the minimal local snippet uses <span class="mono">bootstrapOidc</span> instead of a static bootstrap header so each user signs into Relay and gets their per-user account sync (memories/instructions, connectors, skills). Blank = static header mode.</p>
+              </div>
+              <div class="field">
+                <label for="boots-bootstrap-oidc-scopes">Bootstrap OIDC scopes (optional)</label>
+                <input id="boots-bootstrap-oidc-scopes" type="text" class="mono" placeholder="openid profile email offline_access" autocomplete="off" spellcheck="false" aria-describedby="boots-bootstrap-oidc-scopes-note" />
+                <p class="muted" id="boots-bootstrap-oidc-scopes-note" style="font-size:11px;margin:6px 0 0">Default <span class="mono">openid profile email offline_access</span> is used when blank.</p>
+              </div>
+            </div>
+            <p class="muted" style="font-size:11px;margin:0 0 14px">User sync profiles are edited at <a href="/account/sync">/account/sync</a> (local account page) or via the Users <strong>Sync</strong> action below. No per-user secrets are exposed here.</p>
 
             <div class="check-row boots-check-row">
               <label class="switch"><input id="boots-require-token" type="checkbox" aria-label="Require bootstrap token" checked><span class="slider"></span></label>
@@ -4547,6 +4561,9 @@ function normalizeBootstrapConfig(raw) {
     helper_ttl_sec: c.helper_ttl_sec == null ? null : c.helper_ttl_sec,
     helper_timeout_sec: c.helper_timeout_sec == null ? null : c.helper_timeout_sec,
     oidc: c.oidc && typeof c.oidc === 'object' && !Array.isArray(c.oidc) ? { ...c.oidc } : null,
+    bootstrap_oidc: c.bootstrap_oidc && typeof c.bootstrap_oidc === 'object' && !Array.isArray(c.bootstrap_oidc) && typeof c.bootstrap_oidc.clientId === 'string' && c.bootstrap_oidc.clientId
+      ? { clientId: c.bootstrap_oidc.clientId, scopes: typeof c.bootstrap_oidc.scopes === 'string' ? c.bootstrap_oidc.scopes : '' }
+      : null,
     models: Array.isArray(models) ? models.filter((x) => typeof x === 'string') : models,
     session_lifetime_sec: c.session_lifetime_sec == null ? null : c.session_lifetime_sec,
     stream_idle_timeout_sec: c.stream_idle_timeout_sec == null ? null : c.stream_idle_timeout_sec,
@@ -4661,21 +4678,40 @@ function renderBootstrapMinimal() {
   }
   const requireEl = $('#boots-require-token');
   const requireToken = requireEl ? requireEl.checked : (bootstrapConfig ? bootstrapConfig.require_token !== false : true);
-  if (requireToken) {
-    if (!minimal.bootstrapHeaders || typeof minimal.bootstrapHeaders !== 'object' || Array.isArray(minimal.bootstrapHeaders)) {
-      minimal.bootstrapHeaders = { 'X-Relay-Bootstrap-Token': bootstrapToken || '<bootstrap-token>' };
-    } else if (bootstrapToken) {
-      const keys = Object.keys(minimal.bootstrapHeaders);
-      const headerKey = keys.length === 1 ? keys[0] : 'X-Relay-Bootstrap-Token';
-      minimal.bootstrapHeaders[headerKey] = bootstrapToken;
-    }
-  } else if (minimal.bootstrapHeaders && typeof minimal.bootstrapHeaders === 'object') {
+  const oidcClientEl = $('#boots-bootstrap-oidc-client-id');
+  const oidcScopesEl = $('#boots-bootstrap-oidc-scopes');
+  const oidcClientId = oidcClientEl ? oidcClientEl.value.trim() : '';
+  const oidcScopes = oidcScopesEl ? oidcScopesEl.value.trim() : '';
+  if (oidcClientId) {
+    let issuer = location.origin;
+    try {
+      issuer = new URL(minimal.bootstrapUrl || (location.origin + '/desktop/bootstrap')).origin;
+    } catch { /* keep location.origin fallback */ }
+    minimal.bootstrapOidc = {
+      clientId: oidcClientId,
+      issuer,
+      scopes: oidcScopes || 'openid profile email offline_access',
+    };
     delete minimal.bootstrapHeaders;
+  } else {
+    delete minimal.bootstrapOidc;
+    if (requireToken) {
+      if (!minimal.bootstrapHeaders || typeof minimal.bootstrapHeaders !== 'object' || Array.isArray(minimal.bootstrapHeaders)) {
+        minimal.bootstrapHeaders = { 'X-Relay-Bootstrap-Token': bootstrapToken || '<bootstrap-token>' };
+      } else if (bootstrapToken) {
+        const keys = Object.keys(minimal.bootstrapHeaders);
+        const headerKey = keys.length === 1 ? keys[0] : 'X-Relay-Bootstrap-Token';
+        minimal.bootstrapHeaders[headerKey] = bootstrapToken;
+      }
+    } else if (minimal.bootstrapHeaders && typeof minimal.bootstrapHeaders === 'object') {
+      delete minimal.bootstrapHeaders;
+    }
   }
   el.value = JSON.stringify(minimal, null, 2);
   const noteEl = $('#boots-minimal-note');
   if (noteEl) {
-    if (!requireToken) noteEl.textContent = 'No token header required — deploy this snippet once per device via MDM or script.';
+    if (minimal.bootstrapOidc) noteEl.textContent = 'Uses bootstrapOidc — each user signs in through Relay and receives their per-user account sync; no static bootstrap header is included.';
+    else if (!requireToken) noteEl.textContent = 'No token header required — deploy this snippet once per device via MDM or script.';
     else if (bootstrapToken) noteEl.textContent = 'Includes the current bootstrap token in bootstrapHeaders — sensitive; it will not be re-displayed after reload.';
     else noteEl.textContent = 'Token placeholder shown — the real token is returned only when generated or rotated, then shown once.';
   }
@@ -4703,6 +4739,8 @@ function applyBootstrapResponse(data, opts = {}) {
   $('#boots-helper-ttl').value = cfg.helper_ttl_sec == null ? '' : String(cfg.helper_ttl_sec);
   $('#boots-helper-timeout').value = cfg.helper_timeout_sec == null ? '' : String(cfg.helper_timeout_sec);
   $('#boots-oidc').value = cfg.oidc ? JSON.stringify(cfg.oidc, null, 2) : '';
+  $('#boots-bootstrap-oidc-client-id').value = cfg.bootstrap_oidc ? (cfg.bootstrap_oidc.clientId || '') : '';
+  $('#boots-bootstrap-oidc-scopes').value = cfg.bootstrap_oidc ? (cfg.bootstrap_oidc.scopes || '') : '';
   const keyInput = $('#boots-api-key');
   keyInput.value = '';
   keyInput.placeholder = cfg.has_api_key ? 'stored key will be kept — enter a new key to replace' : 'sk-relay-…';
@@ -4820,6 +4858,26 @@ function collectBootstrapPayload(rotate) {
     if (apiKeyRaw) apiKey = apiKeyRaw;
   }
 
+  const bootstrapOidcClientId = ($('#boots-bootstrap-oidc-client-id').value || '').trim();
+  const bootstrapOidcScopes = ($('#boots-bootstrap-oidc-scopes').value || '').trim();
+  let bootstrapOidc = null;
+  if (bootstrapOidcClientId) {
+    if (/[\x00-\x1f\x7f]/.test(bootstrapOidcClientId)) {
+      errors.push('Bootstrap OIDC client ID must not contain control characters');
+    } else if (bootstrapOidcClientId.length > 256) {
+      errors.push('Bootstrap OIDC client ID must be at most 256 characters');
+    }
+    if (bootstrapOidcScopes) {
+      if (/[\x00-\x1f\x7f]/.test(bootstrapOidcScopes)) {
+        errors.push('Bootstrap OIDC scopes must not contain control characters');
+      } else if (bootstrapOidcScopes.length > 4096) {
+        errors.push('Bootstrap OIDC scopes must be at most 4096 characters');
+      }
+    }
+    bootstrapOidc = { clientId: bootstrapOidcClientId };
+    if (bootstrapOidcScopes) bootstrapOidc.scopes = bootstrapOidcScopes;
+  }
+
   let models = 'visible';
   const mode = $('#boots-models-mode').value;
   if (mode === 'all' || mode === 'visible') {
@@ -4851,6 +4909,7 @@ function collectBootstrapPayload(rotate) {
     helper_ttl_sec: helperTtl,
     helper_timeout_sec: helperTimeout,
     oidc,
+    bootstrap_oidc: bootstrapOidc,
     models,
     session_lifetime_sec: sessionLifetime,
     stream_idle_timeout_sec: streamIdle,
@@ -4923,6 +4982,8 @@ $('#boots-cred-kind').addEventListener('change', () => {
   syncBootstrapFields();
 });
 $('#boots-models-mode').addEventListener('change', syncBootstrapFields);
+$('#boots-bootstrap-oidc-client-id').addEventListener('input', renderBootstrapMinimal);
+$('#boots-bootstrap-oidc-scopes').addEventListener('input', renderBootstrapMinimal);
 $('#boots-require-token').addEventListener('change', () => {
   syncBootstrapFields();
   renderBootstrapMinimal();
@@ -5411,6 +5472,7 @@ function renderUsersTable() {
       '<td class="mono" style="font-size:11.5px">' + (u.last_login_at ? esc(new Date(u.last_login_at).toLocaleString()) : '<span class="faint">never</span>') + '</td>' +
       '<td><div class="row-actions">' +
         '<button class="btn sm" type="button" data-user-edit="' + esc(u.id) + '" aria-label="Edit user ' + esc(u.email) + '">Edit</button>' +
+        '<button class="btn sm" type="button" data-user-sync="' + esc(u.id) + '" aria-label="Edit account sync profile for ' + esc(u.email) + '">Sync</button>' +
         (twoFactor
           ? '<button class="btn sm" type="button" data-user-reset-2fa="' + esc(u.id) + '" aria-label="Reset two-factor authentication for ' + esc(u.email) + '">Reset 2FA</button>'
           : '') +
@@ -5704,6 +5766,64 @@ function openUserModal(user) {
         toast('User created');
       }
       closeModal();
+      await refreshIdentityData();
+    },
+  });
+}
+
+async function openUserSyncModal(user) {
+  let profile = null;
+  try {
+    const res = await api('/admin/users/' + encodeURIComponent(user.id) + '/sync');
+    profile = (res && res.profile && typeof res.profile === 'object') ? res.profile : {};
+  } catch (ex) {
+    if (ex && ex.silent) return;
+    const msg = (ex && ex.message) || 'Failed to load sync profile';
+    identitySetError('users', 'identity-users-error', msg);
+    toast(msg, true);
+    return;
+  }
+  const instructions = typeof profile.instructions === 'string' ? profile.instructions : '';
+  const connectors = Array.isArray(profile.connectors) ? profile.connectors : [];
+  const skills = Array.isArray(profile.skills) ? profile.skills : [];
+  const body =
+    '<div class="field"><label for="if-sync-instructions">Memories &amp; instructions</label>' +
+      '<textarea id="if-sync-instructions" rows="5" maxlength="3000" placeholder="Personal instructions delivered to your managed devices">' + esc(instructions) + '</textarea>' +
+      '<p class="muted" style="font-size:11px;margin:6px 0 0">Max 3000 characters. Delivered as organization instructions and Claude Code memory for this user.</p></div>' +
+    '<div class="field"><label for="if-sync-connectors">Connectors (JSON array)</label>' +
+      '<textarea id="if-sync-connectors" rows="4" class="mono" spellcheck="false" placeholder="[{&quot;name&quot;:&quot;my-mcp&quot;,&quot;transport&quot;:&quot;http&quot;,&quot;url&quot;:&quot;https://example.com/mcp&quot;}]">' + esc(JSON.stringify(connectors, null, 2)) + '</textarea>' +
+      '<p class="muted" style="font-size:11px;margin:6px 0 0">MCP servers for this user. Leave blank or use <span class="mono">[]</span> for none.</p></div>' +
+    '<div class="field"><label for="if-sync-skills">Skills (JSON array)</label>' +
+      '<textarea id="if-sync-skills" rows="5" class="mono" spellcheck="false" placeholder="[{&quot;name&quot;:&quot;my-skill&quot;,&quot;description&quot;:&quot;…&quot;,&quot;instructions&quot;:&quot;…&quot;}]">' + esc(JSON.stringify(skills, null, 2)) + '</textarea>' +
+      '<p class="muted" style="font-size:11px;margin:6px 0 0">Array of <span class="mono">{name, description, instructions}</span>. Leave blank or use <span class="mono">[]</span> for none.</p></div>';
+  openIdentityFormModal({
+    title: 'Account sync profile',
+    sub: user.email + (profile.updated_at ? ' · updated ' + new Date(profile.updated_at).toLocaleString() : ''),
+    bodyHtml: body,
+    submitLabel: 'Save sync profile',
+    width: 640,
+    onSubmit: async () => {
+      const instrRaw = document.getElementById('if-sync-instructions').value;
+      if (instrRaw.length > 3000) throw new Error('Memories & instructions must be at most 3000 characters');
+      if (instrRaw.includes('\u0000')) throw new Error('Memories & instructions must not contain NUL characters');
+      const parseJsonArrayField = (id, label) => {
+        const raw = document.getElementById(id).value.trim();
+        if (!raw) return [];
+        let parsed;
+        try { parsed = JSON.parse(raw); } catch (ex) {
+          throw new Error(label + ' must be valid JSON: ' + ((ex && ex.message) || 'parse error'));
+        }
+        if (!Array.isArray(parsed)) throw new Error(label + ' must be a JSON array');
+        return parsed;
+      };
+      const connectorsVal = parseJsonArrayField('if-sync-connectors', 'Connectors');
+      const skillsVal = parseJsonArrayField('if-sync-skills', 'Skills');
+      await api('/admin/users/' + encodeURIComponent(user.id) + '/sync', {
+        method: 'PUT',
+        body: { instructions: instrRaw, connectors: connectorsVal, skills: skillsVal },
+      });
+      closeModal();
+      toast('Account sync profile saved');
       await refreshIdentityData();
     },
   });
@@ -6093,6 +6213,16 @@ function bindIdentityActions() {
     if (editUserBtn) {
       const u = identityFindUser(editUserBtn.dataset.userEdit);
       if (u) openUserModal(u);
+      return;
+    }
+    const userSyncBtn = e.target.closest('[data-user-sync]');
+    if (userSyncBtn) {
+      const u = identityFindUser(userSyncBtn.dataset.userSync);
+      if (u) {
+        withBusy(userSyncBtn, async () => {
+          await openUserSyncModal(u);
+        }, 'Loading…');
+      }
       return;
     }
     const userStatusBtn = e.target.closest('[data-user-status]');

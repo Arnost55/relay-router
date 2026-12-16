@@ -204,6 +204,13 @@ CREATE TABLE IF NOT EXISTS two_factor_challenges (
   ip TEXT,
   user_agent TEXT
 );
+CREATE TABLE IF NOT EXISTS user_sync_profiles (
+  user_id TEXT PRIMARY KEY,
+  instructions TEXT NOT NULL DEFAULT '',
+  connectors TEXT NOT NULL DEFAULT '[]',
+  skills TEXT NOT NULL DEFAULT '[]',
+  updated_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_oidc_users_role ON users(role_id);
 CREATE INDEX IF NOT EXISTS idx_oidc_usergroups_group ON user_groups(group_id);
 CREATE INDEX IF NOT EXISTS idx_oidc_auth_req_expires ON oidc_authorization_requests(expires_at);
@@ -375,6 +382,13 @@ CREATE TABLE IF NOT EXISTS two_factor_challenges (
   created_at TEXT NOT NULL,
   ip TEXT,
   user_agent TEXT
+);
+CREATE TABLE IF NOT EXISTS user_sync_profiles (
+  user_id TEXT PRIMARY KEY,
+  instructions TEXT NOT NULL DEFAULT '',
+  connectors TEXT NOT NULL DEFAULT '[]',
+  skills TEXT NOT NULL DEFAULT '[]',
+  updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_oidc_users_role ON users(role_id);
 CREATE INDEX IF NOT EXISTS idx_oidc_usergroups_group ON user_groups(group_id);
@@ -1494,6 +1508,7 @@ export function deleteUserCascade(id: string): boolean {
   deletePasswordResetTokensByUser(id);
   deleteUserRecoveryCodes(id);
   deleteTwoFactorChallengesByUser(id);
+  execRun("DELETE FROM user_sync_profiles WHERE user_id = ?", [id]);
   execRun("DELETE FROM user_groups WHERE user_id = ?", [id]);
   return execRun("DELETE FROM users WHERE id = ?", [id]) > 0;
 }

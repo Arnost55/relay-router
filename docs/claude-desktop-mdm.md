@@ -234,16 +234,27 @@ curl -X POST http://localhost:4000/admin/bootstrap-config \
 with `require_token: true` (default) or `rotate_token: true` generates a new
 `relay-boot-…` token and returns it **once** in the response (never in GET).
 
+The config also accepts optional **`bootstrap_oidc: { "clientId": "…", "scopes": "…" }`**
+for per-user Desktop sign-in (see “Per-user sign-in and account sync” below).
+When set, the generated minimal local snippet prefers `bootstrapOidc` and
+**omits** static `bootstrapHeaders`.
+
 **Authorization on `GET /desktop/bootstrap`:**
 
 - `require_token: true` (default): the request is accepted with the
-  `X-Relay-Bootstrap-Token` header **or** an admin credential (master key,
-  admin-scope client key, or an OIDC principal whose policy has `"admin": true`).
-  An **inference client key is never accepted**, even if it has
-  `config_delivery`. If `require_token` is true but no token is stored, nothing
-  authenticates (`401`).
+  `X-Relay-Bootstrap-Token` header, an admin credential (master key,
+  admin-scope client key, or an OIDC principal whose policy has `"admin": true`),
+  **or a valid Relay OIDC Provider Bearer access/ID token for an active local
+  user** (the `bootstrapOidc` path). An **inference client key is never
+  accepted**, even if it has `config_delivery`. If `require_token` is true but no
+  token is stored, static-token auth fails (`401`), though a valid provider
+  Bearer token still succeeds for its own user.
 - `require_token: false`: the endpoint is open to anyone who can reach it. Only
   use this on a network-isolated listener; **Test as device** warns about it.
+- The static `X-Relay-Bootstrap-Token` and admin paths always return the
+  **global** managed profile with no per-user overlay. A provider Bearer token
+  overlays that user's account sync profile (instructions, connectors, skills
+  marketplace).
 
 `POST /admin/bootstrap-config/test` (**Test as device**) simulates exactly what
 a device receives — same token verification, same config build — without an
@@ -272,6 +283,57 @@ Supported credential kinds for the delivered profile:
 - `helper-script`: helper path/args/TTL/timeout executed on each device.
 - `static`: a write-only store of an active inference-scoped Relay client key
   (master key rejected, key encrypted at rest, never returned by admin GET).
+
+### Per-user sign-in and account sync (`bootstrapOidc`)
+
+To deliver **per-user** configuration (personal instructions/connectors/skills)
+from Claude Desktop 3P, configure `bootstrap_oidc` on the bootstrap server:
+
+1. In **Identity → OIDC clients**, create a **public** OIDC client
+   (`confidential: false`) with redirect URI `http://127.0.0.1/callback` and
+   scopes that include `openid profile email offline_access`.
+2. In **Enterprise → Desktop bootstrap server (3P)**, set **Bootstrap OIDC
+   client ID** (and optional scopes), or `POST /admin/bootstrap-config` with
+   `"bootstrap_oidc": { "clientId": "relay-…" }`.
+3. Deploy the generated minimal local snippet — it now carries `bootstrapOidc`
+   instead of `bootstrapHeaders`:
+
+```json
+{
+  "deploymentMode": "3p",
+  "disableDeploymentModeChooser": true,
+  "bootstrapEnabled": true,
+  "bootstrapUrl": "https://relay.example.com/desktop/bootstrap",
+  "bootstrapOidc": {
+    "clientId": "relay-…",
+    "issuer": "https://relay.example.com",
+    "scopes": "openid profile email offline_access"
+  },
+  "trustBootstrapDelivery": true
+}
+```
+
+Claude Desktop signs the user in against Relay's built-in OIDC Provider (browser
+PKCE) and sends `Authorization: Bearer <token>` to `GET /desktop/bootstrap`.
+Relay validates the token (issuer/signature/expiry, `token_use` `access` or `id`,
+active local user, `aud` = enabled OIDC client), builds the normal managed
+profile, then overlays the user's account sync profile:
+
+- **Instructions** are appended to `organizationInstructions` (organization
+  text first, truncated to 3000 chars) and to `claudeCodeSettings.claudeMd`.
+- **Connectors** are appended to `managedMcpServers` (organization policy wins
+  name conflicts).
+- **Skills** add an `allowedPluginMarketplaces` entry for the Relay-hosted
+  marketplace `<origin>/account-sync/marketplace.json` (`expectedName:
+  "relay-personal"`, `credentialKind: "inferenceCredential"`,
+  `installationPreference: "available"`); plugin `relay-skills` carries
+  `installationPreference: "auto_install"` and a SHA-256 archive.
+
+The **issuer** in the snippet is the configured OIDC Provider issuer when set, otherwise the public origin derived from the bootstrap
+endpoint, so set `PUBLIC_URL` to the public origin (and keep the OIDC client
+enabled). Users edit their profile at `/account/sync`. Full guide:
+[account-sync.md](./account-sync.md). Static token/admin bootstrap continues to
+work and returns the global profile only.
 
 Deploy this minimal local config once per device (MDM/script), with the token
 from the create/rotate response:
@@ -313,7 +375,7 @@ Configure org-wide controls in **Dashboard → Enterprise** or via `GET/POST/DEL
 Delivery:
 
 1. **Claude Code / Code sessions** fetch `GET <gateway>/managed/settings` with their gateway credential. Relay returns `{ settings }` in the Claude Code managed-settings shape (`.mcp.json`-shaped `managedMcpServers` keyed by server name with `type`, toggles, `skillOverrides`, and raw settings). The endpoint supports ETag/`If-None-Match` (304) and `Cache-Control: no-store`; unauthenticated calls return 401. Updates apply to new/refreshed sessions automatically.
-2. **Claude Desktop 3P devices** can pull the derived Desktop managed-profile keys (`managedMcpServers` array form with `transport`, `disableBundledSkills`, `userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`, `claudeCodeSettings`, and raw `desktopProfile` overrides) automatically through the **Desktop bootstrap config server**: `GET <gateway>/desktop/bootstrap` returns the flat 3P config document containing inference/gateway settings, models, and the derived enterprise profile (ETag/304, `no-store`). Each device needs only the minimal local bootstrap snippet (URL + `X-Relay-Bootstrap-Token` header + `trustBootstrapDelivery: true`) configured in **Enterprise → Desktop bootstrap server (3P)**. The same keys are also embedded in generated **Desktop setup config** bundles (`POST /admin/desktop-config`) and served at `GET <gateway>/managed/desktop-profile` for offline/MDM/CLI applier flows. See “Central Desktop bootstrap config server (3P)” above.
+2. **Claude Desktop 3P devices** can pull the derived Desktop managed-profile keys (`managedMcpServers` array form with `transport`, `disableBundledSkills`, `userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`, `claudeCodeSettings`, and raw `desktopProfile` overrides) automatically through the **Desktop bootstrap config server**: `GET <gateway>/desktop/bootstrap` returns the flat 3P config document containing inference/gateway settings, models, and the derived enterprise profile (ETag/304, `no-store`). Each device needs only the minimal local bootstrap snippet (URL + `X-Relay-Bootstrap-Token` header or `bootstrapOidc` + `trustBootstrapDelivery: true`) configured in **Enterprise → Desktop bootstrap server (3P)**. The same keys are also embedded in generated **Desktop setup config** bundles (`POST /admin/desktop-config`) and served at `GET <gateway>/managed/desktop-profile` for offline/MDM/CLI applier flows. See “Central Desktop bootstrap config server (3P)” above.
 
 **Managed config delivery is a separate credential capability.** Reading
 `/managed/settings` or `/managed/desktop-profile` requires one of:
@@ -322,7 +384,18 @@ Delivery:
 - an admin-scope client key or an OIDC principal whose policy has
   `"admin": true`,
 - an inference client key created or edited with `config_delivery: true`
-  (admin UI: **Allow managed config delivery**).
+  (admin UI: **Allow managed config delivery**),
+- a **Relay OIDC Provider Bearer token** (access or ID token) for an active
+  local user — that is the user's own account credential and needs no
+  `config_delivery` key flag. It delivers that user's account sync profile:
+  instructions/connectors, and (because a bearer token is available)
+  `extraKnownMarketplaces["relay-personal"]` with the token in its marketplace
+  headers plus `enabledPlugins["relay-skills@relay-personal"] = true`.
+
+These rules are unchanged for all existing credentials; the provider Bearer
+token is an additional own-account path. If an OIDC relying-party credential's
+`email` matches an active local user, Relay overlays that user's instructions
+and connectors only (no marketplace without a provider token).
 
 A plain inference key gets `403 permission_error`
 (`credential is not authorized to read managed configuration`). Enable it on a
@@ -456,6 +529,12 @@ used.
       **Test as device** (`POST /admin/bootstrap-config/test`) with the device
       token and confirm `tokenAccepted: true`, a non-zero `modelCount`, and no
       warnings.
+- [ ] Optional per-user sync: public OIDC client with redirect
+      `http://127.0.0.1/callback` registered in **Identity → OIDC clients**,
+      **Bootstrap OIDC client ID** set in **Enterprise → Desktop bootstrap
+      server (3P)**, the `bootstrapOidc` snippet deployed once per device, and
+      `/account/sync` verified with a test local user. Org policy (instructions
+      prefix, MCP server names, marketplace keys) always wins conflicts.
 - [ ] Logs and `/metrics` scraping enabled with `LOG_RETENTION_DAYS` set.
 - [ ] Online backups scheduled (`POST /admin/backups` or
       `bun run scripts/backup.ts`) and `BACKUP_RETENTION_COUNT` chosen; verify

@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { getSetting, setSetting } from "./store";
+import { getProviderConfig } from "./oidc-provider-db";
 import { decryptSecret, encryptSecret } from "./secrets";
 import { isValidMasterKey } from "./auth";
 import { resolveApiKey } from "./keys";
@@ -23,6 +24,11 @@ import type {
 export const DESKTOP_BOOTSTRAP_SETTING_KEY = "desktop_bootstrap_config";
 export const DESKTOP_BOOTSTRAP_TOKEN_HEADER = "X-Relay-Bootstrap-Token";
 
+export interface DesktopBootstrapOidc {
+  clientId: string;
+  scopes: string;
+}
+
 export interface DesktopBootstrapConfig {
   version: 1;
   updatedAt: string | null;
@@ -35,6 +41,7 @@ export interface DesktopBootstrapConfig {
   helper_ttl_sec: number | null;
   helper_timeout_sec: number | null;
   oidc: DesktopConfigOidc | null;
+  bootstrap_oidc: DesktopBootstrapOidc | null;
   models: DesktopModelSelection;
   session_lifetime_sec: number | null;
   stream_idle_timeout_sec: number | null;
@@ -54,6 +61,7 @@ export interface DesktopBootstrapView {
   helper_ttl_sec: number | null;
   helper_timeout_sec: number | null;
   oidc: DesktopConfigOidc | null;
+  bootstrap_oidc: DesktopBootstrapOidc | null;
   models: DesktopModelSelection;
   session_lifetime_sec: number | null;
   stream_idle_timeout_sec: number | null;
@@ -99,6 +107,13 @@ const OIDC_KEYS: ReadonlySet<string> = new Set([
   "additionalRedirectReferrerHosts",
 ]);
 
+const BOOTSTRAP_OIDC_KEYS: ReadonlySet<string> = new Set([
+  "clientId",
+  "scopes",
+]);
+
+const DEFAULT_BOOTSTRAP_OIDC_SCOPES = "openid profile email offline_access";
+
 const INPUT_KEYS: ReadonlySet<string> = new Set([
   "base_url",
   "credential_kind",
@@ -109,6 +124,7 @@ const INPUT_KEYS: ReadonlySet<string> = new Set([
   "helper_ttl_sec",
   "helper_timeout_sec",
   "oidc",
+  "bootstrap_oidc",
   "models",
   "session_lifetime_sec",
   "stream_idle_timeout_sec",
@@ -150,6 +166,7 @@ function defaultConfig(): DesktopBootstrapConfig {
     helper_ttl_sec: null,
     helper_timeout_sec: null,
     oidc: null,
+    bootstrap_oidc: null,
     models: "visible",
     session_lifetime_sec: null,
     stream_idle_timeout_sec: null,
@@ -194,6 +211,22 @@ function normalizeStored(raw: unknown): DesktopBootstrapConfig {
   if (isPlainObject(raw.oidc)) {
     out.oidc = raw.oidc as unknown as DesktopConfigOidc;
   }
+  if (isPlainObject(raw.bootstrap_oidc)) {
+    const clientId =
+      typeof raw.bootstrap_oidc.clientId === "string"
+        ? raw.bootstrap_oidc.clientId.trim()
+        : "";
+    if (clientId) {
+      out.bootstrap_oidc = {
+        clientId,
+        scopes:
+          typeof raw.bootstrap_oidc.scopes === "string" &&
+          raw.bootstrap_oidc.scopes.trim()
+            ? raw.bootstrap_oidc.scopes.trim()
+            : DEFAULT_BOOTSTRAP_OIDC_SCOPES,
+      };
+    }
+  }
   if (raw.models === "all" || raw.models === "visible") {
     out.models = raw.models;
   } else if (
@@ -235,6 +268,7 @@ export function getDesktopBootstrapView(): DesktopBootstrapView {
     helper_ttl_sec: config.helper_ttl_sec,
     helper_timeout_sec: config.helper_timeout_sec,
     oidc: config.oidc,
+    bootstrap_oidc: config.bootstrap_oidc,
     models: config.models,
     session_lifetime_sec: config.session_lifetime_sec,
     stream_idle_timeout_sec: config.stream_idle_timeout_sec,
@@ -398,6 +432,43 @@ function normalizeOidc(value: unknown): DesktopConfigOidc | null {
   return out;
 }
 
+function normalizeBootstrapOidc(value: unknown): DesktopBootstrapOidc | null {
+  if (value === undefined || value === null) return null;
+  if (!isPlainObject(value)) {
+    fail("bootstrap_oidc must be an object or null");
+  }
+  for (const key of Object.keys(value)) {
+    if (!BOOTSTRAP_OIDC_KEYS.has(key)) {
+      fail(`bootstrap_oidc has unknown key "${key}"`);
+    }
+  }
+  if (typeof value.clientId !== "string" || !value.clientId.trim()) {
+    fail("bootstrap_oidc.clientId must be a non-empty string");
+  }
+  const clientId = value.clientId.trim();
+  if (clientId.length > 256 || /[\x00-\x1f\x7f]/.test(clientId)) {
+    fail("bootstrap_oidc.clientId is invalid");
+  }
+  let scopes = DEFAULT_BOOTSTRAP_OIDC_SCOPES;
+  if (value.scopes !== undefined && value.scopes !== null) {
+    if (typeof value.scopes !== "string") {
+      fail("bootstrap_oidc.scopes must be a string");
+    }
+    const trimmed = value.scopes.trim();
+    if (!trimmed) {
+      fail("bootstrap_oidc.scopes must be a non-empty string");
+    }
+    if (
+      trimmed.length > MAX_OIDC_SCOPES_LENGTH ||
+      /[\x00-\x1f\x7f]/.test(trimmed)
+    ) {
+      fail("bootstrap_oidc.scopes is invalid");
+    }
+    scopes = trimmed;
+  }
+  return { clientId, scopes };
+}
+
 function normalizeModels(value: unknown): DesktopModelSelection {
   if (value === undefined || value === null) return "visible";
   if (value === "all" || value === "visible") return value;
@@ -477,6 +548,11 @@ export function saveDesktopBootstrapConfig(
   }
 
   const existing = getDesktopBootstrapConfig();
+
+  let bootstrapOidc = existing.bootstrap_oidc;
+  if (Object.prototype.hasOwnProperty.call(input, "bootstrap_oidc")) {
+    bootstrapOidc = normalizeBootstrapOidc(input.bootstrap_oidc);
+  }
 
   // ----- base_url ---------------------------------------------------------
   const baseUrl = normalizeOptionalHttpUrl(input.base_url, "base_url");
@@ -657,6 +733,7 @@ export function saveDesktopBootstrapConfig(
     helper_ttl_sec: helperTtlSec,
     helper_timeout_sec: helperTimeoutSec,
     oidc,
+    bootstrap_oidc: bootstrapOidc,
     models,
     session_lifetime_sec: sessionLifetimeSec,
     stream_idle_timeout_sec: streamIdleTimeoutSec,
@@ -755,7 +832,25 @@ export function buildMinimalLocalConfig(
     bootstrapUrl: endpoint,
     trustBootstrapDelivery: true,
   };
-  if (config.require_token) {
+  if (config.bootstrap_oidc) {
+    let issuer = endpoint;
+    try {
+      issuer = new URL(endpoint).origin;
+    } catch {
+      /* keep endpoint fallback */
+    }
+    try {
+      const configuredIssuer = getProviderConfig().issuer;
+      if (configuredIssuer) issuer = configuredIssuer;
+    } catch {
+      /* keep request origin fallback */
+    }
+    minimal.bootstrapOidc = {
+      clientId: config.bootstrap_oidc.clientId,
+      issuer,
+      scopes: config.bootstrap_oidc.scopes,
+    };
+  } else if (config.require_token) {
     minimal.bootstrapHeaders = {
       [DESKTOP_BOOTSTRAP_TOKEN_HEADER]: token ?? "<bootstrap-token>",
     };

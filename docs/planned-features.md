@@ -10,9 +10,9 @@ Scope decisions:
 
 - **Done:** E1 helper script · E2 OIDC SSO (API tokens + external-IdP dashboard SSO PKCE login + immutable `oid` preference) · E3 interactive device flow · E4 model discovery metadata · E5 group → model policies (allow/deny/budgets) · E6 per-user keys/sessions/attribution · E7 MDM guide + Test connection behavior · E8 central enterprise policy (managed MCP servers, skills, plugins, Claude Code settings via `/managed/settings`, **3P Desktop bootstrap config server `/desktop/bootstrap`**, + Desktop profile bundles) · E9 portable base64 desktop setup config · T1 tool pass-through · T2 server-side tools (native pass-through + gateway-side `web_search` with builtin DuckDuckGo/SearXNG/Brave/Tavily/custom providers + Auto-mode safeguards contract) · O1, O2, O3 (logs + audit + metrics + OTLP traces), O4, O5 · D1–D6 · T3 boundary doc.
 - **Done (hardening, operations & onboarding — see §7):** config-delivery capability for managed config · OAuth token-endpoint rate limits + refresh-family reuse revocation · outbound redirect/HTTPS hardening · settings-backed secret-at-rest warnings · stream correctness (idle timeout, SSE buffer cap, truncation-as-error) · key lifecycle (allowed/denied models, expiry, per-key RPM, PATCH, rotate, config delivery) · onboarding readiness (`/admin/onboarding`) · model request map (`/admin/model-map`) · access explainer (`/admin/access/explain`) · bootstrap test-as-device (`/admin/bootstrap-config/test`) · spend/blocked breakdown (`/admin/stats/breakdown`) · online backups + `/readyz` writability (`/admin/backups`, `scripts/backup.ts`) · incremental rollups · observability (client vs upstream metrics, streaming OTel spans, resumable log SSE) · durable spend ledger + cache-token pricing.
-- **Done (datastore & identity — see §8):** optional PostgreSQL datastore (`DATABASE_URL`, automatic schema/migrations, synchronous worker bridge over Bun's built-in SQL client, `docker-compose.postgres.yml`, `pg_dump` backup guidance, gated live integration test) · built-in OIDC Provider and local accounts (discovery/JWKS, ES256 signing keys, authorization-code + mandatory PKCE, rotating refresh families with reuse detection, users/roles/groups, invites, waitlist, registration policy, OIDC clients, admin API, Identity dashboard view) · TOTP two-factor authentication with single-use recovery codes · SMTP password reset with hashed 30-minute single-use tokens.
+- **Done (datastore & identity — see §8):** optional PostgreSQL datastore (`DATABASE_URL`, automatic schema/migrations, synchronous worker bridge over Bun's built-in SQL client, `docker-compose.postgres.yml`, `pg_dump` backup guidance, gated live integration test) · built-in OIDC Provider and local accounts (discovery/JWKS, ES256 signing keys, authorization-code + mandatory PKCE, rotating refresh families with reuse detection, users/roles/groups, invites, waitlist, registration policy, OIDC clients, admin API, Identity dashboard view) · TOTP two-factor authentication with single-use recovery codes · SMTP password reset with hashed 30-minute single-use tokens · per-user account sync (memories/instructions, MCP connectors, personal skills via Relay-hosted `relay-personal` marketplace; Claude Desktop `bootstrapOidc` and Claude Code provider-token delivery).
 - **Browser login (current):** dashboard browser login is a **local Relay account at `/login` only** (admin role, `relay_user_session`), plus optional external-IdP dashboard SSO (`rc_session`). On an empty install, `/register` is the first-run setup and creates the first account as administrator with no invite, waitlist, domain, or email-verification step; the dashboard links directly to it (`setup_required`). Master-key browser login was **removed**: `GET`/`POST /admin/login` returns `410`, and the master key remains an API/bootstrap/admin-header credential.
-- **Usage:** [README](../README.md) · **Deployment profiles:** [claude-desktop-mdm.md](./claude-desktop-mdm.md) · **First run:** [getting-started.md](./getting-started.md) · **OIDC Provider:** [oidc-provider.md](./oidc-provider.md) · **PostgreSQL:** [postgres.md](./postgres.md) · **Troubleshooting:** [troubleshooting.md](./troubleshooting.md).
+- **Usage:** [README](../README.md) · **Deployment profiles:** [claude-desktop-mdm.md](./claude-desktop-mdm.md) · **First run:** [getting-started.md](./getting-started.md) · **OIDC Provider:** [oidc-provider.md](./oidc-provider.md) · **Account sync:** [account-sync.md](./account-sync.md) · **PostgreSQL:** [postgres.md](./postgres.md) · **Troubleshooting:** [troubleshooting.md](./troubleshooting.md).
 
 ---
 
@@ -569,6 +569,71 @@ Both features were added after the §1–§7 roadmap items. Detailed guides:
   password changes clearing tokens, encrypted enrollment, replay/lockout,
   single-use recovery codes, password-gated disable/regenerate, and admin 2FA
   reset. There is no live SMTP-provider test.
+
+### Per-user account sync, personal marketplace & bootstrap OIDC — Done
+
+- **Research boundary:** Anthropic's claude.ai account sync (connectors, skills,
+  plugins saved to the Anthropic account; Claude Code terminal sync from
+  claude.ai in v2.1.273+ with `syncClaudeAiSkills`/`syncClaudeAiPlugins`
+  opt-outs) is explicitly disabled for gateway / third-party-provider sessions,
+  API-key-only sessions, and `ANTHROPIC_BASE_URL` pointing away from Anthropic.
+  Claude Desktop 3P does not sign into claude.ai for config; its bootstrap
+  server supports per-user delivery via `bootstrapOidc` + Bearer token on
+  `GET <bootstrapUrl>` with `organizationInstructions` (≤3000), `managedMcpServers`,
+  and `allowedPluginMarketplaces` (the official schema has no `skillBundles`).
+  Relay therefore implements the **equivalent for Relay local accounts**, not
+  claude.ai emulation. See [account-sync.md](./account-sync.md) and its Sources.
+- **Profile storage and limits:** `user_sync_profiles` (SQLite + PostgreSQL;
+  `user_id` PK, `instructions`, `connectors` JSON, `skills` JSON, `updated_at`;
+  cascaded on user delete). Limits: instructions ≤3000 chars; connectors ≤100
+  with managed-MCP validation and duplicate name rejection; skills ≤50,
+  name `^[a-z0-9][a-z0-9-]{0,63}$`, unique, description ≤500, instructions
+  ≤20,000, total ≤512 KB; NUL and prototype-pollution keys rejected.
+- **Self-service and admin:** `/account` → **Account sync** → `GET/POST
+  /account/sync` (HTML form with instructions, connectors JSON, skills JSON;
+  JSON API via `{instructions, connectors|connectors_json, skills|skills_json}`)
+  requiring the local session; JSON `{ok:true, profile}`; audit
+  `oidc.account_sync.update` (no content). Admin `GET/PUT/PATCH/DELETE
+  /admin/users/:id/sync`; audit `oidc.user.sync_update` (no content).
+- **Relay-hosted personal marketplace:** `GET /account-sync/marketplace.json`
+  (`relay-personal`, plugin `relay-skills`, `archive` source with `sha256` and
+  per-plugin `installationPreference: "auto_install"`) and
+  `GET /account-sync/plugins/<sha256>.zip` (deterministic store-method zip with
+  `.claude-plugin/plugin.json` + `skills/<name>/SKILL.md`, sorted names, fixed
+  timestamps). Both require a valid Relay OIDC Provider Bearer access/ID token
+  for an active local user whose `aud` matches an enabled OIDC client;
+  `no-store`; invalid token `401`; wrong hash/no skills `404`.
+- **Claude Desktop delivery:** optional `bootstrap_oidc: {clientId, scopes?}`
+  in `desktop_bootstrap_config` (default scopes
+  `openid profile email offline_access`); minimal snippet emits `bootstrapOidc`
+  with `issuer` = public origin and omits static `bootstrapHeaders`. Register a
+  public OIDC client in Identity with redirect `http://127.0.0.1/callback`.
+  `/desktop/bootstrap` accepts a provider Bearer token even with
+  `require_token: true` and overlays `organizationInstructions` (org prefix,
+  truncated 3000) + `claudeCodeSettings.claudeMd`, `managedMcpServers` (org wins
+  names), and `allowedPluginMarketplaces` (`relay-personal` entry). Static
+  bootstrap token/admin path still works and returns the global profile only.
+- **Claude Code delivery:** `/managed/settings` and `/managed/desktop-profile`
+  accept a valid provider Bearer token as the user's own credential (no
+  `config_delivery` needed) and overlay `claudeMd`, `managedMcpServers` (org
+  wins), and with a bearer token `extraKnownMarketplaces["relay-personal"]`
+  (`source: {source:"url", url:<origin>/account-sync/marketplace.json,
+  headers:{Authorization:"Bearer <token>"}}`, `autoUpdate: true`) +
+  `enabledPlugins["relay-skills@relay-personal"] = true`. Existing master/admin/
+  client-key/OIDC-relying-party rules are unchanged; email-matched
+  relying-party principals overlay instructions/connectors only.
+- **Boundaries:** no claude.ai import/API sync; no conversations/projects/chats;
+  "memories" are managed instructions rather than Anthropic's claude.ai memory
+  store; skills sync one-way Relay → client; connector OAuth sign-ins stay on
+  the device; org policy always wins conflicts; provider token in the Claude
+  Code marketplace header expires with token lifetime (managed settings refetch
+  expected); bootstrap static-token mode has no per-user identity; Desktop
+  plugin auto-install depends on Desktop version and `trustBootstrapDelivery`.
+- **Tests:** `test/account-sync.test.ts` covers profile validation/limits,
+  self-service UI/JSON, admin sync API, marketplace/archive auth and
+  determinism, Desktop/Claude Code overlays, org-policy precedence, and
+  provider-bearer validation (including `aud`/active user/enabled client);
+  desktop bootstrap tests cover `bootstrap_oidc` config and minimal snippet.
 
 ### Remaining boundaries (explicit)
 

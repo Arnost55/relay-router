@@ -270,6 +270,50 @@ describe("admin bootstrap-config API", () => {
     expect(newRes.status).toBe(200);
   });
 
+  test("bootstrap_oidc configures per-user OIDC sign-in and omits static headers", async () => {
+    const data = await configure({
+      base_url: origin,
+      bootstrap_oidc: {
+        clientId: "relay-desktop",
+        scopes: "openid profile email offline_access",
+      },
+    });
+    expect(data.config.bootstrap_oidc).toEqual({
+      clientId: "relay-desktop",
+      scopes: "openid profile email offline_access",
+    });
+    expect(data.minimalConfig.bootstrapHeaders).toBeUndefined();
+    expect(data.minimalConfig.bootstrapOidc).toEqual({
+      clientId: "relay-desktop",
+      issuer: "http://localhost",
+      scopes: "openid profile email offline_access",
+    });
+
+    const get = await app.request("/admin/bootstrap-config", { headers: auth });
+    const parsed = (await get.json()) as any;
+    expect(parsed.config.bootstrap_oidc).toEqual(data.config.bootstrap_oidc);
+    expect(parsed.minimalConfig.bootstrapOidc).toEqual(
+      data.minimalConfig.bootstrapOidc,
+    );
+
+    const invalid = await postJson("/admin/bootstrap-config", {
+      bootstrap_oidc: { clientId: "", scopes: "openid" },
+    });
+    expect(invalid.status).toBe(400);
+    expect(((await invalid.json()) as any).error.message).toContain(
+      "bootstrap_oidc.clientId",
+    );
+
+    // Explicit null clears the OIDC bootstrap mode.
+    const cleared = await postJson("/admin/bootstrap-config", {
+      base_url: origin,
+      bootstrap_oidc: null,
+    });
+    const clearedBody = (await cleared.json()) as any;
+    expect(clearedBody.config.bootstrap_oidc).toBeNull();
+    expect(clearedBody.minimalConfig.bootstrapHeaders).toBeDefined();
+  });
+
   test("require_token false omits bootstrapHeaders and allows unauthenticated fetch", async () => {
     const data = await configure({
       base_url: origin,

@@ -31,6 +31,7 @@ const originalTrustProxy = process.env.TRUST_PROXY;
 /* -------------------------------------------------------------------------- */
 
 const TABLES = [
+  "user_sync_profiles",
   "user_sessions",
   "password_reset_tokens",
   "user_recovery_codes",

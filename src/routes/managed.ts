@@ -15,6 +15,13 @@ import {
   verifyBootstrapToken,
 } from "../desktop-bootstrap";
 import { publicOrigin } from "../oidc-login";
+import * as dbm from "../oidc-provider-db";
+import {
+  applyUserSyncToClaudeCodeSettings,
+  applyUserSyncToDesktopProfile,
+  getUserSyncProfile,
+  resolveProviderBearerUser,
+} from "../account-sync";
 
 export const managed = new Hono();
 
@@ -79,12 +86,38 @@ function respondWithEtag(c: Context, payload: unknown): Response {
  * Authenticated like `/v1/*` (master key, Relay client key, or OIDC token).
  */
 managed.get("/managed/settings", async (c) => {
+  // A valid Relay OIDC Provider bearer token represents the user's own
+  // account credential; allow personal sync delivery for active local users.
+  const providerUser = await resolveProviderBearerUser(c);
+  if (providerUser) {
+    const settings = applyUserSyncToClaudeCodeSettings(
+      buildClaudeCodeManagedSettings(),
+      getUserSyncProfile(providerUser.user.id),
+      publicOrigin(c),
+      providerUser.token,
+    );
+    return respondWithEtag(c, { settings });
+  }
   const auth = await authenticate(c);
   if (!auth) return unauthenticated(c);
   if (auth.scope !== "admin" && !auth.configDelivery) {
     return forbiddenConfigDelivery(c);
   }
-  return respondWithEtag(c, { settings: buildClaudeCodeManagedSettings() });
+  const base = buildClaudeCodeManagedSettings();
+  let settings = base;
+  const email = auth.oidc?.email;
+  if (email) {
+    const localUser = dbm.getUserRowByEmail(email);
+    if (localUser && localUser.status === "active") {
+      settings = applyUserSyncToClaudeCodeSettings(
+        base,
+        getUserSyncProfile(localUser.id),
+        publicOrigin(c),
+        null,
+      );
+    }
+  }
+  return respondWithEtag(c, { settings });
 });
 
 /**
@@ -92,12 +125,34 @@ managed.get("/managed/settings", async (c) => {
  * settings) for a future CLI/applier to pull with the device's gateway key.
  */
 managed.get("/managed/desktop-profile", async (c) => {
+  const providerUser = await resolveProviderBearerUser(c);
+  if (providerUser) {
+    const profile = applyUserSyncToDesktopProfile(
+      buildDesktopManagedProfile(),
+      getUserSyncProfile(providerUser.user.id),
+      publicOrigin(c),
+    );
+    return respondWithEtag(c, { profile });
+  }
   const auth = await authenticate(c);
   if (!auth) return unauthenticated(c);
   if (auth.scope !== "admin" && !auth.configDelivery) {
     return forbiddenConfigDelivery(c);
   }
-  return respondWithEtag(c, { profile: buildDesktopManagedProfile() });
+  const base = buildDesktopManagedProfile();
+  let profile = base;
+  const email = auth.oidc?.email;
+  if (email) {
+    const localUser = dbm.getUserRowByEmail(email);
+    if (localUser && localUser.status === "active") {
+      profile = applyUserSyncToDesktopProfile(
+        base,
+        getUserSyncProfile(localUser.id),
+        publicOrigin(c),
+      );
+    }
+  }
+  return respondWithEtag(c, { profile });
 });
 
 /**
@@ -115,6 +170,10 @@ managed.get("/desktop/bootstrap", async (c) => {
   // credential) the master/admin key / OIDC admin. Inference client keys are
   // never a fallback for delivering managed configuration.
   let authorized = verifyBootstrapToken(tokenHeader);
+  // Per-user OIDC bootstrap: a valid Relay provider bearer token identifies
+  // the local user whose sync profile is overlaid onto the managed profile.
+  const providerUser = await resolveProviderBearerUser(c);
+  if (providerUser) authorized = true;
   if (!authorized && config.require_token) {
     const auth = await authenticate(c);
     authorized = !!auth && auth.scope === "admin";
@@ -123,8 +182,16 @@ managed.get("/desktop/bootstrap", async (c) => {
 
   try {
     const input = buildBootstrapInput(config);
-    const built = await buildDesktopConfig(input, publicOrigin(c));
-    return respondWithEtag(c, built.profile);
+    const origin = publicOrigin(c);
+    const built = await buildDesktopConfig(input, origin);
+    const profile = providerUser
+      ? applyUserSyncToDesktopProfile(
+          built.profile,
+          getUserSyncProfile(providerUser.user.id),
+          origin,
+        )
+      : built.profile;
+    return respondWithEtag(c, profile);
   } catch (error) {
     if (
       error instanceof DesktopBootstrapError ||

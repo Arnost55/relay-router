@@ -418,6 +418,9 @@ configuration, storage, admin API, and security rules covered by the code.
 | `/account/2fa/setup` | `GET`/`POST` | `GET` starts enrollment (encrypted pending secret + base32 key + `otpauth://` URI); `POST {code}` enables 2FA and returns ten recovery codes once. `409 already_enabled`, `400 setup_expired`/`invalid_code`. |
 | `/account/2fa/disable` | `POST` | Disable 2FA; requires `password` (clears secret, recovery codes, challenges). |
 | `/account/2fa/recovery-codes` | `POST` | Regenerate the ten recovery codes (shown once; old codes invalidated); requires `password` and enabled 2FA. |
+| `/account/sync` | `GET`/`POST` | Per-user account sync profile (memories/instructions, connectors, skills); requires the local session (JSON `401` or `/login` redirect). `GET` HTML/JSON, `POST` validates and saves (`400 invalid_*`, JSON `{ok:true, profile}`, audit `oidc.account_sync.update` with no content). Provider-disabled rules apply. |
+| `/account-sync/marketplace.json` | `GET` | Relay-hosted personal marketplace `relay-personal` (plugin `relay-skills`, `archive` source with `sha256` + `installationPreference: "auto_install"`) built from the authenticated user's skills. Requires a valid provider **Bearer** access/ID token (`aud` = enabled OIDC client, active local user); `401 invalid_token` otherwise; `no-store`. |
+| `/account-sync/plugins/<sha256>.zip` | `GET` | Deterministic (store-method, fixed timestamps, sorted) plugin archive with `.claude-plugin/plugin.json` + `skills/<name>/SKILL.md`; per-user, `<64 hex>.zip` path validated, wrong hash/no skills `404`; `Content-Type: application/zip`, `private, no-store`, `nosniff`. |
 
 When the provider is disabled (`POST /admin/oidc-provider/config
 {"enabled":false}`), discovery/JWKS return `404` with `provider_disabled`,
@@ -462,7 +465,9 @@ endpoint are unaffected.
   `invites`, `waitlist_entries`, `oidc_clients`, `oidc_authorization_requests`,
   `oidc_authorization_codes`, `oidc_refresh_tokens`, `user_sessions`,
   `oidc_provider_keys`, `password_reset_tokens`, `user_recovery_codes`,
-  `two_factor_challenges`. Provider config and registration policy are stored in
+  `two_factor_challenges`, `user_sync_profiles` (`user_id` PK, `instructions`,
+  `connectors` JSON, `skills` JSON, `updated_at`; cascaded on user delete).
+  Provider config and registration policy are stored in
   `settings` (`oidc_provider_config`, `registration_policy`). Tables and the TOTP
   column migration are created automatically on both SQLite and PostgreSQL.
 - **Passwords:** 8–256 characters, Argon2id. **No email verification**;
@@ -545,7 +550,8 @@ All under `/admin`, requiring admin auth; responses `{ok:true,…}` or
 | `GET/POST /admin/oidc-provider/config` | Read/partial-update `{config}`: `enabled`, `issuer` (`null` or http(s) URL), `id_token_ttl_sec`, `access_token_ttl_sec`, `refresh_token_ttl_sec`, `refresh_family_lifetime_sec`, `auth_code_ttl_sec`, `session_ttl_sec`. `400 invalid_config` on validation errors. |
 | `GET/POST /admin/registration-policy` | Read/partial-update `{policy}`: `mode`, `allowed_email_domains`, `blocked_email_domains`, `default_role_id`, `default_group_ids`, `allow_public_waitlist`, `auto_approve_waitlist`. `400 invalid_policy`. |
 | `GET /admin/users` · `POST /admin/users` | List `{users}` or create (`email`, `password`, optional `username`, `display_name`, `role_id`, `group_ids`, `status`); `201 {user}`. Errors `invalid_*`, `email_taken` (409). |
-| `GET/PATCH/DELETE /admin/users/:id` | Read `{user}`, partial update (`email`, `username`, `display_name`, `role_id`, `status`, `password`, `group_ids`), or delete. Password/status changes also revoke grants and clear reset tokens; deletion cascades sessions, grants, reset tokens, recovery codes, and 2FA challenges. Last active admin protected (`409 last_admin`). Hash/secrets never returned. |
+| `GET/PATCH/DELETE /admin/users/:id` | Read `{user}`, partial update (`email`, `username`, `display_name`, `role_id`, `status`, `password`, `group_ids`), or delete. Password/status changes also revoke grants and clear reset tokens; deletion cascades sessions, grants, reset tokens, recovery codes, 2FA challenges, and the sync profile. Last active admin protected (`409 last_admin`). Hash/secrets never returned. |
+| `GET/PUT/PATCH/DELETE /admin/users/:id/sync` | Per-user account sync profile: read `{ok:true, profile}`, save (`instructions`, `connectors`, `skills`; audit `oidc.user.sync_update` with no content), or reset to empty; `404 not_found`, `400 invalid_instructions`/`invalid_connectors`/`invalid_skills`/`invalid_request`. |
 | `DELETE /admin/users/:id/2fa` | Reset a user's TOTP 2FA, recovery codes, and challenges (audit `oidc.user.2fa_reset`); returns `{ok:true, user}` with `two_factor_enabled: false`. |
 | `GET/POST /admin/roles` · `PATCH/DELETE /admin/roles/:id` | List/create (`slug`, `name`, `description`, `admin`, `permissions`) and update/delete. Slug immutable (`400 slug_immutable`), seeded `admin`/`member` protected (`409 system_role`), `409 role_in_use`, last-admin protection (`409 last_admin`), `409 role_exists`. |
 | `GET/POST /admin/groups` · `PATCH/DELETE /admin/groups/:id` | List/create (`name`, `description`) and update/delete; `PATCH` accepts `member_ids` array of existing user IDs; `409 group_exists`. |
@@ -574,6 +580,15 @@ All under `/admin`, requiring admin auth; responses `{ok:true,…}` or
 - Authorization requests are 10-minute single-use and bound to the user
   session; codes are single-use and bound to client + redirect URI + PKCE;
   refresh replay revokes the family.
+- Account sync profiles are validated strictly (instructions ≤3000 chars,
+  connectors ≤100 with managed-MCP validation, skills ≤50 / ≤512 KB, name
+  regex, unique names, prototype-pollution keys rejected). Provider bearer
+  tokens used for per-user delivery/marketplace must pass issuer/signature/
+  expiry, `token_use` `access` or `id`, active local user, and `aud` = enabled
+  client; only the `Authorization: Bearer` header is accepted (never
+  `x-api-key`). Profile content, connector headers/env, skill text, and tokens
+  are never logged or included in audit events; organization policy wins
+  name/key conflicts. See [account-sync.md](./account-sync.md#security-notes).
 - Run behind HTTPS with `PUBLIC_URL`, `COOKIE_SECURE`/`TRUST_PROXY`, and
   `ROUTER_ENCRYPTION_KEY`. There is **no email verification**; the only email is
   the opt-in SMTP password-reset link (`503 email_not_configured` without
@@ -603,6 +618,71 @@ bootstrap, stream, readiness, and backup symptoms.
 - **Desktop setup config bundle (base64):** the same policy's Desktop managed-profile keys (`managedMcpServers` array with `transport`, `disableBundledSkills`, `userPluginMarketplacesEnabled`, `userPluginUploadsEnabled`, `claudeCodeSettings`, and whitelisted Desktop extras like `orgPluginSettings`/`allowedPluginMarketplaces`) are also embedded in every generated **Desktop setup config** bundle (`POST /admin/desktop-config`) and exposed at `GET <gateway>/managed/desktop-profile` for offline/MDM/CLI applier workflows (same config-delivery capability check as `/managed/settings`).
 
 Admin API: `GET /admin/bootstrap-config` (safe view, endpoint, minimal local snippet), `POST /admin/bootstrap-config` (save; supports `rotate_token: true`, returns a new token once), `POST /admin/bootstrap-config/test` (test as device), `GET /admin/enterprise-policy` (returns `policy`, `derived.claudeCodeSettings`, `derived.desktopProfile`, and the `/managed/settings` endpoint), `POST /admin/enterprise-policy` (validate & save; accepts `{policy}` or the policy object), `DELETE /admin/enterprise-policy` (reset). Policy and bootstrap configs may include MCP `headers`/`env` secrets or a static client key — treat them as sensitive; `/desktop/bootstrap` and `/managed/*` require valid auth as described above.
+
+## Account sync (per-user profile delivery)
+
+Relay local accounts (built-in OIDC Provider) can store a personal sync profile
+in `user_sync_profiles`: **memories/instructions** (≤3000 chars), **connectors**
+(MCP servers, ≤100, same validation as managed MCP, org wins name conflicts),
+and **skills** (≤50, name `^[a-z0-9][a-z0-9-]{0,63}$`, unique, description
+≤500, instructions ≤20k, total ≤512 KB). Full guide:
+[account-sync.md](./account-sync.md).
+
+- **Self-service:** `/account` → **Account sync** → `GET/POST /account/sync`
+  (HTML form with instructions, connectors JSON, skills JSON; JSON API also
+  supported) requiring a local session. JSON returns `{ok:true, profile}`.
+  Audit `oidc.account_sync.update` (no content).
+- **Admin:** `GET/PUT/PATCH/DELETE /admin/users/:id/sync`; audit
+  `oidc.user.sync_update` (no content). Unknown user → `404 not_found`.
+- **Marketplace/archive:** `GET /account-sync/marketplace.json` (`relay-personal`,
+  plugin `relay-skills`, `archive` source with `sha256` and per-plugin
+  `auto_install`) and `GET /account-sync/plugins/<sha256>.zip` (deterministic
+  zip: `.claude-plugin/plugin.json` + `skills/<name>/SKILL.md`). Both require a
+  valid Relay **OIDC Provider Bearer** access or ID token for an active local
+  user whose `aud` is an enabled registered OIDC client; `no-store`; wrong hash
+  → `404`.
+- **No new environment variables.**
+
+### Delivery overlays and auth (existing auth behavior unchanged)
+
+The existing authentication rules for `/managed/settings`, `/managed/desktop-profile`,
+and `/desktop/bootstrap` are unchanged. The only addition is that a valid
+**provider bearer token** is accepted as the user's own account credential and
+triggers a per-user overlay:
+
+| Surface | Provider bearer token (active local user) | Existing credentials (master/admin/client key/`config_delivery`, OIDC relying party) | Static bootstrap token/admin |
+| --- | --- | --- | --- |
+| `GET /desktop/bootstrap` | Accepted **even with `require_token: true`**; overlays that user's profile onto the built config. | Admin credential accepted when `require_token: true`; inference keys are never accepted. | Accepted with `X-Relay-Bootstrap-Token`; returns **global profile only** (no per-user overlay). |
+| `GET /managed/settings` | Accepted without `config_delivery` (own-account token); overlays instructions (`claudeMd`), connectors (`managedMcpServers`, org wins), and — because a bearer token is present — `extraKnownMarketplaces["relay-personal"] = {source:{source:"url", url:"<origin>/account-sync/marketplace.json", headers:{Authorization:"Bearer <token>"}}, autoUpdate:true}` + `enabledPlugins["relay-skills@relay-personal"] = true`. | Unchanged: master/admin/OIDC-admin or inference key with `config_delivery: true` (else `403 permission_error`). If an OIDC relying-party principal's `email` matches an active local user, instructions/connectors are overlaid only (**no marketplace**). | n/a |
+| `GET /managed/desktop-profile` | Same as `/managed/settings` (desktop profile overlay: `organizationInstructions`, `managedMcpServers` array, `allowedPluginMarketplaces`). | Same as `/managed/settings`; email-matched users get instructions/connectors only. | n/a |
+
+Desktop overlay details: instructions append to existing
+`organizationInstructions` (org text first, `\n\n`, truncated to 3000) and to
+`claudeCodeSettings.claudeMd`; connectors append to `managedMcpServers` in the
+existing desktop entry shape (org names win); skills append
+`allowedPluginMarketplaces` entry
+`{source:"url", url:"<origin>/account-sync/marketplace.json", expectedName:"relay-personal", credentialKind:"inferenceCredential", installationPreference:"available"}`
+(if not already present).
+
+### `bootstrap_oidc` (Claude Desktop per-user sign-in)
+
+`desktop_bootstrap_config` (setting key `desktop_bootstrap_config`, admin
+`GET/POST /admin/bootstrap-config`) now supports optional
+`bootstrap_oidc: { clientId, scopes? }` (`scopes` defaults to
+`openid profile email offline_access`; unknown keys rejected; `clientId` ≤256
+chars). It is stored alongside the rest of the bootstrap config (the static
+`relay-boot-…` token is still stored encrypted when `require_token` is true).
+
+- When `bootstrap_oidc` is set, `buildMinimalLocalConfig` emits
+  `bootstrapOidc: { clientId, issuer, scopes }` with `issuer` = configured OIDC Provider issuer when set, otherwise `new URL(endpoint).origin`
+  (the public origin) and **omits** static `bootstrapHeaders`.
+- Register a **public** OIDC client in Identity → OIDC clients with redirect
+  `http://127.0.0.1/callback` and scopes including the bootstrap scopes
+  (default `openid profile email offline_access`).
+- Desktop signs in at the Relay OIDC Provider (browser PKCE flow) and sends
+  `Authorization: Bearer <token>` to `GET /desktop/bootstrap`, which overlays
+  that user's profile. Full walkthrough:
+  [account-sync.md](./account-sync.md#claude-desktop-delivery-bootstrap_oidc).
 
 ## Desktop setup config (base64)
 
@@ -654,7 +734,7 @@ dashboard login — see [Admin authentication](#admin-authentication).
 - **Logs** — live SSE stream (resumable: `after` / `Last-Event-ID` backfill, `ready` frame with a retry hint so reconnects are lossless) plus server-side search (model/error/key), provider and status filters, "include test traffic", cursor pagination ("Load older"), CSV export, keyboard-navigable detail view with the upstream error body.
 - **Analytics** — request/error volume and average latency charts over 24h / 7d / 30d (with accessible chart summaries), plus **Spend & blocked breakdown** (`GET /admin/stats/breakdown?hours=24&group_by=key|policy|model`).
 - **Settings** — reorderable fallback chain, editable model pricing (USD per 1M tokens, cache read/write tokens priced at 0.1× / 1.25× input by default), response-cache controls, request-class routing (auxiliary/compaction → cheap model), **Model request map** (`/admin/model-map`), and **Desktop setup config** (base64 bundle generator).
-- **Enterprise** — org-wide managed MCP servers (HTTP/SSE/stdio + tool policies), local-MCP restrictions, skill/plugin controls, advanced Claude Code managed settings, Desktop profile extras, derived preview, the `/managed/settings` endpoint URL, the **Access explainer** (`POST /admin/access/explain`), and the **Desktop bootstrap server (3P)** card (credential kind, models, base URL, token rotation, minimal local bootstrap snippet, **Test as device**).
+- **Enterprise** — org-wide managed MCP servers (HTTP/SSE/stdio + tool policies), local-MCP restrictions, skill/plugin controls, advanced Claude Code managed settings, Desktop profile extras, derived preview, the `/managed/settings` endpoint URL, the **Access explainer** (`POST /admin/access/explain`), and the **Desktop bootstrap server (3P)** card (credential kind, models, base URL, token rotation, **Bootstrap OIDC client ID/scopes**, minimal local bootstrap snippet, **Test as device**).
 - Mobile-friendly: the sidebar collapses behind a menu toggle below 820px.
 
 ### Admin authentication
@@ -736,6 +816,7 @@ admin-scope client key:
 | `GET/POST /admin/registration-policy` | Read or partially update registration policy (`mode`, domain allow/block lists, default role/groups, waitlist toggles). |
 | `GET /admin/users` · `POST /admin/users` | List or create local accounts (`email`, `password`, optional `username`, `display_name`, `role_id`, `group_ids`, `status`). |
 | `GET/PATCH/DELETE /admin/users/:id` | Read, update (including password/role/groups/status), or delete a local account; last active admin protected (`409 last_admin`). |
+| `GET/PUT/PATCH/DELETE /admin/users/:id/sync` | Read, save (`instructions`, `connectors`, `skills`; audit `oidc.user.sync_update`, no content), or reset the user's account sync profile; `404 not_found`, `400 invalid_*`. |
 | `GET/POST /admin/roles` · `PATCH/DELETE /admin/roles/:id` | List/create/update/delete roles; system roles protected, slug immutable, role in use / exists conflicts. |
 | `GET/POST /admin/groups` · `PATCH/DELETE /admin/groups/:id` | List/create/update/delete groups; `PATCH` replaces membership with `member_ids`. |
 | `GET/POST /admin/invites` · `DELETE /admin/invites/:id` | List invites, create one (token returned once with `accept_url`), or revoke one. |

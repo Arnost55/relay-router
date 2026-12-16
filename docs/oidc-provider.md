@@ -26,6 +26,9 @@ origin when `PUBLIC_URL` is unset). Disable it with
 `POST /admin/oidc-provider/config {"enabled":false}` if you do not want the
 public endpoints.
 
+Per-user account sync (memories/instructions, connectors, skills) is built on
+the provider: see [account-sync.md](./account-sync.md).
+
 ## Overview
 
 - **Protocol:** OpenID Connect 1.0 authorization-code flow with mandatory PKCE
@@ -59,7 +62,8 @@ public endpoints.
   `groups`, `user_groups`, `invites`, `waitlist_entries`, `oidc_clients`,
   `oidc_authorization_requests`, `oidc_authorization_codes`,
   `oidc_refresh_tokens`, `user_sessions`, `oidc_provider_keys`,
-  `password_reset_tokens`, `user_recovery_codes`, `two_factor_challenges`.
+  `password_reset_tokens`, `user_recovery_codes`, `two_factor_challenges`,
+  `user_sync_profiles` (per-user account sync profile).
   Existing databases add TOTP columns to `users` (`totp_secret`,
   `totp_pending_secret`, `totp_enabled`, `totp_last_used_step`,
   `totp_enabled_at`) through an idempotent migration. Provider config and
@@ -87,7 +91,10 @@ and the shared token endpoint in `src/routes/oauth.ts`).
 | `/logout` | `POST` | Destroys the local session and clears `relay_user_session`; redirects to `/login` (or JSON `{ok:true}`). |
 | `/register` | `GET` / `POST` | Registration page / handler with optional invite token (`invite` query or `invite_token`). |
 | `/waitlist` | `POST` | Public waitlist request (`email`, optional `name`/`reason`); available only when `allow_public_waitlist` is true. |
-| `/account` | `GET` | Account page (or JSON `{ok:true,user}`); requires a local session. Shows 2FA status with enable/disable/regenerate actions; JSON `user` exposes only `two_factor_enabled`. |
+| `/account` | `GET` | Account page (or JSON `{ok:true,user}`); requires a local session. Shows 2FA status with enable/disable/regenerate actions and an **Account sync** section (profile counts + link); JSON `user` exposes only `two_factor_enabled`. |
+| `/account/sync` | `GET` / `POST` | Per-user **account sync** page/handler (memories/instructions, connectors, skills); requires a local session. `GET` renders the form or returns JSON `{ok:true, profile}`; `POST` validates and saves the profile (HTML redirect `?saved=1`, JSON `{ok:true, profile}`; `400 invalid_*`). Provider must be enabled. See [account-sync.md](./account-sync.md). |
+| `/account-sync/marketplace.json` | `GET` | Relay-hosted personal plugin marketplace `relay-personal` (plugin `relay-skills`, `archive` source + `sha256`, per-plugin `auto_install`) for the authenticated local user. Requires a valid Relay provider **Bearer** access/ID token (`aud` = enabled OIDC client, active user); `401 invalid_token` otherwise; `no-store`. |
+| `/account-sync/plugins/<sha256>.zip` | `GET` | Deterministic plugin archive containing `.claude-plugin/plugin.json` and `skills/<name>/SKILL.md` for that user. Same bearer auth as the marketplace; path must be `<64 hex>.zip`; wrong hash/no skills → `404`; `private, no-store`. |
 | `/account/2fa/setup` | `GET` / `POST` | Enroll 2FA. `GET` generates a pending TOTP secret (stored encrypted) and renders the manual key + `otpauth://` URI; `POST` verifies the `code` (6 digits) and enables 2FA, returning the ten recovery codes once. `409 already_enabled` if already on; `400 setup_expired` when the pending secret is gone. |
 | `/account/2fa/disable` | `POST` | Disable 2FA. Requires `password`; clears the TOTP secret, recovery codes, and pending challenges. `400 invalid_password` on a wrong password. |
 | `/account/2fa/recovery-codes` | `POST` | Regenerate the ten recovery codes (shown once, previous codes invalidated). Requires `password` and enabled 2FA (`400 two_factor_disabled` otherwise). |
@@ -552,6 +559,26 @@ admin-scope client key; or an OIDC-admin relying-party principal). Responses are
 `{ok:true,…}` on success and `{ok:false,error:{code,message}}` with an HTTP
 status on failure. Admin mutations are audit-logged (`oidc.*` events).
 
+### Per-user account sync
+
+Local users can store a personal sync profile (memories/instructions up to
+3000 chars, MCP connectors up to 100, skills up to 50 / 512 KB total) under
+`user_sync_profiles`, edited at `/account/sync` or `/admin/users/:id/sync`.
+Relay delivers it to Claude Desktop (bootstrap OIDC, `organizationInstructions`,
+`managedMcpServers`, `allowedPluginMarketplaces`) and Claude Code
+(`/managed/settings` `claudeMd`, `managedMcpServers`, `extraKnownMarketplaces`,
+`enabledPlugins`). Full guide: [account-sync.md](./account-sync.md).
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /admin/users/:id/sync` | Read the user's sync profile: `{ok:true, profile}` (`user_id`, `instructions`, `connectors`, `skills`, `updated_at`); `404 not_found` for unknown user. |
+| `PUT /admin/users/:id/sync` · `PATCH /admin/users/:id/sync` | Validate and save the profile (`instructions`, `connectors`, `skills`); `{ok:true, profile}`; audit `oidc.user.sync_update` (no content). `400 invalid_*`. |
+| `DELETE /admin/users/:id/sync` | Reset the profile to empty; `{ok:true, profile}`; audit `oidc.user.sync_update` detail `reset`. |
+
+Profile content (instructions, connector headers/env, skill text) is never
+returned in audit events or logs. Deleting a user cascades and removes their
+profile.
+
 ### Provider config and registration policy
 
 | Endpoint | Purpose |
@@ -664,7 +691,7 @@ The dashboard exposes the local account system and provider under **Identity**.
 The view includes cards for **OIDC Provider** (enable/issuer/TTLs + discovery
 links, a link to the public `/forgot-password` page, and a note that password-reset
 email requires `SMTP_HOST` in the environment), **Registration restrictions**,
-**Users** (2FA status per user plus a **Reset 2FA** action), **Groups**, **Roles**,
+**Users** (2FA status per user plus a **Reset 2FA** action and a **Sync** action for the per-user account sync profile), **Groups**, **Roles**,
 **Invites**, **Waitlist**, and **OIDC clients**, plus links to the public
 `/login`, `/register`, `/waitlist`, `/forgot-password`, and `/account` pages. All
 cards call the admin endpoints above; the admin API is the contract if a card
@@ -846,6 +873,20 @@ does not surface a field.
   reset a user's 2FA; password reset cannot, so a lost device plus lost recovery
   codes requires the admin reset. `/account` and all user views expose only
   `two_factor_enabled`, never secrets or codes.
+- **Account sync safety.** Provider Bearer tokens used by
+  `/account-sync/marketplace.json`, `/account-sync/plugins/:file`,
+  `/desktop/bootstrap`, and `/managed/*` per-user overlays must verify
+  issuer/signature/expiry, have `token_use` `access` or `id`, resolve `sub` to
+  an **active** local user, and use `aud` matching an **enabled** OIDC client.
+  Only the `Authorization: Bearer` header is accepted (never `x-api-key`);
+  tokens are never logged. `/account/sync` requires the owning local session
+  and admin sync routes require admin auth; audit events record no profile
+  content; connector headers/env and skill text are never logged. Limits are
+  enforced (instructions ≤3000, connectors ≤100 with managed-MCP validation,
+  skills ≤50 / ≤512 KB with name regex and unique names), prototype-pollution
+  keys are rejected, archive paths are validated as `<64 hex>.zip`, and
+  organization policy always wins name/key conflicts. See
+  [account-sync.md](./account-sync.md#security-notes).
 - **Redirect safety.** Authorization requests require an exact registered
   `redirect_uri`; invalid client/redirect pairs never redirect (hard 400).
   Error redirects only go to the registered URI. Post-login/logout `return_to`

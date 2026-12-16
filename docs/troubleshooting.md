@@ -191,6 +191,28 @@ token errors use `{error,error_description}`.
 | Tokens fail signature verification after changing `ROUTER_ENCRYPTION_KEY` | Old private signing JWK can no longer be decrypted; Relay generates a new signing key and prepends it to JWKS. Old public keys stay published. | Refresh the client's JWKS cache; previously issued tokens still verify against old public keys, new tokens use the new `kid`. Keep `ROUTER_ENCRYPTION_KEY` stable. |
 | Invite link says invalid/expired/already used, and the token was lost | Invite tokens are shown once and stored only as a hash. | Create a new invite (`POST /admin/invites`) or approve the waitlist entry again; revoke the old one if needed. |
 
+## Account sync, personal marketplace, and bootstrap OIDC
+
+See [account-sync.md](./account-sync.md) for the full guide. `401 invalid_token`
+is used by the marketplace and archive endpoints; `/account/sync` uses
+`{ok:false,error:{code,message}}`.
+
+| What you see | Cause | Fix |
+| --- | --- | --- |
+| `/account-sync/marketplace.json` or `/account-sync/plugins/<hash>.zip` returns `401` `{"error":"invalid_token"}` | Missing/invalid/expired Bearer token; token sent as `x-api-key`; provider disabled; disabled OIDC client; user disabled/deleted; no provider signing key. | Send `Authorization: Bearer <access_or_id_token>` issued by this Relay provider; enable the provider (`POST /admin/oidc-provider/config {"enabled":true}`) and the OIDC client; re-authenticate. Only the Bearer header is accepted. |
+| Archive returns `404` for a hash from the marketplace | Skills changed since the catalog was fetched (hash mismatch), no skills, path not `<64 hex>.zip`, or another user's hash. | Refetch `marketplace.json` and use the current `sha256`; archives are per-user. |
+| `/account/sync` returns `404 provider_disabled` or redirects to `/login` | Built-in OIDC Provider disabled, or no local session. | Enable the provider; sign in at `/login` as the local account (HTML redirects with `return_to`, JSON gets `401 unauthorized`). |
+| `GET /desktop/bootstrap` returns `401` with a `bootstrapOidc` snippet | Desktop token rejected: issuer mismatch (`PUBLIC_URL` differs from the snippet issuer / provider issuer), client disabled or not public, expired token, inactive user. | Set `PUBLIC_URL` to the public origin; keep `bootstrapOidc.issuer` equal to the provider issuer; enable the public OIDC client with redirect `http://127.0.0.1/callback`; sign in again. |
+| Desktop bootstrap OIDC sign-in fails at the IdP (redirect/scope error) | Loopback redirect not registered exactly, or requested scopes not allowed by the client (`openid` required). | Register `http://127.0.0.1/callback` (and Desktop's redirect) on the client; set client scopes to include `openid profile email offline_access` or the configured `bootstrap_oidc.scopes`. |
+| Desktop gets config but no personal instructions/connectors/skills | Static bootstrap token/admin credential used (no user identity), `bootstrap_oidc` not configured, or profile empty. | Configure `bootstrap_oidc`, have Desktop sign in as the local user, and save content at `/account/sync`. The static token/admin path returns the global profile only. |
+| User's connector or instruction does not override the org value | Expected: organization policy wins. Existing `organizationInstructions` is prefixed (combined text truncated to 3000 chars), existing `managedMcpServers` names are kept, and existing marketplace/plugin keys are not replaced. | Use a different connector name; treat profile additions as additive. |
+| Save fails `instructions must be at most 3000 characters` | Instructions limit exceeded (org instructions may also consume the Desktop 3000-char combined budget). | Shorten instructions. |
+| Save fails `invalid_connectors` / `invalid_skills` / `invalid_request` | Managed-MCP validation failed (transport/url/command/headers), >100 connectors, >50 skills, bad skill name regex `^[a-z0-9][a-z0-9-]{0,63}$`, duplicate name, unknown key, description >500, instructions >20,000, or >512 KB total. | Fix the reported field/index per the limits in [account-sync.md](./account-sync.md#data-model-and-limits). |
+| Skills never appear in Claude Desktop | Desktop version/plugin policy does not auto-install marketplaces, `trustBootstrapDelivery` not set, org plugin/marketplace controls disable them, or Desktop has not refreshed yet. | Set `trustBootstrapDelivery: true`, check `userPluginMarketplacesEnabled`/plugin policy, open Desktop's plugin/marketplace settings and enable `relay-skills` from `relay-personal`, or wait for refresh. |
+| Claude Code marketplace fetch starts failing with `401` | The provider access token embedded in `extraKnownMarketplaces["relay-personal"].source.headers` expired (token lifetime). | Refetch `/managed/settings` with a fresh provider token (expected behavior; managed settings refetch); re-authenticate Claude Code. |
+| Claude Code gets instructions/connectors but no marketplace | Authenticated with a non-provider credential matched by OIDC relying-party email (no provider Bearer token), or org policy already defines `relay-personal`. | Authenticate with a Relay provider Bearer token for the local user; marketplace delivery requires that token. If org policy defines it, that definition wins. |
+| Admin `PUT /admin/users/:id/sync` returns `404 not_found` | Unknown local user ID. | Use an ID from `GET /admin/users`. |
+
 ## Password reset (SMTP) and two-factor authentication
 
 Password-reset pages/JSON use `{ok:false,error:{code,message}}`; 2FA failures

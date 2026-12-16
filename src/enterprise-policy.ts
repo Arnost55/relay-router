@@ -886,7 +886,7 @@ export function clearEnterprisePolicy(): void {
 /* Derivations                                                                */
 /* -------------------------------------------------------------------------- */
 
-function claudeCodeMcpEntry(server: EnterpriseMcpServer): Record<string, unknown> {
+export function claudeCodeMcpEntry(server: EnterpriseMcpServer): Record<string, unknown> {
   if (server.transport === "stdio") {
     const entry: Record<string, unknown> = {
       type: "stdio",
@@ -910,7 +910,7 @@ function claudeCodeMcpEntry(server: EnterpriseMcpServer): Record<string, unknown
   return entry;
 }
 
-function desktopMcpEntry(server: EnterpriseMcpServer): Record<string, unknown> {
+export function desktopMcpEntry(server: EnterpriseMcpServer): Record<string, unknown> {
   const entry: Record<string, unknown> = {
     name: server.name,
     transport: server.transport,

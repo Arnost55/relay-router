@@ -29,6 +29,7 @@ const BASE_STYLE = `
     label { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #8b8b94; margin: 14px 0 6px; font-weight: 500; }
     input, textarea, select { width: 100%; padding: 11px 13px; border-radius: 10px; border: 1px solid #2a2a31; background: #0d0d10; color: #ececee; font: inherit; font-size: 14px; }
     textarea { min-height: 80px; resize: vertical; }
+    textarea.code { min-height: 160px; font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
     input::placeholder, textarea::placeholder { color: #8b8b94; opacity: 1; }
     input:focus, textarea:focus { border-color: #55555f; box-shadow: 0 0 0 3px rgba(139,139,148,.32); }
     .row { display: flex; gap: 8px; margin-top: 18px; }
@@ -289,6 +290,11 @@ export interface AccountPageOptions {
   groups: string[];
   admin: boolean;
   twoFactorEnabled?: boolean;
+  sync?: {
+    instructions: number;
+    connectors: number;
+    skills: number;
+  };
   notice?: string | null;
   error?: string | null;
 }
@@ -300,6 +306,15 @@ export function accountPageHtml(options: AccountPageOptions): string {
   const adminLink = options.admin
     ? `<p><a class="btn" href="/admin">Open admin dashboard</a></p>`
     : "";
+  const syncCounts = options.sync
+    ? `<p class="muted">Memories &amp; instructions: ${escapeHtml(options.sync.instructions)} characters · Connectors: ${escapeHtml(options.sync.connectors)} · Skills: ${escapeHtml(options.sync.skills)}</p>`
+    : "";
+  const syncSection = `<section class="section">
+         <h2>Account sync</h2>
+         <p class="tight">Sync your personal memories/instructions, MCP connectors and skills to Claude Desktop and Claude Code.</p>
+         ${syncCounts}
+         <p><a class="btn" href="/account/sync">Account sync</a></p>
+       </section>`;
   const notice = options.notice
     ? `<div class="notice">${escapeHtml(options.notice)}</div>`
     : "";
@@ -344,12 +359,64 @@ export function accountPageHtml(options: AccountPageOptions): string {
        <dt>Groups</dt><dd>${groups}</dd>
      </dl>
      ${twoFactorSection}
+     ${syncSection}
      ${adminLink}
      <form method="post" action="/logout" style="margin-top:18px">
        <div class="row">
          <button class="danger" type="submit">Sign out</button>
        </div>
      </form>`,
+  );
+}
+
+export interface AccountSyncPageOptions {
+  profile: {
+    instructions: string;
+    connectors: unknown[];
+    skills: unknown[];
+  };
+  saved?: boolean;
+  notice?: string | null;
+  error?: string | null;
+}
+
+export function accountSyncPageHtml(options: AccountSyncPageOptions): string {
+  const profile = options.profile;
+  const connectorsJson = JSON.stringify(profile.connectors ?? [], null, 2);
+  const skillsJson = JSON.stringify(profile.skills ?? [], null, 2);
+  const noticeText =
+    options.notice ?? (options.saved ? "Account sync profile saved." : null);
+  const notice = noticeText
+    ? `<div class="notice">${escapeHtml(noticeText)}</div>`
+    : "";
+  const error = options.error
+    ? `<div class="error" role="alert">${escapeHtml(options.error)}</div>`
+    : "";
+  return renderPage(
+    "Account sync",
+    `<h1>Account sync</h1>
+     <p>Store personal memories/instructions, MCP connectors and skills on Relay. They are delivered to Claude Desktop and Claude Code when those clients fetch your managed configuration with your Relay account token.</p>
+     ${notice}${error}
+     <form method="post" action="/account/sync">
+       <label for="sync-instructions">Memories &amp; instructions</label>
+       <textarea id="sync-instructions" name="instructions" maxlength="3000" rows="6" placeholder="Preferences and standing instructions...">${escapeHtml(profile.instructions ?? "")}</textarea>
+       <p class="muted" style="margin-top:6px">Up to 3000 characters. Delivered as Claude Desktop organization instructions and Claude Code managed memory (claudeMd). Organization policy takes priority.</p>
+
+       <label for="sync-connectors">Connectors (JSON array)</label>
+       <textarea class="code" id="sync-connectors" name="connectors_json" rows="10" spellcheck="false">${escapeHtml(connectorsJson)}</textarea>
+       <p class="muted" style="margin-top:6px">Array of MCP servers (up to 100): <span class="mono">name</span>, <span class="mono">transport</span> (http, sse or stdio), plus <span class="mono">url</span> / <span class="mono">headers</span> or <span class="mono">command</span> / <span class="mono">args</span> / <span class="mono">env</span>. Duplicate names are rejected; organization servers win on name conflicts.</p>
+
+       <label for="sync-skills">Skills (JSON array)</label>
+       <textarea class="code" id="sync-skills" name="skills_json" rows="10" spellcheck="false">${escapeHtml(skillsJson)}</textarea>
+       <p class="muted" style="margin-top:6px">Array of <span class="mono">{ "name", "description", "instructions" }</span> (up to 50, 512KB total). Names must match <span class="mono">/^[a-z0-9][a-z0-9-]{0,63}$/</span>. Skills are delivered through the Relay-hosted plugin marketplace <span class="mono">relay-personal</span> as plugin <span class="mono">relay-skills</span>.</p>
+
+       <div class="row">
+         <button class="primary" type="submit">Save sync profile</button>
+       </div>
+     </form>
+     <p class="muted" style="margin-top:14px">Changes apply the next time a client fetches its configuration or refreshes. Connector headers and environment values are stored as part of your connector configuration.</p>
+     <p><a class="link" href="/account">Back to account</a></p>`,
+    true,
   );
 }
 

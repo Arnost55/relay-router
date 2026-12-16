@@ -29,6 +29,7 @@ import { isSmtpConfigured, sendPasswordResetEmail } from "../smtp";
 import { SESSION_COOKIE_NAME } from "../auth";
 import {
   accountPageHtml,
+  accountSyncPageHtml,
   consentPageHtml,
   errorHtml,
   forgotPasswordPageHtml,
@@ -41,6 +42,15 @@ import {
   twoFactorSetupPageHtml,
 } from "../oidc-provider-pages";
 import { publicOrigin } from "../oidc-login";
+import {
+  buildSyncMarketplaceJson,
+  buildSyncSkillArchive,
+  getUserSyncProfile,
+  resolveProviderBearerUser,
+  saveUserSyncProfile,
+  SYNC_MARKETPLACE_NAME,
+  SyncProfileError,
+} from "../account-sync";
 import { clientIp, isSecureCookieEnabled } from "../middleware";
 import { takeToken } from "../limits";
 import {
@@ -221,7 +231,11 @@ function getUsableTwoFactorChallenge(
 
 function accountPageOptions(
   view: dbm.UserView,
-  extras: { notice?: string | null; error?: string | null } = {},
+  extras: {
+    notice?: string | null;
+    error?: string | null;
+    sync?: { instructions: number; connectors: number; skills: number };
+  } = {},
 ): Parameters<typeof accountPageHtml>[0] {
   return {
     email: view.email,
@@ -232,6 +246,7 @@ function accountPageOptions(
     groups: view.groups,
     admin: view.admin,
     twoFactorEnabled: view.two_factor_enabled,
+    ...(extras.sync ? { sync: extras.sync } : {}),
     notice: extras.notice ?? null,
     error: extras.error ?? null,
   };
@@ -610,9 +625,183 @@ oidcProvider.get("/account", (c) => {
   if (json) return c.json({ ok: true, user: session.view });
   const notice = (c.req.query("notice") || "").trim() || null;
   const error = (c.req.query("error") || "").trim() || null;
+  const syncProfile = getUserSyncProfile(session.user.id);
   return c.html(
-    accountPageHtml(accountPageOptions(session.view, { notice, error })),
+    accountPageHtml(
+      accountPageOptions(session.view, {
+        notice,
+        error,
+        sync: {
+          instructions: syncProfile.instructions.length,
+          connectors: syncProfile.connectors.length,
+          skills: syncProfile.skills.length,
+        },
+      }),
+    ),
   );
+});
+
+/* -------------------------------------------------------------------------- */
+/* Account sync (per-user memories, connectors, skills)                       */
+/* -------------------------------------------------------------------------- */
+
+function parseSyncArrayField(value: unknown, label: string): unknown[] {
+  if (value === undefined || value === null) return [];
+  if (Array.isArray(value)) return value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return [];
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new SyncProfileError("invalid_request", `${label} must be valid JSON`);
+    }
+    if (!Array.isArray(parsed)) {
+      throw new SyncProfileError(
+        "invalid_request",
+        `${label} must be a JSON array`,
+      );
+    }
+    return parsed;
+  }
+  throw new SyncProfileError("invalid_request", `${label} must be an array`);
+}
+
+function syncInputFromBody(body: Record<string, unknown>): unknown {
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(body, key);
+  const connectors = has("connectors_json")
+    ? parseSyncArrayField(body.connectors_json, "connectors_json")
+    : body.connectors;
+  const skills = has("skills_json")
+    ? parseSyncArrayField(body.skills_json, "skills_json")
+    : body.skills;
+  return {
+    instructions:
+      body.instructions === undefined || body.instructions === null
+        ? ""
+        : body.instructions,
+    connectors,
+    skills,
+  };
+}
+
+oidcProvider.get("/account-sync/marketplace.json", async (c) => {
+  const providerUser = await resolveProviderBearerUser(c);
+  if (!providerUser) {
+    c.header("cache-control", "no-store");
+    return c.json(
+      {
+        error: "invalid_token",
+        error_description: "A valid Relay provider bearer token is required",
+      },
+      401,
+    );
+  }
+  const profile = getUserSyncProfile(providerUser.user.id);
+  const built = buildSyncMarketplaceJson(profile, publicOrigin(c));
+  const body = built?.body ?? {
+    name: SYNC_MARKETPLACE_NAME,
+    owner: { name: "Relay" },
+    plugins: [],
+  };
+  c.header("cache-control", "no-store");
+  return c.json(body);
+});
+
+oidcProvider.get("/account-sync/plugins/:file", async (c) => {
+  const providerUser = await resolveProviderBearerUser(c);
+  if (!providerUser) {
+    c.header("cache-control", "no-store");
+    return c.json(
+      {
+        error: "invalid_token",
+        error_description: "A valid Relay provider bearer token is required",
+      },
+      401,
+    );
+  }
+  const file = c.req.param("file") || "";
+  if (!file.endsWith(".zip")) {
+    return c.json({ error: "not_found" }, 404);
+  }
+  const hash = file.slice(0, -4);
+  if (!/^[a-f0-9]{64}$/.test(hash)) {
+    return c.json({ error: "not_found" }, 404);
+  }
+  const profile = getUserSyncProfile(providerUser.user.id);
+  const archive = buildSyncSkillArchive(profile);
+  if (!archive || archive.hash !== hash) {
+    return c.json({ error: "not_found" }, 404);
+  }
+  return new Response(archive.bytes, {
+    status: 200,
+    headers: {
+      "content-type": "application/zip",
+      "content-length": String(archive.bytes.byteLength),
+      "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff",
+    },
+  });
+});
+
+oidcProvider.get("/account/sync", (c) => {
+  if (!prov.isProviderEnabled()) return providerDisabledHtml(c);
+  const json = isJsonRequest(c);
+  const session = prov.getContextLocalSession(c);
+  if (!session) {
+    if (json) return jsonError(c, 401, "unauthorized", "Sign in required");
+    return c.redirect(
+      `/login?return_to=${encodeURIComponent("/account/sync")}`,
+      302,
+    );
+  }
+  const profile = getUserSyncProfile(session.user.id);
+  if (json) return c.json({ ok: true, profile });
+  const saved = c.req.query("saved") === "1";
+  const error = (c.req.query("error") || "").trim() || null;
+  return c.html(accountSyncPageHtml({ profile, saved, error }));
+});
+
+oidcProvider.post("/account/sync", async (c) => {
+  if (!prov.isProviderEnabled()) {
+    return isJsonRequest(c) ? providerDisabledJson(c) : providerDisabledHtml(c);
+  }
+  const json = isJsonRequest(c);
+  const session = prov.getContextLocalSession(c);
+  if (!session) {
+    if (json) return jsonError(c, 401, "unauthorized", "Sign in required");
+    return c.redirect(
+      `/login?return_to=${encodeURIComponent("/account/sync")}`,
+      302,
+    );
+  }
+  const body = await readBody(c);
+  try {
+    const input = syncInputFromBody(body);
+    const profile = saveUserSyncProfile(session.user.id, input);
+    insertAudit({
+      event: "oidc.account_sync.update",
+      outcome: "success",
+      principal: session.user.id,
+      email: session.view.email,
+      ip: clientIp(c),
+    });
+    if (json) return c.json({ ok: true, profile });
+    return c.redirect("/account/sync?saved=1", 302);
+  } catch (error) {
+    if (error instanceof SyncProfileError) {
+      if (json) return jsonError(c, error.status, error.code, error.message);
+      return c.html(
+        accountSyncPageHtml({
+          profile: getUserSyncProfile(session.user.id),
+          error: error.message,
+        }),
+        error.status as any,
+      );
+    }
+    throw error;
+  }
 });
 
 /* -------------------------------------------------------------------------- */
