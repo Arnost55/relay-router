@@ -10,7 +10,7 @@ The guides below go deeper.
 | [getting-started.md](./getting-started.md) | First run end to end: install → first administrator via `/register` setup → dashboard sign-in at `/login` → provider → catalog → model exposure → client key → delivery choice → first request → access explainer. |
 | [claude-desktop-mdm.md](./claude-desktop-mdm.md) | Claude Desktop 3P managed deployment: credential kinds (static, helper script, OIDC, interactive), MDM profile keys, central Desktop bootstrap server, enterprise policy delivery, Test connection, rollout checklist. |
 | [oidc-provider.md](./oidc-provider.md) | Built-in OIDC Provider and local accounts: discovery/JWKS, authorize/consent/token/userinfo, ES256 signing keys, local users/roles/groups, registration policy, invites, waitlist, TOTP 2FA + recovery codes, SMTP password reset, per-user account sync endpoints, admin API, OIDC clients, setup walkthrough, security notes. |
-| [account-sync.md](./account-sync.md) | Per-user account sync for Relay local accounts: Anthropic account-sync research + sources, profile data model/limits (`user_sync_profiles`), `/account/sync` UI/API, Relay-hosted `relay-personal` marketplace and deterministic zip archive, Claude Desktop `bootstrapOidc` setup, Claude Code delivery/auth, admin API, security, limitations, troubleshooting. |
+| [account-sync.md](./account-sync.md) | Relay Account Sync — Relay's own per-user sync for local accounts: profile data model/limits (`user_sync_profiles`), `/account/sync` UI/API, Relay-native `/account-sync/profile`, `relay-personal` marketplace and deterministic zip archive, Claude Desktop `bootstrapOidc` setup, Claude Code delivery/auth, admin API, security, limitations, troubleshooting. |
 | [postgres.md](./postgres.md) | Optional PostgreSQL datastore: `DATABASE_URL`, `docker-compose.postgres.yml`, the synchronous worker bridge, limited backups (`pg_dump`), readiness, operational caveats, gated integration test, troubleshooting. |
 | [troubleshooting.md](./troubleshooting.md) | Symptom → cause → fix matrix: 401/403/404/402, dashboard login (`/admin/login` 410, first admin, non-admin account, cookie/redirect loops), empty `/v1/models`, Claude Desktop config warnings, bootstrap 401, stream truncation/timeout, `/readyz` 503, backup restore, redirect errors, OAuth rate limits, PostgreSQL connection/backup issues, OIDC Provider errors, account sync/marketplace/bootstrap OIDC, password-reset email, and 2FA. |
 | [planned-features.md](./planned-features.md) | Research-backed roadmap with implementation status (Done / Planned / Not planned) and explicit non-goals. |
@@ -66,14 +66,15 @@ The guides below go deeper.
   with lost recovery codes needs an admin 2FA reset. Relay still performs no
   email verification and sends no other mail. See
   [oidc-provider.md](./oidc-provider.md).
-- **Account sync is per Relay local account, not claude.ai.** A local user's
-  instructions (≤3000 chars), MCP connectors (≤100), and skills (≤50) are
-  stored in `user_sync_profiles` and delivered to Claude Desktop (via
-  `bootstrapOidc` + the bootstrap server) and Claude Code (via the user's Relay
-  provider Bearer token on `/managed/settings`) — skills through the Relay-hosted
-  `relay-personal` plugin marketplace (`relay-skills` archive). Relay does not
-  import claude.ai account data or sync conversations/projects; organization
-  policy always wins conflicts. See [account-sync.md](./account-sync.md).
+- **Relay Account Sync is hosted by Relay.** Relay is the source of truth for
+  each local user's instructions (≤3000 chars), MCP connectors (≤100), and
+  skills (≤50) in `user_sync_profiles`. Relay serves the profile through its
+  native `/account-sync/profile` API, Claude Desktop (`bootstrapOidc` + the
+  bootstrap server), and Claude Code (the user's Relay provider Bearer token on
+  `/managed/settings`), with skills through the Relay-hosted `relay-personal`
+  plugin marketplace (`relay-skills` archive). No external sync service is
+  involved; organization policy always wins conflicts. See
+  [account-sync.md](./account-sync.md).
 - **Datastore and identity are pluggable.** SQLite is the default; set
   `DATABASE_URL` to run on PostgreSQL ([postgres.md](./postgres.md)). The
   built-in OIDC Provider ([oidc-provider.md](./oidc-provider.md)) manages local

@@ -822,6 +822,20 @@ describe("provider bearer account sync delivery", () => {
     });
     expect(badAuth.status).toBe(401);
 
+    const noProfileAuth = await app.request("/account-sync/profile");
+    expect(noProfileAuth.status).toBe(401);
+    const emptyProfile = await app.request("/account-sync/profile", {
+      headers: { authorization: `Bearer ${idToken}` },
+    });
+    expect(emptyProfile.status).toBe(200);
+    expect(emptyProfile.headers.get("cache-control")).toBe("no-store");
+    expect(((await emptyProfile.json()) as any).profile).toMatchObject({
+      user_id: user.id,
+      instructions: "",
+      connectors: [],
+      skills: [],
+    });
+
     // No skills -> 200 with empty plugins.
     const emptyMarket = await app.request("/account-sync/marketplace.json", {
       headers: { authorization: `Bearer ${accessToken}` },
@@ -837,6 +851,12 @@ describe("provider bearer account sync delivery", () => {
     sync.saveUserSyncProfile(user.id, sampleSyncInput());
     const profile = sync.getUserSyncProfile(user.id);
     const expectedArchive = sync.buildSyncSkillArchive(profile)!;
+
+    const nativeProfile = await app.request("/account-sync/profile", {
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    expect(nativeProfile.status).toBe(200);
+    expect(((await nativeProfile.json()) as any).profile).toEqual(profile);
 
     const market = await app.request("/account-sync/marketplace.json", {
       headers: { authorization: `Bearer ${accessToken}` },

@@ -572,17 +572,12 @@ Both features were added after the §1–§7 roadmap items. Detailed guides:
 
 ### Per-user account sync, personal marketplace & bootstrap OIDC — Done
 
-- **Research boundary:** Anthropic's claude.ai account sync (connectors, skills,
-  plugins saved to the Anthropic account; Claude Code terminal sync from
-  claude.ai in v2.1.273+ with `syncClaudeAiSkills`/`syncClaudeAiPlugins`
-  opt-outs) is explicitly disabled for gateway / third-party-provider sessions,
-  API-key-only sessions, and `ANTHROPIC_BASE_URL` pointing away from Anthropic.
-  Claude Desktop 3P does not sign into claude.ai for config; its bootstrap
-  server supports per-user delivery via `bootstrapOidc` + Bearer token on
-  `GET <bootstrapUrl>` with `organizationInstructions` (≤3000), `managedMcpServers`,
-  and `allowedPluginMarketplaces` (the official schema has no `skillBundles`).
-  Relay therefore implements the **equivalent for Relay local accounts**, not
-  claude.ai emulation. See [account-sync.md](./account-sync.md) and its Sources.
+- **Scope boundary:** Relay Account Sync is Relay's own per-user sync service
+  for local Relay accounts (Relay is the source of truth; no Anthropic account
+  or claude.ai API is involved). Profiles are stored on Relay and served through
+  Relay's native `/account-sync/profile`, `/desktop/bootstrap` (`bootstrapOidc`),
+  `/managed/settings`, and the Relay-hosted marketplace. See
+  [account-sync.md](./account-sync.md).
 - **Profile storage and limits:** `user_sync_profiles` (SQLite + PostgreSQL;
   `user_id` PK, `instructions`, `connectors` JSON, `skills` JSON, `updated_at`;
   cascaded on user delete). Limits: instructions ≤3000 chars; connectors ≤100

@@ -1,61 +1,43 @@
-# Account sync for Relay local accounts
+# Relay Account Sync (memories, connectors, skills)
 
-Relay can store a **per-user profile** for each local Relay account and
-deliver it to Claude Desktop and Claude Code as managed configuration:
+**Relay Account Sync is Relay's own per-user synchronization service** for
+local Relay accounts. Relay is the source of truth: profiles are stored on the
+Relay server and served by Relay to clients that authenticate with a Relay
+account. No Anthropic account, claude.ai API, or external sync service is used.
+
+Each local Relay user gets a **per-user profile**:
 
 - **Memories & instructions** — personal standing instructions.
 - **Connectors** — personal MCP servers.
-- **Skills** — personal Claude skills, distributed through a Relay-hosted
-  plugin marketplace.
+- **Skills** — personal skills, distributed through a Relay-hosted plugin
+  marketplace.
 
-This is Relay's equivalent of Anthropic account sync for **Relay local
-accounts** (the built-in OIDC Provider). It does **not** sign into or emulate
-claude.ai and does not import Anthropic account data.
+## How Relay sync works
 
-## Research findings: what Anthropic does (and what Relay can do)
-
-- Claude.ai account customizations (connectors, skills, plugins) are saved to
-  the Anthropic account. Claude Code in the terminal syncs claude.ai
-  skills/plugins when signed in with that same claude.ai account (v2.1.273+),
-  with opt-outs `syncClaudeAiSkills` and `syncClaudeAiPlugins`.
-- Anthropic's official docs say terminal sync is **disabled** for: Claude apps
-  gateway sessions, third-party providers, sessions authenticated only with an
-  API key / `ANTHROPIC_AUTH_TOKEN` / `CLAUDE_CODE_OAUTH_TOKEN` / `apiKeyHelper`,
-  or when `ANTHROPIC_BASE_URL` points away from Anthropic.
-- Claude Desktop 3P does **not** sign into claude.ai for its configuration. Its
-  bootstrap server supports per-user configuration via `bootstrapOidc`: a
-  separate OIDC IdP public client using PKCE with a loopback redirect, and a
-  Bearer token sent on `GET <bootstrapUrl>`. Managed keys include
-  `organizationInstructions` (≤3000 chars), `managedMcpServers` (connectors),
-  and `allowedPluginMarketplaces` (skills/plugins delivered through a plugin
-  marketplace). The official bootstrap schema has **no `skillBundles`**; skills
-  are distributed through plugins/marketplaces.
-
-**Conclusion:** Relay cannot hijack or emulate claude.ai's account sync —
-Anthropic-side sync only works against Anthropic's own account services and is
-explicitly off for gateway / third-party-provider sessions. Relay instead
-implements the **equivalent for Relay local accounts**:
-
-1. OIDC Provider login identifies a local Relay user.
-2. That user stores a sync profile on Relay (instructions, connectors, skills).
-3. Relay overlays the profile onto the managed configuration it already
-   delivers: Claude Desktop via `/desktop/bootstrap` (using `bootstrapOidc`),
-   and Claude Code via `/managed/settings` (using the Relay provider Bearer
-   token).
+1. The built-in OIDC Provider identifies the local Relay user when they sign in.
+2. The user stores their sync profile on Relay (`/account/sync` or
+   `/admin/users/:id/sync`).
+3. Relay serves that profile to clients with the user's Relay credential:
+   - **Relay native read API:** `GET /account-sync/profile` with the Relay
+     provider Bearer token.
+   - **Claude Desktop:** `/desktop/bootstrap` with `bootstrapOidc` sign-in;
+     Relay overlays instructions, connectors, and the personal marketplace.
+   - **Claude Code:** `/managed/settings` and `/managed/desktop-profile` with
+     the Relay provider Bearer token; Relay overlays `claudeMd`,
+     `managedMcpServers`, and the personal marketplace.
 4. Personal skills are delivered through a Relay-hosted **personal plugin
    marketplace** (`relay-personal`, plugin `relay-skills`) backed by a
-   deterministic archive.
+   deterministic archive with a SHA-256 address.
 
-## Sources
+### Client delivery note
 
-- [Skills and plugins sync to Claude Code (Claude changelog)](https://claude.com/changelog/claude-code-syncs-skills-and-plugins)
-- [Plugin loading reference — sync from claude.ai, sign-in requirements (Claude Code docs)](https://code.claude.com/docs/en/plugins/loading)
-- [Connectors, skills, and plugins overview (Claude.ai docs)](https://claude.com/docs/extend/overview)
-- [Deploy with a bootstrap server — `bootstrapOidc`, `bootstrapUrl`, per-user config (Claude Desktop docs)](https://claude.com/docs/third-party/claude-desktop/bootstrap)
-- [Add managed MCP servers — `managedMcpServers` (Claude Desktop docs)](https://claude.com/docs/third-party/claude-desktop/managed-mcp-servers)
-- [Set up a plugin marketplace — `allowedPluginMarketplaces`, `marketplace.json` (Claude Desktop docs)](https://claude.com/docs/third-party/claude-desktop/plugin-marketplaces)
-- [Create a marketplace — marketplace/plugin schema (Claude Code docs)](https://code.claude.com/docs/en/plugin-marketplaces)
-- [Claude Code settings — managed settings, `extraKnownMarketplaces`, `enabledPlugins` (Claude Code docs)](https://code.claude.com/docs/en/settings)
+Relay does not use an external sync service; clients only need to understand
+their standard managed-config formats. Claude Desktop 3P accepts per-user
+configuration from a bootstrap server via `bootstrapOidc`, using
+`organizationInstructions`, `managedMcpServers`, and plugin marketplaces.
+Claude Code accepts managed settings via its gateway fetch
+(`extraKnownMarketplaces`, `enabledPlugins`, `managedMcpServers`, `claudeMd`).
+Relay maps its own profile onto those client-side formats.
 
 ## Data model and limits
 
@@ -118,6 +100,7 @@ Skills are delivered as a plugin marketplace hosted by Relay itself:
 
 | Endpoint | Method | Behavior |
 | --- | --- | --- |
+| `/account-sync/profile` | `GET` | Relay-native sync read API: returns `{ok:true, profile}` for the authenticated local user (`Authorization: Bearer <provider access or id token>`); `cache-control: no-store`; `401 invalid_token` otherwise. |
 | `/account-sync/marketplace.json` | `GET` | Marketplace catalog named `relay-personal`, owner `{name:"Relay"}`, containing plugin `relay-skills` with an `archive` source `{source:"archive", url:"<origin>/account-sync/plugins/<sha256>.zip", sha256:"<sha256>"}` and per-plugin `installationPreference: "auto_install"`. When the user has no skills, returns the marketplace with `plugins: []`. |
 | `/account-sync/plugins/<sha256>.zip` | `GET` | Deterministic zip archive for the user's skills. Path must end in `.zip` with a 64-hex SHA-256; a wrong hash or empty skills returns `404`. |
 
@@ -134,9 +117,10 @@ time/date (1980-01-01 00:00:00), UTF-8 filenames, sorted skill names, and
 stable for the same skill set and is used both as the file name and the
 `sha256` in the marketplace source.
 
-**Authorization:** both endpoints require a valid Relay OIDC Provider **Bearer**
-token (access or ID token) for an **active local user**, whose `aud` matches an
-**enabled** registered OIDC client. Only the `Authorization: Bearer` header is
+**Authorization:** `/account-sync/profile` and both marketplace endpoints
+require a valid Relay OIDC Provider **Bearer** token (access or ID token) for
+an **active local user**, whose `aud` matches an **enabled** registered OIDC
+client. Only the `Authorization: Bearer` header is
 accepted (not `x-api-key`). Responses are `Cache-Control: no-store`; missing or
 invalid tokens return `401 {"error":"invalid_token","error_description":"A valid Relay provider bearer token is required"}`. Each user can only fetch their own marketplace/archive.
 
@@ -351,18 +335,16 @@ Deleting a local user cascades and removes their sync profile.
 
 ## Limitations and boundaries
 
-- **No claude.ai import/API sync.** Relay does not call Anthropic account APIs,
-  does not read claude.ai connectors/skills/plugins/memories, and cannot make
-  claude.ai sync work through a gateway.
+- **Relay-only source of truth.** Relay Account Sync doesn't call external
+  account APIs or import external account data; profiles are managed directly on
+  Relay.
 - **Conversations, projects, and chats are not synced.** Only instructions,
   MCP connectors, and skill definitions.
 - **"Memories" are managed instructions.** Relay delivers them as
-  `organizationInstructions` / `claudeMd`, not into Anthropic's claude.ai
-  memory store. There is no automatic memory extraction or per-conversation
-  memory.
+  `organizationInstructions` / `claudeMd`; there is no automatic memory
+  extraction or per-conversation memory store.
 - **Skills sync is one-way Relay → client.** Skills created or edited in a
-  client (including Claude Code's synced claude.ai skills) are not uploaded to
-  Relay. A user's client-created skills stay local.
+  client are not uploaded to Relay. A user's client-created skills stay local.
 - **Connector OAuth sign-ins stay on the device.** Relay delivers MCP server
   definitions (and any configured headers/env); OAuth tokens obtained by Claude
   Desktop/Code remain in the client. Relay does not broker connector OAuth.

@@ -686,6 +686,25 @@ function syncInputFromBody(body: Record<string, unknown>): unknown {
   };
 }
 
+oidcProvider.get("/account-sync/profile", async (c) => {
+  const providerUser = await resolveProviderBearerUser(c);
+  if (!providerUser) {
+    c.header("cache-control", "no-store");
+    return c.json(
+      {
+        error: "invalid_token",
+        error_description: "A valid Relay provider bearer token is required",
+      },
+      401,
+    );
+  }
+  c.header("cache-control", "no-store");
+  return c.json({
+    ok: true,
+    profile: getUserSyncProfile(providerUser.user.id),
+  });
+});
+
 oidcProvider.get("/account-sync/marketplace.json", async (c) => {
   const providerUser = await resolveProviderBearerUser(c);
   if (!providerUser) {
