@@ -338,8 +338,10 @@ losing both the device and the recovery codes requires an admin reset
 ### Optional: per-user account sync (memories, connectors, skills)
 
 With local accounts enabled, each user can store a personal profile at
-`/account` → **Account sync** (`/account/sync`): memories/instructions
-(≤3000 chars), MCP connectors (≤100), and personal skills (≤50). Relay delivers
+`/account` → **Account sync** (`/account/sync`): instructions (≤3000 chars),
+memories (≤100, with explicit automatic capture), MCP connectors (≤100), and
+personal skills (≤50). Clients can also read/write the profile via the
+`account_sync`-scoped API. Relay delivers
 the profile to Claude Desktop (configure **Bootstrap OIDC** with a public OIDC
 client and `bootstrapOidc` in the Desktop bootstrap server) and to Claude Code
 (`GET /managed/settings` with the user's Relay provider Bearer token). Skills

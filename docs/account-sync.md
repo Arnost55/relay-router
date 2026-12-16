@@ -7,7 +7,11 @@ account. No Anthropic account, claude.ai API, or external sync service is used.
 
 Each local Relay user gets a **per-user profile**:
 
-- **Memories & instructions** — personal standing instructions.
+- **Instructions** — personal standing instructions (≤3000 characters).
+- **Memories** — structured memory entries (≤100, 500 characters each),
+  delivered as bullet lines alongside instructions; may be edited manually,
+  uploaded by clients, or captured automatically from explicit inference
+  prompts.
 - **Connectors** — personal MCP servers.
 - **Skills** — personal skills, distributed through a Relay-hosted plugin
   marketplace.
@@ -15,19 +19,28 @@ Each local Relay user gets a **per-user profile**:
 ## How Relay sync works
 
 1. The built-in OIDC Provider identifies the local Relay user when they sign in.
-2. The user stores their sync profile on Relay (`/account/sync` or
-   `/admin/users/:id/sync`).
+2. The user (or a client with an `account_sync`-scoped token) stores the sync
+   profile on Relay via `/account/sync`, `/admin/users/:id/sync`, or the
+   client-authenticated `/account-sync/profile` write API.
 3. Relay serves that profile to clients with the user's Relay credential:
-   - **Relay native read API:** `GET /account-sync/profile` with the Relay
-     provider Bearer token.
+   - **Relay native API:** `GET /account-sync/profile` (read) and
+     `PUT`/`PATCH`/`DELETE /account-sync/profile`, `POST /account-sync/memories`
+     (write, requires the `account_sync` scope) with the Relay provider Bearer
+     token.
    - **Claude Desktop:** `/desktop/bootstrap` with `bootstrapOidc` sign-in;
-     Relay overlays instructions, connectors, and the personal marketplace.
+     Relay overlays instructions + memories, connectors, and the personal
+     marketplace.
    - **Claude Code:** `/managed/settings` and `/managed/desktop-profile` with
      the Relay provider Bearer token; Relay overlays `claudeMd`,
      `managedMcpServers`, and the personal marketplace.
 4. Personal skills are delivered through a Relay-hosted **personal plugin
    marketplace** (`relay-personal`, plugin `relay-skills`) backed by a
    deterministic archive with a SHA-256 address.
+5. **Automatic memory capture:** when a local user (or a principal matched to a
+   local user by email) makes an inference request through Relay with
+   `auto_capture` enabled, explicit memory commands in the latest user message
+   are appended to the user's memories. See [Automatic memory
+   capture](#automatic-memory-capture).
 
 ### Client delivery note
 
@@ -47,9 +60,12 @@ SQLite and PostgreSQL; deleted when the local user is deleted):
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `user_id` | TEXT (PK) | Local Relay user ID. |
-| `instructions` | TEXT | Memories/instructions, default `''`. |
+| `instructions` | TEXT | Personal instructions, default `''`. |
 | `connectors` | TEXT (JSON array) | MCP servers, default `[]`. |
 | `skills` | TEXT (JSON array) | `{name, description, instructions}`, default `[]`. |
+| `memories` | TEXT (JSON array) | Structured memory strings, default `[]`. |
+| `auto_capture` | INTEGER (`0`/`1`) | Capture explicit memory commands from inference prompts, default `1` (`true`). |
+| `revision` | INTEGER | Monotonic revision for optimistic concurrency; starts at `0`, increments on every save, resets to `0` when the profile is deleted/reset. |
 | `updated_at` | TEXT (ISO timestamp) | Last save. |
 
 Validation (all enforced on save; failures return `400` with a code):
@@ -57,13 +73,16 @@ Validation (all enforced on save; failures return `400` with a code):
 | Field | Limit / rule |
 | --- | --- |
 | `instructions` | String, max **3000** characters, no NUL characters. Delivered to Claude Desktop as `organizationInstructions` and `claudeCodeSettings.claudeMd`; to Claude Code as `claudeMd`. |
+| `memories` | Array of strings, max **100** entries, each trimmed non-empty, max **500** characters, no NUL characters, no duplicate entries (case-insensitive), total JSON ≤ **64 KB**. Delivered as `- <memory>` bullet lines after instructions. |
+| `auto_capture` | Boolean, default `true`. Controls automatic memory capture from inference prompts. |
 | `connectors` | Array, max **100** MCP servers. Same validation as managed MCP servers (`name`, `transport`: `http`/`sse`/`stdio`, plus `url`/`headers` or `command`/`args`/`env`, optional `toolTimeoutSec`, `toolPolicy`, `defaultState`). Disallowed names (`__proto__`, `constructor`, `prototype`) and duplicate names are rejected. Org-managed servers win name conflicts. |
 | `skills` | Array, max **50** entries; total JSON ≤ **512 KB**. Each entry has only `name`, `description` (optional, default = name, max **500** chars), `instructions` (required string, max **20,000** chars); no NUL characters. `name` must match `^[a-z0-9][a-z0-9-]{0,63}$` and be unique within the profile. Unknown keys are rejected. |
 
-Input documents accept only `instructions`, `connectors`, and `skills`. The
-HTML form sends `instructions`, `connectors_json`, and `skills_json` (JSON
-array strings); the JSON API accepts either those form fields or native
-`connectors`/`skills` arrays.
+Input documents accept only `instructions`, `connectors`, `skills`, `memories`,
+and `auto_capture`. The HTML form sends `instructions`, `memories_text` (one
+memory per line), `auto_capture` (`0`/`1`), `connectors_json`, and `skills_json`
+(JSON array strings); the JSON API accepts either those form fields or native
+`connectors`/`skills`/`memories` arrays.
 
 **Secrets:** connector `headers`/`env` values are part of your connector
 configuration and are stored with the profile. They are never logged, and audit
@@ -73,10 +92,14 @@ instructions or skills.
 ## Self-service account UI and API
 
 Sign in as a local Relay account, open `/account`, and choose **Account sync**
-(`/account/sync`). The account page shows counts for memories/instructions,
-connectors, and skills. The form edits:
+(`/account/sync`). The account page shows counts for instructions characters,
+memories, connectors, and skills. The form edits:
 
-- **Memories & instructions** — textarea (maxlength 3000).
+- **Instructions** — textarea (maxlength 3000).
+- **Memories (one per line)** — structured memory entries; also available via
+  the automatic capture checkbox.
+- **Automatically capture memories from inference prompts** — checkbox mapped
+  to `auto_capture`.
 - **Connectors (JSON array)** — MCP server definitions.
 - **Skills (JSON array)** — `{ "name", "description", "instructions" }`.
 
@@ -89,10 +112,99 @@ provider-disabled responses apply).
 | --- | --- | --- |
 | `/account` | `GET` | Account page; includes **Account sync** link and profile counts. |
 | `/account/sync` | `GET` | HTML edit form, or JSON `{ok:true, profile}` when a JSON request is detected. |
-| `/account/sync` | `POST` | Validate and save the profile. HTML: redirect to `/account/sync?saved=1`; JSON: `{ok:true, profile}`. Invalid input returns `400` (`invalid_instructions`, `invalid_connectors`, `invalid_skills`, `invalid_request`) as JSON or a re-rendered form. |
+| `/account/sync` | `POST` | Validate and save the profile. HTML: redirect to `/account/sync?saved=1`; JSON: `{ok:true, profile}`. Invalid input returns `400` (`invalid_instructions`, `invalid_connectors`, `invalid_skills`, `invalid_memories`, `invalid_auto_capture`, `invalid_request`) as JSON or a re-rendered form. |
 
 Audit event for self-service saves: `oidc.account_sync.update` (principal =
 user ID, email, IP; **no profile content**).
+
+## Relay-native sync API (client-authenticated)
+
+Clients can read and write the local user's profile directly with a Relay OIDC
+Provider **Bearer** access or ID token (`Authorization: Bearer <token>`). This
+makes sync **bidirectional**: clients upload profile changes, and Relay serves
+them back through `/account-sync/profile` and the managed-config delivery
+surfaces.
+
+| Endpoint | Method | Behavior |
+| --- | --- | --- |
+| `/account-sync/profile` | `GET` | Returns `{ok:true, profile}` (`user_id`, `instructions`, `connectors`, `skills`, `memories`, `auto_capture`, `revision`, `updated_at`). Sets `ETag: "<revision>"` and `cache-control: no-store`; supports `If-None-Match` (`304`). Any valid provider token for the active local user may read. |
+| `/account-sync/profile` | `PUT` | Replace the full profile. Requires an `account_sync` scope in the token (`403 insufficient_scope` otherwise). Optional `expected_revision` (non-negative integer) or `If-Match: "<revision>"` performs optimistic concurrency: mismatch returns `409` with `{ok:false, error:{code:"conflict", message}, current}`. Returns `{ok:true, profile}` and the new `ETag`. |
+| `/account-sync/profile` | `PATCH` | Partial update of `instructions`, `connectors`, `skills`, `memories`, `auto_capture` (unknown keys rejected). Same `account_sync` scope and `expected_revision` / `If-Match` conflict handling as `PUT`. |
+| `/account-sync/profile` | `DELETE` | Reset the profile to empty (`revision` returns to `0`). Requires `account_sync`. Returns `{ok:true, profile}`. |
+| `/account-sync/memories` | `POST` | Append memories: body `{text: "..."}` (single string, ≤500 chars) or `{memories: ["...", ...]}` (≤100 entries). Skips duplicates, empty/invalid entries, and entries beyond the 100 cap; returns `{ok:true, added:[...], profile}`. Requires `account_sync`. |
+
+Conflict semantics (`PUT`/`PATCH`):
+
+- Omit `expected_revision` / `If-Match` for last-write-wins.
+- Send `expected_revision` in the JSON body **or** an `If-Match: "<revision>"`
+  header (quoted revision, e.g. `If-Match: "2"`); if both are supplied they
+  must match. `If-Match: *` is accepted as no expected revision.
+- A stale revision returns `409` with the current profile so the client can
+  merge and retry.
+- Every successful save increments `revision` and changes the `ETag`; clients
+  can poll with `If-None-Match` to avoid transferring unchanged profiles.
+
+Example:
+
+```bash
+# Read current profile and revision
+curl -s http://localhost:4000/account-sync/profile \
+  -H "Authorization: Bearer $ACCESS_TOKEN"
+
+# Upload an updated profile with conflict detection
+curl -s -X PATCH http://localhost:4000/account-sync/profile \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'If-Match: "1"' -H "content-type: application/json" \
+  -d '{
+    "memories": ["Prefers concise answers", "Works on Relay"],
+    "auto_capture": true
+  }'
+
+# Append a single memory (created by a client-side memory tool)
+curl -s -X POST http://localhost:4000/account-sync/memories \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "content-type: application/json" \
+  -d '{ "text": "Uses Bun for scripts" }'
+```
+
+To call the write endpoints, the OIDC client must request the `account_sync`
+scope (in addition to `openid`). Tokens without it can still read
+`/account-sync/profile`, marketplace, and archive endpoints. Writes are
+attributed to the local user resolved from the token; profile content is never
+written to audit events or logs.
+
+## Automatic memory capture
+
+When a Relay inference request is authenticated as a local Relay user (a Relay
+OIDC Provider Bearer token, or an external OIDC relying-party principal whose
+email matches an active local user), Relay inspects the **latest user message**
+for explicit memory commands and appends them to that user's `memories`:
+
+- Recognized anchors (case-insensitive, one per line): `remember that ...`,
+  `remember: ...`, `remember - ...`, `remember ...` (excluding questions and
+  interrogatives such as `remember what ...?`), and `memory: ...` /
+  `relay-memory: ...`.
+- At most **5** memories are captured per request; the captured text is
+  whitespace-normalized, quotes trimmed, must be 3–500 characters, and must not
+  end with `?`.
+- Duplicates (case-insensitive), NUL-containing text, over-limit entries, and
+  entries beyond the 100-memory cap are skipped.
+- Capture runs only when the user's `auto_capture` setting is `true` (default).
+- Applies to `/v1/messages` (Anthropic) and `/v1/chat/completions` (OpenAI);
+  only text content blocks in the latest `role: "user"` message are inspected
+  (tool results are ignored).
+- Capture happens after authentication/rate limiting/body validation and
+  before the upstream call; failures are ignored and never break inference.
+  Memory content is not logged.
+- The capture is deterministic and rule-based: Relay does not make a separate
+  model call to "summarize" conversations, and it never reads assistant
+  messages or tool output for memories.
+
+Captured memories are delivered automatically on the next managed-config fetch
+(as bullet lines in instructions / `claudeMd` / `organizationInstructions`).
+Users can review, edit, or delete them at `/account/sync`, via the write API,
+or in the dashboard **Identity → Users → Sync** modal; clear **Automatically
+capture...** / set `auto_capture: false` to disable capture.
 
 ## Relay-hosted personal plugin marketplace
 
@@ -100,7 +212,6 @@ Skills are delivered as a plugin marketplace hosted by Relay itself:
 
 | Endpoint | Method | Behavior |
 | --- | --- | --- |
-| `/account-sync/profile` | `GET` | Relay-native sync read API: returns `{ok:true, profile}` for the authenticated local user (`Authorization: Bearer <provider access or id token>`); `cache-control: no-store`; `401 invalid_token` otherwise. |
 | `/account-sync/marketplace.json` | `GET` | Marketplace catalog named `relay-personal`, owner `{name:"Relay"}`, containing plugin `relay-skills` with an `archive` source `{source:"archive", url:"<origin>/account-sync/plugins/<sha256>.zip", sha256:"<sha256>"}` and per-plugin `installationPreference: "auto_install"`. When the user has no skills, returns the marketplace with `plugins: []`. |
 | `/account-sync/plugins/<sha256>.zip` | `GET` | Deterministic zip archive for the user's skills. Path must end in `.zip` with a 64-hex SHA-256; a wrong hash or empty skills returns `404`. |
 
@@ -117,12 +228,18 @@ time/date (1980-01-01 00:00:00), UTF-8 filenames, sorted skill names, and
 stable for the same skill set and is used both as the file name and the
 `sha256` in the marketplace source.
 
-**Authorization:** `/account-sync/profile` and both marketplace endpoints
-require a valid Relay OIDC Provider **Bearer** token (access or ID token) for
-an **active local user**, whose `aud` matches an **enabled** registered OIDC
-client. Only the `Authorization: Bearer` header is
-accepted (not `x-api-key`). Responses are `Cache-Control: no-store`; missing or
-invalid tokens return `401 {"error":"invalid_token","error_description":"A valid Relay provider bearer token is required"}`. Each user can only fetch their own marketplace/archive.
+**Authorization:** all `/account-sync/*` endpoints require a valid Relay OIDC
+Provider **Bearer** token (access or ID token) for an **active local user**,
+whose `aud` matches an **enabled** registered OIDC client. Only the
+`Authorization: Bearer` header is accepted (not `x-api-key`). Responses are
+`Cache-Control: no-store`; missing or invalid tokens return
+`401 {"error":"invalid_token","error_description":"A valid Relay provider bearer token is required"}`.
+Write endpoints (`PUT`/`PATCH`/`DELETE /account-sync/profile`,
+`POST /account-sync/memories`) additionally require the token's `scope` to
+include `account_sync`; otherwise they return `403` with
+`www-authenticate: Bearer error="insufficient_scope", scope="account_sync"` and
+`{"ok":false,"error":{"code":"insufficient_scope",...}}`. Each user can only
+read/write their own profile and fetch their own marketplace/archive.
 
 ## Claude Desktop delivery (`bootstrap_oidc`)
 
@@ -224,7 +341,7 @@ overlays that user's profile:
 
 | Profile field | Overlay |
 | --- | --- |
-| `instructions` | Appended to existing organization **`organizationInstructions`** (existing org text comes first, `\n\n` separator; combined text truncated to 3000 chars) **and** to `claudeCodeSettings.claudeMd`. Org policy remains the prefix and wins priority. |
+| `instructions` + `memories` | Combined as instructions followed by `\n\n` and `- <memory>` bullet lines (when memories exist). Appended to existing organization **`organizationInstructions`** (existing org text comes first, `\n\n` separator; combined text truncated to 3000 chars) **and** to `claudeCodeSettings.claudeMd`. Org policy remains the prefix and wins priority. |
 | `connectors` | Appended to **`managedMcpServers`** array using the existing desktop MCP entry shape. Servers whose `name` already exists in org policy are skipped (org wins). |
 | `skills` | Appends an **`allowedPluginMarketplaces`** entry: `{ "source": "url", "url": "<origin>/account-sync/marketplace.json", "expectedName": "relay-personal", "credentialKind": "inferenceCredential", "installationPreference": "available" }`. The catalog's plugin `relay-skills` carries per-plugin `installationPreference: "auto_install"` and its archive `sha256`; Desktop uses the user's inference credential to fetch the marketplace/zip from Relay. If an entry with `expectedName: "relay-personal"` or the same URL already exists, none is added. |
 
@@ -254,10 +371,11 @@ profile for the authenticated local user:
   key, or an inference client key with `config_delivery: true` (plain inference
   keys get `403 permission_error`). For these non-provider credentials, if the
   authenticated OIDC relying-party principal has an email matching an active
-  local user, Relay overlays that user's **instructions and connectors only**
-  (no marketplace, because there is no provider Bearer token to put in the
-  marketplace headers). In that case the profile is keyed by email matching.
-- Overlay details: `claudeMd` gets the instructions appended; `managedMcpServers`
+  local user, Relay overlays that user's **instructions/memories and connectors
+  only** (no marketplace, because there is no provider Bearer token to put in
+  the marketplace headers). In that case the profile is keyed by email matching.
+- Overlay details: `claudeMd` gets the combined instructions + memory bullets
+  appended; `managedMcpServers`
   (object keyed by server name) gets connector entries via the Claude Code MCP
   entry shape, skipping names already present (org wins); marketplace entries
   skip existing `relay-personal` / `relay-skills@relay-personal` settings.
@@ -276,8 +394,8 @@ included in audit details.
 
 | Endpoint | Method | Behavior |
 | --- | --- | --- |
-| `/admin/users/:id/sync` | `GET` | `{ok:true, profile}` (`user_id`, `instructions`, `connectors`, `skills`, `updated_at`) or `404 not_found`. |
-| `/admin/users/:id/sync` | `PUT` / `PATCH` | Validate and replace/save the profile; body uses `instructions`, `connectors`, `skills`; returns `{ok:true, profile}`; audit `oidc.user.sync_update`. `400` with `invalid_*` codes on validation failure. |
+| `/admin/users/:id/sync` | `GET` | `{ok:true, profile}` (`user_id`, `instructions`, `connectors`, `skills`, `memories`, `auto_capture`, `revision`, `updated_at`) or `404 not_found`. |
+| `/admin/users/:id/sync` | `PUT` / `PATCH` | Validate and replace (`PUT`) or partially merge (`PATCH`) the profile; body uses `instructions`, `connectors`, `skills`, `memories`, `auto_capture`; returns `{ok:true, profile}`; audit `oidc.user.sync_update`. `400` with `invalid_*` codes on validation failure. |
 | `/admin/users/:id/sync` | `DELETE` | Reset the profile to empty; returns `{ok:true, profile}`; audit `oidc.user.sync_update` with detail `reset`. |
 
 Example:
@@ -314,9 +432,16 @@ Deleting a local user cascades and removes their sync profile.
   `:file` path is validated as `<64 hex>.zip`.
 - **No content in audit/logs:** `oidc.account_sync.update` and
   `oidc.user.sync_update` record actor/email/IP only, not instructions,
-  connectors, skills, or headers. Connector `headers`/`env` are sensitive —
-  stored in the profile but never returned by audit or logs.
-- **Limits:** instructions ≤3000 chars; connectors ≤100 (managed-MCP
+  memories, connectors, skills, or headers. Connector `headers`/`env` are
+  sensitive — stored in the profile but never returned by audit or logs.
+  Automatic memory capture never logs captured or inspected prompt content.
+- **Write scope + conflicts:** the sync write endpoints require the
+  `account_sync` OAuth scope in the provider token; read/marketplace endpoints
+  only require a valid provider token. `PUT`/`PATCH` support
+  `expected_revision` / `If-Match` optimistic concurrency and return `409` with
+  the current profile on stale revisions.
+- **Limits:** instructions ≤3000 chars; memories ≤100 entries, ≤500 chars each,
+  unique, ≤64 KB total; auto_capture boolean; connectors ≤100 (managed-MCP
   validation); skills ≤50, ≤512 KB total, name regex, unique names,
   description ≤500, instructions ≤20k; NUL and prototype-pollution keys
   rejected.
@@ -338,13 +463,18 @@ Deleting a local user cascades and removes their sync profile.
 - **Relay-only source of truth.** Relay Account Sync doesn't call external
   account APIs or import external account data; profiles are managed directly on
   Relay.
-- **Conversations, projects, and chats are not synced.** Only instructions,
-  MCP connectors, and skill definitions.
-- **"Memories" are managed instructions.** Relay delivers them as
-  `organizationInstructions` / `claudeMd`; there is no automatic memory
-  extraction or per-conversation memory store.
-- **Skills sync is one-way Relay → client.** Skills created or edited in a
-  client are not uploaded to Relay. A user's client-created skills stay local.
+- **Conversations, projects, and chats are not synced.** Only profile data
+  (instructions, memories, MCP connectors, skill definitions) is synced.
+- **Automatic memory capture is explicit-command based.** Relay captures
+  `remember ...` / `memory: ...` lines from the latest user message on
+  inference requests; it does not run a background LLM to extract facts from
+  conversations and does not read assistant messages or tool outputs. Manual
+  memories, the write API, and `/account/sync` cover the rest.
+- **Client uploads are API-driven.** Clients (or external sync tools) can push
+  profile changes, including skills, through the `account_sync`-scoped write
+  API. Relay does not discover or scrape client-local skills/memories on its
+  own; use `POST /account-sync/memories` or `PUT`/`PATCH /account-sync/profile`
+  to upload them.
 - **Connector OAuth sign-ins stay on the device.** Relay delivers MCP server
   definitions (and any configured headers/env); OAuth tokens obtained by Claude
   Desktop/Code remain in the client. Relay does not broker connector OAuth.
@@ -384,3 +514,7 @@ Deleting a local user cascades and removes their sync profile.
 | Connector shows in profile but not in client | Org policy already has same `name` (org wins), or client rejects URL hygiene (HTTPS/non-loopback). | Use a unique name; use HTTPS MCP URL. |
 | `/account/sync` returns `404 provider_disabled` | Built-in OIDC Provider disabled. | `POST /admin/oidc-provider/config {"enabled":true}`. |
 | Admin `PUT /admin/users/:id/sync` returns `404 not_found` | Unknown user ID. | Use an ID from `GET /admin/users`. |
+| `PUT`/`PATCH`/`POST` `/account-sync/*` returns `403 insufficient_scope` | Token was issued without the `account_sync` scope. | Re-authorize with `scope=... account_sync`, or use `/account/sync` with a local session. |
+| `PUT`/`PATCH /account-sync/profile` returns `409 conflict` | `expected_revision` or `If-Match` is stale. | Merge with the returned `current` profile and retry using its `revision`. |
+| Memories are not captured from an inference prompt | User's `auto_capture` is `false`; prompt lacks an explicit anchor (`remember ...` / `memory: ...`); prompt used by an API key with no local-user match; quota already at 100 memories; line was a question or >500 chars. | Enable automatic capture at `/account/sync`; use the Relay provider Bearer token (or OIDC principal with matching local email); phrase an explicit memory line. |
+| Save fails `invalid_memories` / `invalid_auto_capture` | >100 memories, >500 chars each, empty/duplicate/NUL entry, >64 KB total, or non-boolean `auto_capture`. | Fix per the limits table; the error message names the index/field. |

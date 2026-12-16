@@ -39,20 +39,37 @@ export const MAX_SKILL_NAME_LENGTH = 64;
 export const MAX_SKILL_DESCRIPTION_CHARS = 500;
 export const MAX_SKILL_INSTRUCTIONS_CHARS = 20_000;
 export const MAX_SKILLS_BYTES = 512 * 1024;
+export const MAX_MEMORIES = 100;
+export const MAX_MEMORY_CHARS = 500;
+export const MAX_MEMORIES_BYTES = 64 * 1024;
+export const MAX_CAPTURE_PER_REQUEST = 5;
 
 const SKILL_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SKILL_KEYS = new Set(["name", "description", "instructions"]);
-const INPUT_KEYS = new Set(["instructions", "connectors", "skills"]);
+const INPUT_KEYS = new Set([
+  "instructions",
+  "connectors",
+  "skills",
+  "memories",
+  "auto_capture",
+]);
 const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 export class SyncProfileError extends Error {
   code: string;
   status: number;
-  constructor(code: string, message: string, status = 400) {
+  current?: UserSyncProfileView;
+  constructor(
+    code: string,
+    message: string,
+    status = 400,
+    current?: UserSyncProfileView,
+  ) {
     super(message);
     this.name = "SyncProfileError";
     this.code = code;
     this.status = status;
+    if (current) this.current = current;
   }
 }
 
@@ -67,6 +84,9 @@ export interface UserSyncProfile {
   instructions: string;
   connectors: EnterpriseMcpServer[];
   skills: UserSyncSkill[];
+  memories: string[];
+  auto_capture: boolean;
+  revision: number;
   updated_at: string | null;
 }
 
@@ -74,6 +94,8 @@ export interface UserSyncInput {
   instructions: string;
   connectors: EnterpriseMcpServer[];
   skills: UserSyncSkill[];
+  memories: string[];
+  auto_capture: boolean;
 }
 
 export type UserSyncProfileView = UserSyncProfile;
@@ -232,15 +254,82 @@ function validateSkills(raw: unknown): UserSyncSkill[] {
   return out;
 }
 
+function validateMemories(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    fail("invalid_memories", "memories must be an array of strings");
+  }
+  if (raw.length > MAX_MEMORIES) {
+    fail(
+      "invalid_memories",
+      `memories supports at most ${MAX_MEMORIES} entries`,
+    );
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  raw.forEach((entry, index) => {
+    if (typeof entry !== "string") {
+      fail("invalid_memories", `memories[${index}] must be a string`);
+    }
+    if (entry.includes("\u0000")) {
+      fail(
+        "invalid_memories",
+        `memories[${index}] must not contain NUL characters`,
+      );
+    }
+    const trimmed = entry.trim();
+    if (!trimmed) {
+      fail("invalid_memories", `memories[${index}] must not be empty`);
+    }
+    if (trimmed.length > MAX_MEMORY_CHARS) {
+      fail(
+        "invalid_memories",
+        `memories[${index}] must be at most ${MAX_MEMORY_CHARS} characters`,
+      );
+    }
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) {
+      fail("invalid_memories", "memories contains duplicate entries");
+    }
+    seen.add(key);
+    out.push(trimmed);
+  });
+  const serialized = JSON.stringify(out);
+  if (Buffer.byteLength(serialized, "utf8") > MAX_MEMORIES_BYTES) {
+    fail(
+      "invalid_memories",
+      `memories exceed ${MAX_MEMORIES_BYTES} bytes total`,
+    );
+  }
+  return out;
+}
+
+function validateAutoCapture(raw: unknown): boolean {
+  if (raw === undefined || raw === null) return true;
+  if (typeof raw !== "boolean") {
+    fail("invalid_auto_capture", "auto_capture must be a boolean");
+  }
+  return raw;
+}
+
 /** Validate and normalize a user sync profile input document. */
 export function validateUserSyncInput(input: unknown): UserSyncInput {
   if (input === undefined || input === null) {
-    return { instructions: "", connectors: [], skills: [] };
+    return {
+      instructions: "",
+      connectors: [],
+      skills: [],
+      memories: [],
+      auto_capture: true,
+    };
   }
   if (!isPlainObject(input)) {
     fail("invalid_request", "sync profile must be an object");
   }
   for (const key of Object.keys(input)) {
+    if (DANGEROUS_KEYS.has(key)) {
+      fail("invalid_request", `sync profile has disallowed key "${key}"`);
+    }
     if (!INPUT_KEYS.has(key)) {
       fail("invalid_request", `sync profile has unknown key "${key}"`);
     }
@@ -248,12 +337,14 @@ export function validateUserSyncInput(input: unknown): UserSyncInput {
   const instructions = validateInstructions(input.instructions);
   const connectors = validateConnectors(input.connectors);
   const skills = validateSkills(input.skills);
+  const memories = validateMemories(input.memories);
+  const auto_capture = validateAutoCapture(input.auto_capture);
   try {
-    JSON.stringify({ instructions, connectors, skills });
+    JSON.stringify({ instructions, connectors, skills, memories, auto_capture });
   } catch {
     fail("invalid_request", "sync profile must be JSON-serializable");
   }
-  return { instructions, connectors, skills };
+  return { instructions, connectors, skills, memories, auto_capture };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -275,6 +366,9 @@ interface UserSyncProfileRow {
   instructions: string;
   connectors: string;
   skills: string;
+  memories?: string | null;
+  auto_capture?: number | null;
+  revision?: number | null;
   updated_at: string;
 }
 
@@ -288,12 +382,28 @@ function parseJsonArray(raw: unknown): unknown[] {
   }
 }
 
+function parseMemories(raw: unknown): string[] {
+  if (typeof raw !== "string") return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === "string");
+  } catch {
+    return [];
+  }
+}
+
 function rowToProfile(row: UserSyncProfileRow): UserSyncProfileView {
   return {
     user_id: row.user_id,
     instructions: typeof row.instructions === "string" ? row.instructions : "",
     connectors: parseJsonArray(row.connectors) as EnterpriseMcpServer[],
     skills: parseJsonArray(row.skills) as UserSyncSkill[],
+    memories: parseMemories(row.memories),
+    auto_capture: row.auto_capture === undefined || row.auto_capture === null
+      ? true
+      : Number(row.auto_capture) !== 0,
+    revision: Number.isFinite(Number(row.revision)) ? Number(row.revision) : 0,
     updated_at: row.updated_at ?? null,
   };
 }
@@ -306,32 +416,56 @@ export function emptyUserSyncProfile(
     instructions: "",
     connectors: [],
     skills: [],
+    memories: [],
+    auto_capture: true,
+    revision: 0,
     updated_at: null,
   };
 }
 
 export function getUserSyncProfile(userId: string): UserSyncProfileView {
   const row = queryGet<UserSyncProfileRow>(
-    "SELECT user_id, instructions, connectors, skills, updated_at FROM user_sync_profiles WHERE user_id = ?",
+    "SELECT user_id, instructions, connectors, skills, memories, auto_capture, revision, updated_at FROM user_sync_profiles WHERE user_id = ?",
     [userId],
   );
   if (!row) return emptyUserSyncProfile(userId);
   return rowToProfile(row);
 }
 
+export interface SaveUserSyncProfileOptions {
+  expectedRevision?: number;
+}
+
 export function saveUserSyncProfile(
   userId: string,
   input: unknown,
+  options: SaveUserSyncProfileOptions = {},
 ): UserSyncProfileView {
   const normalized = validateUserSyncInput(input);
+  const current = getUserSyncProfile(userId);
+  if (
+    options.expectedRevision !== undefined &&
+    current.revision !== options.expectedRevision
+  ) {
+    throw new SyncProfileError(
+      "conflict",
+      "profile revision mismatch",
+      409,
+      current,
+    );
+  }
+  const revision = current.revision + 1;
   const now = new Date().toISOString();
   execRun(
-    "INSERT INTO user_sync_profiles (user_id, instructions, connectors, skills, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET instructions = excluded.instructions, connectors = excluded.connectors, skills = excluded.skills, updated_at = excluded.updated_at",
+    "INSERT INTO user_sync_profiles (user_id, instructions, connectors, skills, memories, auto_capture, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET instructions = excluded.instructions, connectors = excluded.connectors, skills = excluded.skills, memories = excluded.memories, auto_capture = excluded.auto_capture, revision = excluded.revision, updated_at = excluded.updated_at",
     [
       userId,
       normalized.instructions,
       JSON.stringify(normalized.connectors),
       JSON.stringify(normalized.skills),
+      JSON.stringify(normalized.memories),
+      normalized.auto_capture ? 1 : 0,
+      revision,
       now,
     ],
   );
@@ -340,12 +474,55 @@ export function saveUserSyncProfile(
     instructions: normalized.instructions,
     connectors: normalized.connectors,
     skills: normalized.skills,
+    memories: normalized.memories,
+    auto_capture: normalized.auto_capture,
+    revision,
     updated_at: now,
   };
 }
 
 export function deleteUserSyncProfile(userId: string): boolean {
   return execRun("DELETE FROM user_sync_profiles WHERE user_id = ?", [userId]) > 0;
+}
+
+export interface AppendUserMemoriesResult {
+  added: string[];
+  profile: UserSyncProfileView;
+}
+
+/**
+ * Append memories to a user's profile, skipping invalid, duplicate, and
+ * over-capacity entries. Saves only when at least one entry was added.
+ */
+export function appendUserMemories(
+  userId: string,
+  texts: unknown[],
+): AppendUserMemoriesResult {
+  const profile = getUserSyncProfile(userId);
+  const seen = new Set(profile.memories.map((memory) => memory.toLowerCase()));
+  const added: string[] = [];
+  for (const raw of Array.isArray(texts) ? texts : []) {
+    if (profile.memories.length + added.length >= MAX_MEMORIES) break;
+    if (typeof raw !== "string") continue;
+    if (raw.includes("\u0000")) continue;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > MAX_MEMORY_CHARS) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    added.push(trimmed);
+  }
+  if (added.length === 0) {
+    return { added, profile };
+  }
+  const saved = saveUserSyncProfile(userId, {
+    instructions: profile.instructions,
+    connectors: profile.connectors,
+    skills: profile.skills,
+    memories: [...profile.memories, ...added],
+    auto_capture: profile.auto_capture,
+  });
+  return { added, profile: saved };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -559,6 +736,28 @@ function combineText(existing: unknown, addition: string, max?: number): string 
   return combined;
 }
 
+/**
+ * Combine profile instructions with structured memories as bullet lines.
+ * Returns an empty string when there is nothing to deliver.
+ */
+export function composeSyncInstructions(sync: {
+  instructions?: string | null;
+  memories?: string[] | null;
+}): string {
+  const instructions =
+    typeof sync.instructions === "string" ? sync.instructions : "";
+  const memories = Array.isArray(sync.memories)
+    ? sync.memories.filter((memory): memory is string => typeof memory === "string" && memory.trim().length > 0)
+    : [];
+  const bulletList = memories.length
+    ? memories.map((memory) => `- ${memory.trim()}`).join("\n")
+    : "";
+  if (instructions && bulletList) {
+    return `${instructions}\n\n${bulletList}`;
+  }
+  return instructions || bulletList;
+}
+
 function syncMarketplaceUrl(origin: string): string {
   return `${cleanOrigin(origin)}/account-sync/marketplace.json`;
 }
@@ -584,16 +783,17 @@ export function applyUserSyncToDesktopProfile(
   origin: string,
 ): Record<string, unknown> {
   const profile = cloneJson(profileObj ?? {});
+  const syncText = composeSyncInstructions(sync);
 
-  if (sync.instructions) {
+  if (syncText) {
     profile.organizationInstructions = combineText(
       profile.organizationInstructions,
-      sync.instructions,
+      syncText,
       MAX_INSTRUCTIONS_CHARS,
     );
     const rawSettings = profile.claudeCodeSettings;
     const settings = isPlainObject(rawSettings) ? rawSettings : {};
-    settings.claudeMd = combineText(settings.claudeMd, sync.instructions);
+    settings.claudeMd = combineText(settings.claudeMd, syncText);
     profile.claudeCodeSettings = settings;
   }
 
@@ -647,9 +847,10 @@ export function applyUserSyncToClaudeCodeSettings(
   bearerToken?: string | null,
 ): Record<string, unknown> {
   const settings = cloneJson(settingsObj ?? {});
+  const syncText = composeSyncInstructions(sync);
 
-  if (sync.instructions) {
-    settings.claudeMd = combineText(settings.claudeMd, sync.instructions);
+  if (syncText) {
+    settings.claudeMd = combineText(settings.claudeMd, syncText);
   }
 
   if (sync.connectors && sync.connectors.length > 0) {
@@ -715,6 +916,8 @@ export interface ProviderBearerUser {
   user: dbm.UserRow;
   view: dbm.UserView;
   token: string;
+  scopes: string[];
+  canWrite: boolean;
 }
 
 /** Extract a Bearer token from the Authorization header (never x-api-key). */
@@ -750,8 +953,172 @@ export async function resolveProviderBearerUser(
     if (!client || !client.enabled) return null;
     const user = dbm.getUserRowById(sub);
     if (!user || user.status !== "active") return null;
-    return { user, view: dbm.toUserView(user), token };
+    const rawScope = payload.scope;
+    const scopes =
+      typeof rawScope === "string"
+        ? rawScope.split(/\s+/).filter(Boolean)
+        : Array.isArray(rawScope)
+          ? rawScope.filter((item): item is string => typeof item === "string")
+          : [];
+    return {
+      user,
+      view: dbm.toUserView(user),
+      token,
+      scopes,
+      canWrite: scopes.includes("account_sync"),
+    };
   } catch {
     return null;
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Automatic memory capture from inference prompts                            */
+/* -------------------------------------------------------------------------- */
+
+function extractLatestUserText(body: unknown): string {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return "";
+  const messages = (body as Record<string, unknown>).messages;
+  if (!Array.isArray(messages)) return "";
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (!message || typeof message !== "object" || Array.isArray(message)) {
+      continue;
+    }
+    const record = message as Record<string, unknown>;
+    if (record.role !== "user") continue;
+    const content = record.content;
+    if (typeof content === "string") return content;
+    if (!Array.isArray(content)) return "";
+    const parts: string[] = [];
+    for (const block of content) {
+      if (typeof block === "string") {
+        parts.push(block);
+        continue;
+      }
+      if (!block || typeof block !== "object" || Array.isArray(block)) continue;
+      const b = block as Record<string, unknown>;
+      const type = typeof b.type === "string" ? b.type : "";
+      if (
+        type === "text" ||
+        type === "content" ||
+        type === "input_text" ||
+        (type === "" && typeof b.text === "string")
+      ) {
+        if (typeof b.text === "string") parts.push(b.text);
+        else if (typeof b.content === "string") parts.push(b.content);
+      } else if (
+        (type === "text" || type === "content") &&
+        typeof b.content === "string"
+      ) {
+        parts.push(b.content);
+      }
+    }
+    return parts.join("\n");
+  }
+  return "";
+}
+
+const REMEMBER_QUESTION_WORDS = new Set([
+  "when",
+  "what",
+  "where",
+  "who",
+  "how",
+  "why",
+  "if",
+  "whether",
+  "this",
+  "do",
+  "does",
+  "did",
+  "can",
+  "could",
+  "should",
+  "would",
+  "is",
+  "are",
+  "was",
+  "were",
+]);
+
+function normalizeCapturedMemory(raw: string): string | null {
+  let text = raw.replace(/\s+/g, " ").trim();
+  if (
+    (text.startsWith('"') && text.endsWith('"')) ||
+    (text.startsWith("'") && text.endsWith("'"))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  if (!text || text.length < 3 || text.length > MAX_MEMORY_CHARS) return null;
+  if (text.endsWith("?")) return null;
+  return text;
+}
+
+/** Extract explicit memory commands from free-form text (max 5). */
+export function extractMemoryCommands(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    if (out.length >= MAX_CAPTURE_PER_REQUEST) break;
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let captured: string | null = null;
+
+    let match = /^(?:please\s+)?remember\s+that\s+(.+)$/i.exec(trimmed);
+    if (match) {
+      captured = match[1]!;
+    }
+    if (!match) {
+      match = /^(?:please\s+)?remember\s*[:—-]\s*(.+)$/i.exec(trimmed);
+      if (match) captured = match[1]!;
+    }
+    if (!match) {
+      match = /^(?:relay-)?memory\s*:\s*(.+)$/i.exec(trimmed);
+      if (match) captured = match[1]!;
+    }
+    if (!match) {
+      match = /^(?:please\s+)?remember\s+(.+)$/i.exec(trimmed);
+      if (match) {
+        const rest = match[1]!.trim();
+        const firstWord = rest.split(/\s+/)[0]?.toLowerCase() ?? "";
+        if (!rest.endsWith("?") && !REMEMBER_QUESTION_WORDS.has(firstWord)) {
+          captured = rest;
+        }
+      }
+    }
+
+    if (!captured) continue;
+    const normalized = normalizeCapturedMemory(captured);
+    if (!normalized) continue;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(normalized);
+  }
+  return out;
+}
+
+export interface CaptureMemoriesResult {
+  added: string[];
+}
+
+/**
+ * Capture explicit "remember ..." memories from the latest user message in
+ * an inference request body. Never logs memory content; failures are the
+ * caller's responsibility to ignore.
+ */
+export function captureMemoriesFromRequestBody(
+  userId: string,
+  body: unknown,
+): CaptureMemoriesResult {
+  if (!userId) return { added: [] };
+  const profile = getUserSyncProfile(userId);
+  if (!profile.auto_capture) return { added: [] };
+  const latestUserText = extractLatestUserText(body);
+  if (!latestUserText) return { added: [] };
+  const candidates = extractMemoryCommands(latestUserText);
+  if (candidates.length === 0) return { added: [] };
+  const result = appendUserMemories(userId, candidates);
+  return { added: result.added };
 }

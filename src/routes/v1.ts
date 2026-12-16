@@ -17,6 +17,7 @@ import {
   type FamilyMetadata,
 } from "../model-exposure";
 import { matchesAnyModel, type ResolvedAuth } from "../keys";
+import { captureMemoriesFromRequestBody } from "../account-sync";
 import type { CatalogModel } from "../types";
 
 type Dict = Record<string, any>;
@@ -196,6 +197,14 @@ v1.post("/messages", async (c) => {
   }
   const limited = await rateLimited(c);
   if (limited) return limited;
+  const auth = c.get("auth") as ResolvedAuth | undefined;
+  if (auth?.localUserId) {
+    try {
+      captureMemoriesFromRequestBody(auth.localUserId, body);
+    } catch {
+      /* memory capture must never break inference */
+    }
+  }
 
   const requestId =
     c.get("requestId") || c.req.header("x-request-id") || crypto.randomUUID();

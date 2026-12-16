@@ -24,6 +24,8 @@ export interface ResolvedAuth {
   configDelivery: boolean;
   oidc?: ResolvedAuthOidc;
   oidcPolicy?: string;
+  /** Local Relay account ID when the principal maps to a local user. */
+  localUserId?: string;
 }
 
 interface ApiKeyRow {

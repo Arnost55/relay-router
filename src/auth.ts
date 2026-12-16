@@ -9,6 +9,8 @@ import {
   resolveLocalUserAdminSession,
   USER_SESSION_COOKIE_NAME,
 } from "./oidc-provider";
+import { resolveProviderBearerUser } from "./account-sync";
+import { getUserRowByEmail } from "./oidc-provider-db";
 
 const SESSION_COOKIE = "rc_session";
 
@@ -59,6 +61,9 @@ async function authenticateOidc(token: string): Promise<ResolvedAuth | null> {
     const verified = await verifyOidcToken(token);
     const access = resolveOidcAccess(verified.groups, verified.email);
     const subject = verified.subject;
+    const localUser = verified.email
+      ? getUserRowByEmail(verified.email)
+      : null;
     return {
       id: `oidc:${subject}`,
       name:
@@ -79,10 +84,40 @@ async function authenticateOidc(token: string): Promise<ResolvedAuth | null> {
         groups: verified.groups,
       },
       oidcPolicy: access.policy ?? undefined,
+      ...(localUser && localUser.status === "active"
+        ? { localUserId: localUser.id }
+        : {}),
     };
   } catch {
     return null;
   }
+}
+
+async function authenticateProviderToken(c: Context): Promise<ResolvedAuth | null> {
+  const provider = await resolveProviderBearerUser(c);
+  if (!provider) return null;
+  const access = resolveOidcAccess(provider.view.groups, provider.view.email);
+  return {
+    id: `local:${provider.user.id}`,
+    name:
+      provider.view.display_name ||
+      provider.view.username ||
+      provider.view.email,
+    scope: access.admin ? "admin" : "inference",
+    allowedModels: access.allowedModels,
+    deniedModels: access.deniedModels,
+    isMaster: false,
+    budgetUsd: access.budgetUsd,
+    budgetPeriod: access.budgetPeriod,
+    configDelivery: !!access.admin,
+    oidc: {
+      sub: provider.user.id,
+      email: provider.user.email,
+      groups: provider.view.groups,
+    },
+    oidcPolicy: access.policy ?? undefined,
+    localUserId: provider.user.id,
+  };
 }
 
 /** Resolve a presented credential to master key, client key, or OIDC JWT. */
@@ -92,7 +127,11 @@ export async function authenticate(c: Context): Promise<ResolvedAuth | null> {
   if (isValidMasterKey(key)) return MASTER_AUTH;
   const relay = resolveApiKey(key);
   if (relay) return relay;
-  if (looksLikeJwt(key)) return authenticateOidc(key);
+  if (looksLikeJwt(key)) {
+    const oidc = await authenticateOidc(key);
+    if (oidc) return oidc;
+    return authenticateProviderToken(c);
+  }
   return null;
 }
 

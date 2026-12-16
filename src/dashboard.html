@@ -5784,12 +5784,19 @@ async function openUserSyncModal(user) {
     return;
   }
   const instructions = typeof profile.instructions === 'string' ? profile.instructions : '';
+  const memories = Array.isArray(profile.memories) ? profile.memories : [];
+  const autoCapture = profile.auto_capture !== false;
   const connectors = Array.isArray(profile.connectors) ? profile.connectors : [];
   const skills = Array.isArray(profile.skills) ? profile.skills : [];
   const body =
-    '<div class="field"><label for="if-sync-instructions">Memories &amp; instructions</label>' +
+    '<div class="field"><label for="if-sync-instructions">Instructions</label>' +
       '<textarea id="if-sync-instructions" rows="5" maxlength="3000" placeholder="Personal instructions delivered to your managed devices">' + esc(instructions) + '</textarea>' +
       '<p class="muted" style="font-size:11px;margin:6px 0 0">Max 3000 characters. Delivered as organization instructions and Claude Code memory for this user.</p></div>' +
+    '<div class="field"><label for="if-sync-memories">Memories (one per line)</label>' +
+      '<textarea id="if-sync-memories" rows="5" placeholder="Prefers concise answers&#10;Works on Relay">' + esc(memories.join('\n')) + '</textarea>' +
+      '<p class="muted" style="font-size:11px;margin:6px 0 0">Max 100 memories, 500 characters each. Delivered as bullet lines alongside instructions.</p></div>' +
+    '<div class="field"><label style="display:flex;align-items:center;gap:8px;text-transform:none;letter-spacing:0"><input id="if-sync-auto-capture" type="checkbox" style="width:auto;margin:0"' + (autoCapture ? ' checked' : '') + ' /> Automatically capture memories from inference prompts</label>' +
+      '<p class="muted" style="font-size:11px;margin:6px 0 0">Captures explicit <span class="mono">remember ...</span> / <span class="mono">memory: ...</span> lines from this user\'s Relay inference prompts.</p></div>' +
     '<div class="field"><label for="if-sync-connectors">Connectors (JSON array)</label>' +
       '<textarea id="if-sync-connectors" rows="4" class="mono" spellcheck="false" placeholder="[{&quot;name&quot;:&quot;my-mcp&quot;,&quot;transport&quot;:&quot;http&quot;,&quot;url&quot;:&quot;https://example.com/mcp&quot;}]">' + esc(JSON.stringify(connectors, null, 2)) + '</textarea>' +
       '<p class="muted" style="font-size:11px;margin:6px 0 0">MCP servers for this user. Leave blank or use <span class="mono">[]</span> for none.</p></div>' +
@@ -5804,8 +5811,16 @@ async function openUserSyncModal(user) {
     width: 640,
     onSubmit: async () => {
       const instrRaw = document.getElementById('if-sync-instructions').value;
-      if (instrRaw.length > 3000) throw new Error('Memories & instructions must be at most 3000 characters');
-      if (instrRaw.includes('\u0000')) throw new Error('Memories & instructions must not contain NUL characters');
+      if (instrRaw.length > 3000) throw new Error('Instructions must be at most 3000 characters');
+      if (instrRaw.includes('\u0000')) throw new Error('Instructions must not contain NUL characters');
+      const memoriesVal = document.getElementById('if-sync-memories').value
+        .split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+      if (memoriesVal.length > 100) throw new Error('At most 100 memories are supported');
+      for (const memory of memoriesVal) {
+        if (memory.length > 500) throw new Error('Each memory must be at most 500 characters');
+        if (memory.includes('\u0000')) throw new Error('Memories must not contain NUL characters');
+      }
+      const autoCaptureVal = !!document.getElementById('if-sync-auto-capture').checked;
       const parseJsonArrayField = (id, label) => {
         const raw = document.getElementById(id).value.trim();
         if (!raw) return [];
@@ -5820,7 +5835,13 @@ async function openUserSyncModal(user) {
       const skillsVal = parseJsonArrayField('if-sync-skills', 'Skills');
       await api('/admin/users/' + encodeURIComponent(user.id) + '/sync', {
         method: 'PUT',
-        body: { instructions: instrRaw, connectors: connectorsVal, skills: skillsVal },
+        body: {
+          instructions: instrRaw,
+          memories: memoriesVal,
+          auto_capture: autoCaptureVal,
+          connectors: connectorsVal,
+          skills: skillsVal,
+        },
       });
       closeModal();
       toast('Account sync profile saved');

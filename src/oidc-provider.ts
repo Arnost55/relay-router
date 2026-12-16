@@ -38,6 +38,7 @@ export const OIDC_SUPPORTED_SCOPES = [
   "email",
   "groups",
   "offline_access",
+  "account_sync",
 ] as const;
 
 export const OIDC_DEFAULT_CLIENT_SCOPES = OIDC_SUPPORTED_SCOPES.join(" ");

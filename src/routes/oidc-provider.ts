@@ -43,13 +43,16 @@ import {
 } from "../oidc-provider-pages";
 import { publicOrigin } from "../oidc-login";
 import {
+  appendUserMemories,
   buildSyncMarketplaceJson,
   buildSyncSkillArchive,
+  deleteUserSyncProfile,
   getUserSyncProfile,
   resolveProviderBearerUser,
   saveUserSyncProfile,
   SYNC_MARKETPLACE_NAME,
   SyncProfileError,
+  type ProviderBearerUser,
 } from "../account-sync";
 import { clientIp, isSecureCookieEnabled } from "../middleware";
 import { takeToken } from "../limits";
@@ -234,7 +237,12 @@ function accountPageOptions(
   extras: {
     notice?: string | null;
     error?: string | null;
-    sync?: { instructions: number; connectors: number; skills: number };
+    sync?: {
+      instructions: number;
+      connectors: number;
+      skills: number;
+      memories: number;
+    };
   } = {},
 ): Parameters<typeof accountPageHtml>[0] {
   return {
@@ -635,6 +643,7 @@ oidcProvider.get("/account", (c) => {
           instructions: syncProfile.instructions.length,
           connectors: syncProfile.connectors.length,
           skills: syncProfile.skills.length,
+          memories: syncProfile.memories.length,
         },
       }),
     ),
@@ -668,7 +677,59 @@ function parseSyncArrayField(value: unknown, label: string): unknown[] {
   throw new SyncProfileError("invalid_request", `${label} must be an array`);
 }
 
-function syncInputFromBody(body: Record<string, unknown>): unknown {
+function parseMemoriesFromBody(body: Record<string, unknown>): unknown {
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(body, key);
+  if (has("memories_text")) {
+    const raw = body.memories_text;
+    if (raw === undefined || raw === null) return [];
+    if (typeof raw !== "string") {
+      throw new SyncProfileError(
+        "invalid_memories",
+        "memories_text must be a string",
+      );
+    }
+    return raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+  }
+  if (has("memories_json")) {
+    return parseSyncArrayField(body.memories_json, "memories_json");
+  }
+  if (has("memories")) {
+    return parseSyncArrayField(body.memories, "memories");
+  }
+  return undefined;
+}
+
+function parseAutoCaptureField(body: Record<string, unknown>): boolean | undefined {
+  if (!Object.prototype.hasOwnProperty.call(body, "auto_capture")) {
+    return undefined;
+  }
+  const value = body.auto_capture;
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value !== 0;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (["", "0", "false", "off", "no"].includes(normalized)) return false;
+    if (["1", "true", "on", "yes"].includes(normalized)) return true;
+  }
+  throw new SyncProfileError(
+    "invalid_auto_capture",
+    "auto_capture must be a boolean",
+  );
+}
+
+function syncInputFromBody(
+  body: Record<string, unknown>,
+  current: {
+    instructions: string;
+    connectors: unknown[];
+    skills: unknown[];
+    memories: string[];
+    auto_capture: boolean;
+  },
+): unknown {
   const has = (key: string) => Object.prototype.hasOwnProperty.call(body, key);
   const connectors = has("connectors_json")
     ? parseSyncArrayField(body.connectors_json, "connectors_json")
@@ -676,6 +737,8 @@ function syncInputFromBody(body: Record<string, unknown>): unknown {
   const skills = has("skills_json")
     ? parseSyncArrayField(body.skills_json, "skills_json")
     : body.skills;
+  const memories = parseMemoriesFromBody(body);
+  const autoCapture = parseAutoCaptureField(body);
   return {
     instructions:
       body.instructions === undefined || body.instructions === null
@@ -683,26 +746,351 @@ function syncInputFromBody(body: Record<string, unknown>): unknown {
         : body.instructions,
     connectors,
     skills,
+    memories: memories === undefined ? current.memories : memories,
+    auto_capture: autoCapture === undefined ? current.auto_capture : autoCapture,
   };
+}
+
+function syncProfileEtag(revision: number): string {
+  return `"${revision}"`;
+}
+
+function ifNoneMatchMatches(c: Context, etag: string): boolean {
+  const header = c.req.header("if-none-match");
+  if (!header) return false;
+  return header.split(",").some((candidate) => {
+    const value = candidate.trim();
+    return value === etag || value === `W/${etag}` || value === "*";
+  });
+}
+
+function providerInvalidToken(c: Context) {
+  c.header("cache-control", "no-store");
+  return c.json(
+    {
+      error: "invalid_token",
+      error_description: "A valid Relay provider bearer token is required",
+    },
+    401,
+  );
+}
+
+type ProviderWriteAuth =
+  | { ok: true; providerUser: ProviderBearerUser }
+  | { ok: false; response: Response };
+
+async function requireProviderWrite(c: Context): Promise<ProviderWriteAuth> {
+  const providerUser = await resolveProviderBearerUser(c);
+  if (!providerUser) {
+    return { ok: false, response: providerInvalidToken(c) };
+  }
+  if (!providerUser.canWrite) {
+    c.header("cache-control", "no-store");
+    c.header(
+      "www-authenticate",
+      'Bearer error="insufficient_scope", scope="account_sync"',
+    );
+    return {
+      ok: false,
+      response: c.json(
+        {
+          ok: false,
+          error: {
+            code: "insufficient_scope",
+            message: "account_sync scope is required",
+          },
+        },
+        403,
+      ),
+    };
+  }
+  return { ok: true, providerUser };
+}
+
+async function readSyncJsonBody(
+  c: Context,
+): Promise<Record<string, unknown>> {
+  let parsed: unknown;
+  try {
+    parsed = await c.req.json();
+  } catch {
+    throw new SyncProfileError("invalid_request", "invalid JSON body");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new SyncProfileError(
+      "invalid_request",
+      "request body must be a JSON object",
+    );
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function parseExpectedRevision(
+  c: Context,
+  body: Record<string, unknown>,
+): number | undefined {
+  let bodyRevision: number | undefined;
+  if (Object.prototype.hasOwnProperty.call(body, "expected_revision")) {
+    const value = body.expected_revision;
+    if (
+      typeof value !== "number" ||
+      !Number.isInteger(value) ||
+      value < 0
+    ) {
+      throw new SyncProfileError(
+        "invalid_request",
+        "expected_revision must be a non-negative integer",
+      );
+    }
+    bodyRevision = value;
+  }
+  let headerRevision: number | undefined;
+  const ifMatch = c.req.header("if-match");
+  if (ifMatch && ifMatch.trim()) {
+    const trimmed = ifMatch.trim();
+    if (trimmed !== "*") {
+      const match = /^(?:W\/)?"(\d+)"$/.exec(trimmed);
+      if (!match) {
+        throw new SyncProfileError(
+          "invalid_request",
+          'If-Match must be a quoted revision (for example "1")',
+        );
+      }
+      headerRevision = Number(match[1]);
+    }
+  }
+  if (
+    bodyRevision !== undefined &&
+    headerRevision !== undefined &&
+    bodyRevision !== headerRevision
+  ) {
+    throw new SyncProfileError(
+      "invalid_request",
+      "expected_revision does not match If-Match",
+    );
+  }
+  return bodyRevision ?? headerRevision;
+}
+
+function syncErrorJson(c: Context, error: SyncProfileError) {
+  c.header("cache-control", "no-store");
+  if (error.status === 409) {
+    return c.json(
+      {
+        ok: false,
+        error: { code: error.code, message: error.message },
+        current: error.current ?? null,
+      },
+      409,
+    );
+  }
+  return c.json(
+    { ok: false, error: { code: error.code, message: error.message } },
+    error.status as any,
+  );
 }
 
 oidcProvider.get("/account-sync/profile", async (c) => {
   const providerUser = await resolveProviderBearerUser(c);
   if (!providerUser) {
-    c.header("cache-control", "no-store");
-    return c.json(
-      {
-        error: "invalid_token",
-        error_description: "A valid Relay provider bearer token is required",
-      },
-      401,
-    );
+    return providerInvalidToken(c);
   }
+  const profile = getUserSyncProfile(providerUser.user.id);
+  const etag = syncProfileEtag(profile.revision);
   c.header("cache-control", "no-store");
-  return c.json({
-    ok: true,
-    profile: getUserSyncProfile(providerUser.user.id),
-  });
+  c.header("etag", etag);
+  if (ifNoneMatchMatches(c, etag)) {
+    return new Response(null, {
+      status: 304,
+      headers: { "cache-control": "no-store", etag },
+    });
+  }
+  return c.json({ ok: true, profile });
+});
+
+oidcProvider.put("/account-sync/profile", async (c) => {
+  const auth = await requireProviderWrite(c);
+  if (!auth.ok) return auth.response;
+  c.header("cache-control", "no-store");
+  try {
+    const body = await readSyncJsonBody(c);
+    const expectedRevision = parseExpectedRevision(c, body);
+    const input: Record<string, unknown> = {};
+    for (const key of Object.keys(body)) {
+      if (key === "expected_revision") continue;
+      input[key] = body[key];
+    }
+    const profile = saveUserSyncProfile(auth.providerUser.user.id, input, {
+      expectedRevision,
+    });
+    c.header("etag", syncProfileEtag(profile.revision));
+    return c.json({ ok: true, profile });
+  } catch (error) {
+    if (error instanceof SyncProfileError) return syncErrorJson(c, error);
+    throw error;
+  }
+});
+
+const PATCH_PROFILE_KEYS = new Set([
+  "instructions",
+  "connectors",
+  "skills",
+  "memories",
+  "auto_capture",
+]);
+
+oidcProvider.patch("/account-sync/profile", async (c) => {
+  const auth = await requireProviderWrite(c);
+  if (!auth.ok) return auth.response;
+  c.header("cache-control", "no-store");
+  try {
+    const body = await readSyncJsonBody(c);
+    const expectedRevision = parseExpectedRevision(c, body);
+    for (const key of Object.keys(body)) {
+      if (key === "expected_revision") continue;
+      if (!PATCH_PROFILE_KEYS.has(key)) {
+        throw new SyncProfileError(
+          "invalid_request",
+          `sync profile has unknown key "${key}"`,
+        );
+      }
+    }
+    const current = getUserSyncProfile(auth.providerUser.user.id);
+    const merged = {
+      instructions: Object.prototype.hasOwnProperty.call(body, "instructions")
+        ? body.instructions
+        : current.instructions,
+      connectors: Object.prototype.hasOwnProperty.call(body, "connectors")
+        ? body.connectors
+        : current.connectors,
+      skills: Object.prototype.hasOwnProperty.call(body, "skills")
+        ? body.skills
+        : current.skills,
+      memories: Object.prototype.hasOwnProperty.call(body, "memories")
+        ? body.memories
+        : current.memories,
+      auto_capture: Object.prototype.hasOwnProperty.call(body, "auto_capture")
+        ? body.auto_capture
+        : current.auto_capture,
+    };
+    const profile = saveUserSyncProfile(
+      auth.providerUser.user.id,
+      merged,
+      { expectedRevision },
+    );
+    c.header("etag", syncProfileEtag(profile.revision));
+    return c.json({ ok: true, profile });
+  } catch (error) {
+    if (error instanceof SyncProfileError) return syncErrorJson(c, error);
+    throw error;
+  }
+});
+
+oidcProvider.post("/account-sync/memories", async (c) => {
+  const auth = await requireProviderWrite(c);
+  if (!auth.ok) return auth.response;
+  c.header("cache-control", "no-store");
+  try {
+    const body = await readSyncJsonBody(c);
+    for (const key of Object.keys(body)) {
+      if (key !== "text" && key !== "memories") {
+        throw new SyncProfileError(
+          "invalid_request",
+          `request has unknown key "${key}"`,
+        );
+      }
+    }
+    let texts: string[];
+    if (Object.prototype.hasOwnProperty.call(body, "text")) {
+      if (typeof body.text !== "string") {
+        throw new SyncProfileError("invalid_memories", "text must be a string");
+      }
+      const trimmed = body.text.trim();
+      if (!trimmed) {
+        throw new SyncProfileError("invalid_memories", "text must not be empty");
+      }
+      if (trimmed.length > 500) {
+        throw new SyncProfileError(
+          "invalid_memories",
+          "text must be at most 500 characters",
+        );
+      }
+      if (trimmed.includes("\u0000")) {
+        throw new SyncProfileError(
+          "invalid_memories",
+          "text must not contain NUL characters",
+        );
+      }
+      texts = [trimmed];
+    } else if (Object.prototype.hasOwnProperty.call(body, "memories")) {
+      const memories = body.memories;
+      if (!Array.isArray(memories)) {
+        throw new SyncProfileError(
+          "invalid_memories",
+          "memories must be an array of strings",
+        );
+      }
+      if (memories.length > 100) {
+        throw new SyncProfileError(
+          "invalid_memories",
+          "memories supports at most 100 entries",
+        );
+      }
+      texts = memories.map((entry) => {
+        if (typeof entry !== "string") {
+          throw new SyncProfileError(
+            "invalid_memories",
+            "memories must be an array of strings",
+          );
+        }
+        const trimmed = entry.trim();
+        if (!trimmed) {
+          throw new SyncProfileError(
+            "invalid_memories",
+            "memories must not contain empty entries",
+          );
+        }
+        if (trimmed.length > 500) {
+          throw new SyncProfileError(
+            "invalid_memories",
+            "memories entries must be at most 500 characters",
+          );
+        }
+        if (trimmed.includes("\u0000")) {
+          throw new SyncProfileError(
+            "invalid_memories",
+            "memories must not contain NUL characters",
+          );
+        }
+        return trimmed;
+      });
+    } else {
+      throw new SyncProfileError(
+        "invalid_request",
+        "text or memories is required",
+      );
+    }
+    const result = appendUserMemories(auth.providerUser.user.id, texts);
+    c.header("etag", syncProfileEtag(result.profile.revision));
+    return c.json({
+      ok: true,
+      added: result.added,
+      profile: result.profile,
+    });
+  } catch (error) {
+    if (error instanceof SyncProfileError) return syncErrorJson(c, error);
+    throw error;
+  }
+});
+
+oidcProvider.delete("/account-sync/profile", async (c) => {
+  const auth = await requireProviderWrite(c);
+  if (!auth.ok) return auth.response;
+  c.header("cache-control", "no-store");
+  deleteUserSyncProfile(auth.providerUser.user.id);
+  const profile = getUserSyncProfile(auth.providerUser.user.id);
+  c.header("etag", syncProfileEtag(profile.revision));
+  return c.json({ ok: true, profile });
 });
 
 oidcProvider.get("/account-sync/marketplace.json", async (c) => {
@@ -797,7 +1185,14 @@ oidcProvider.post("/account/sync", async (c) => {
   }
   const body = await readBody(c);
   try {
-    const input = syncInputFromBody(body);
+    const current = getUserSyncProfile(session.user.id);
+    const input = syncInputFromBody(body, {
+      instructions: current.instructions,
+      connectors: current.connectors,
+      skills: current.skills,
+      memories: current.memories,
+      auto_capture: current.auto_capture,
+    });
     const profile = saveUserSyncProfile(session.user.id, input);
     insertAudit({
       event: "oidc.account_sync.update",

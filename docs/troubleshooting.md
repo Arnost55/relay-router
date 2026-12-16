@@ -212,6 +212,10 @@ is used by the marketplace and archive endpoints; `/account/sync` uses
 | Claude Code marketplace fetch starts failing with `401` | The provider access token embedded in `extraKnownMarketplaces["relay-personal"].source.headers` expired (token lifetime). | Refetch `/managed/settings` with a fresh provider token (expected behavior; managed settings refetch); re-authenticate Claude Code. |
 | Claude Code gets instructions/connectors but no marketplace | Authenticated with a non-provider credential matched by OIDC relying-party email (no provider Bearer token), or org policy already defines `relay-personal`. | Authenticate with a Relay provider Bearer token for the local user; marketplace delivery requires that token. If org policy defines it, that definition wins. |
 | Admin `PUT /admin/users/:id/sync` returns `404 not_found` | Unknown local user ID. | Use an ID from `GET /admin/users`. |
+| `PUT`/`PATCH`/`DELETE /account-sync/profile` or `POST /account-sync/memories` returns `403 insufficient_scope` | The provider token was issued without the `account_sync` scope. | Re-authorize with `scope=... account_sync`, or use `/account/sync` with a local session. |
+| `PUT`/`PATCH /account-sync/profile` returns `409 conflict` | `expected_revision` or `If-Match` does not match the current `revision`. | Merge using the returned `current` profile and retry with its `revision`. |
+| Inference prompt memories are not captured | `auto_capture` is `false`; no explicit `remember ...` / `memory: ...` line in the latest user message; API key did not resolve to a local user; already at 100 memories; line was a question or >500 chars. | Enable automatic capture at `/account/sync`; use a Relay provider Bearer token (or an external OIDC principal whose email matches an active local user); phrase an explicit memory line. |
+| Save fails `invalid_memories` / `invalid_auto_capture` | >100 memories, >500 chars each, empty/duplicate/NUL entry, >64 KB total, or non-boolean `auto_capture`. | Fix per the limits in [account-sync.md](./account-sync.md#data-model-and-limits). |
 
 ## Password reset (SMTP) and two-factor authentication
 

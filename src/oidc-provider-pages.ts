@@ -241,6 +241,8 @@ const SCOPE_DESCRIPTIONS: Record<string, string> = {
   email: "Read your email address",
   groups: "Read your group memberships",
   offline_access: "Stay signed in and refresh access",
+  account_sync:
+    "Read and update your Relay Account Sync profile (memories, connectors, skills)",
 };
 
 export interface ConsentPageOptions {
@@ -294,6 +296,7 @@ export interface AccountPageOptions {
     instructions: number;
     connectors: number;
     skills: number;
+    memories?: number;
   };
   notice?: string | null;
   error?: string | null;
@@ -307,7 +310,7 @@ export function accountPageHtml(options: AccountPageOptions): string {
     ? `<p><a class="btn" href="/admin">Open admin dashboard</a></p>`
     : "";
   const syncCounts = options.sync
-    ? `<p class="muted">Memories &amp; instructions: ${escapeHtml(options.sync.instructions)} characters · Connectors: ${escapeHtml(options.sync.connectors)} · Skills: ${escapeHtml(options.sync.skills)}</p>`
+    ? `<p class="muted">Instructions: ${escapeHtml(options.sync.instructions)} characters · Memories: ${escapeHtml(options.sync.memories ?? 0)} · Connectors: ${escapeHtml(options.sync.connectors)} · Skills: ${escapeHtml(options.sync.skills)}</p>`
     : "";
   const syncSection = `<section class="section">
          <h2>Account sync</h2>
@@ -374,6 +377,8 @@ export interface AccountSyncPageOptions {
     instructions: string;
     connectors: unknown[];
     skills: unknown[];
+    memories?: string[];
+    auto_capture?: boolean;
   };
   saved?: boolean;
   notice?: string | null;
@@ -384,6 +389,8 @@ export function accountSyncPageHtml(options: AccountSyncPageOptions): string {
   const profile = options.profile;
   const connectorsJson = JSON.stringify(profile.connectors ?? [], null, 2);
   const skillsJson = JSON.stringify(profile.skills ?? [], null, 2);
+  const memoriesText = (profile.memories ?? []).join("\n");
+  const autoCaptureChecked = profile.auto_capture !== false;
   const noticeText =
     options.notice ?? (options.saved ? "Account sync profile saved." : null);
   const notice = noticeText
@@ -398,9 +405,19 @@ export function accountSyncPageHtml(options: AccountSyncPageOptions): string {
      <p>Store personal memories/instructions, MCP connectors and skills on Relay. They are delivered to Claude Desktop and Claude Code when those clients fetch your managed configuration with your Relay account token.</p>
      ${notice}${error}
      <form method="post" action="/account/sync">
-       <label for="sync-instructions">Memories &amp; instructions</label>
+       <label for="sync-instructions">Instructions</label>
        <textarea id="sync-instructions" name="instructions" maxlength="3000" rows="6" placeholder="Preferences and standing instructions...">${escapeHtml(profile.instructions ?? "")}</textarea>
        <p class="muted" style="margin-top:6px">Up to 3000 characters. Delivered as Claude Desktop organization instructions and Claude Code managed memory (claudeMd). Organization policy takes priority.</p>
+
+       <label for="sync-memories">Memories (one per line)</label>
+       <textarea id="sync-memories" name="memories_text" rows="8" placeholder="Prefers concise answers&#10;Works on the Relay project">${escapeHtml(memoriesText)}</textarea>
+       <p class="muted" style="margin-top:6px">Up to 100 memories, 500 characters each, one per line. Delivered as bullet lines alongside your instructions. Relay can also capture explicit "remember ..." memories from your inference prompts.</p>
+
+       <input type="hidden" name="auto_capture" value="0" />
+       <label for="sync-auto-capture" style="display:flex;align-items:center;gap:8px;text-transform:none;letter-spacing:0;font-size:13px;color:#ececee">
+         <input id="sync-auto-capture" type="checkbox" name="auto_capture" value="1" style="width:auto;margin:0"${autoCaptureChecked ? " checked" : ""} />
+         Automatically capture memories from inference prompts
+       </label>
 
        <label for="sync-connectors">Connectors (JSON array)</label>
        <textarea class="code" id="sync-connectors" name="connectors_json" rows="10" spellcheck="false">${escapeHtml(connectorsJson)}</textarea>

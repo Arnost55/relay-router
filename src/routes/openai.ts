@@ -2,6 +2,8 @@ import { Hono } from "hono";
 import type { Context } from "hono";
 import { apiKeyAuth } from "../auth";
 import { executeMessages } from "../core";
+import { captureMemoriesFromRequestBody } from "../account-sync";
+import type { ResolvedAuth } from "../keys";
 import { checkRateLimitShared } from "../limits";
 import {
   anthropicSseToOpenAIChunks,
@@ -273,6 +275,14 @@ openai.post("/chat/completions", async (c) => {
   }
   const limited = await rateLimited(c);
   if (limited) return limited;
+  const auth = c.get("auth") as ResolvedAuth | undefined;
+  if (auth?.localUserId) {
+    try {
+      captureMemoriesFromRequestBody(auth.localUserId, body);
+    } catch {
+      /* memory capture must never break inference */
+    }
+  }
 
   const model = body.model;
   const anthropicBody = openaiToAnthropicRequest(body);

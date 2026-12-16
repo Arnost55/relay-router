@@ -92,7 +92,9 @@ and the shared token endpoint in `src/routes/oauth.ts`).
 | `/register` | `GET` / `POST` | Registration page / handler with optional invite token (`invite` query or `invite_token`). |
 | `/waitlist` | `POST` | Public waitlist request (`email`, optional `name`/`reason`); available only when `allow_public_waitlist` is true. |
 | `/account` | `GET` | Account page (or JSON `{ok:true,user}`); requires a local session. Shows 2FA status with enable/disable/regenerate actions and an **Account sync** section (profile counts + link); JSON `user` exposes only `two_factor_enabled`. |
-| `/account/sync` | `GET` / `POST` | Per-user **account sync** page/handler (memories/instructions, connectors, skills); requires a local session. `GET` renders the form or returns JSON `{ok:true, profile}`; `POST` validates and saves the profile (HTML redirect `?saved=1`, JSON `{ok:true, profile}`; `400 invalid_*`). Provider must be enabled. See [account-sync.md](./account-sync.md). |
+| `/account/sync` | `GET` / `POST` | Per-user **account sync** page/handler (instructions, memories, auto-capture, connectors, skills); requires a local session. `GET` renders the form or returns JSON `{ok:true, profile}`; `POST` validates and saves the profile (HTML redirect `?saved=1`, JSON `{ok:true, profile}`; `400 invalid_*`). Provider must be enabled. See [account-sync.md](./account-sync.md). |
+| `/account-sync/profile` | `GET` / `PUT` / `PATCH` / `DELETE` | Relay-native sync API for the local user identified by the provider Bearer token. `GET` returns `{ok:true, profile}` with `ETag`/`no-store`. Writes require the `account_sync` scope (`403 insufficient_scope`), support `expected_revision`/`If-Match` conflict detection (`409` with `current`), and bump `revision`. `PATCH` merges fields; `DELETE` resets the profile. |
+| `/account-sync/memories` | `POST` | Append memories (`{text}` or `{memories:[...]}`) for the provider-token user; requires `account_sync`; skips duplicates/invalid/over-limit entries; returns `{ok:true, added, profile}`. |
 | `/account-sync/marketplace.json` | `GET` | Relay-hosted personal plugin marketplace `relay-personal` (plugin `relay-skills`, `archive` source + `sha256`, per-plugin `auto_install`) for the authenticated local user. Requires a valid Relay provider **Bearer** access/ID token (`aud` = enabled OIDC client, active user); `401 invalid_token` otherwise; `no-store`. |
 | `/account-sync/plugins/<sha256>.zip` | `GET` | Deterministic plugin archive containing `.claude-plugin/plugin.json` and `skills/<name>/SKILL.md` for that user. Same bearer auth as the marketplace; path must be `<64 hex>.zip`; wrong hash/no skills → `404`; `private, no-store`. |
 | `/account/2fa/setup` | `GET` / `POST` | Enroll 2FA. `GET` generates a pending TOTP secret (stored encrypted) and renders the manual key + `otpauth://` URI; `POST` verifies the `code` (6 digits) and enables 2FA, returning the ten recovery codes once. `409 already_enabled` if already on; `400 setup_expired` when the pending secret is gone. |
@@ -124,7 +126,7 @@ the public origin derived from `PUBLIC_URL`/the request. Discovery advertises:
   "response_types_supported": ["code"],
   "subject_types_supported": ["public"],
   "id_token_signing_alg_values_supported": ["ES256"],
-  "scopes_supported": ["openid", "profile", "email", "groups", "offline_access"],
+  "scopes_supported": ["openid", "profile", "email", "groups", "offline_access", "account_sync"],
   "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post", "none"],
   "claims_supported": ["sub", "email", "email_verified", "name", "preferred_username", "groups", "roles"],
   "grant_types_supported": ["authorization_code", "refresh_token"],
@@ -138,9 +140,12 @@ see, and always set `PUBLIC_URL` behind a reverse proxy.
 
 ### Scopes and claims
 
-Supported scopes: `openid profile email groups offline_access`. `openid` is
-required for every authorize request and every client's scope list must include
-it.
+Supported scopes: `openid profile email groups offline_access account_sync`.
+`openid` is required for every authorize request and every client's scope list
+must include it. `account_sync` is required to write the local user's account
+sync profile (`PUT`/`PATCH`/`DELETE /account-sync/profile`,
+`POST /account-sync/memories`); read/marketplace endpoints accept any valid
+provider token.
 
 ID tokens, access tokens, and `/oauth/userinfo` carry:
 
@@ -561,23 +566,28 @@ status on failure. Admin mutations are audit-logged (`oidc.*` events).
 
 ### Per-user account sync
 
-Local users can store a personal sync profile (memories/instructions up to
-3000 chars, MCP connectors up to 100, skills up to 50 / 512 KB total) under
-`user_sync_profiles`, edited at `/account/sync` or `/admin/users/:id/sync`.
-Relay delivers it to Claude Desktop (bootstrap OIDC, `organizationInstructions`,
-`managedMcpServers`, `allowedPluginMarketplaces`) and Claude Code
-(`/managed/settings` `claudeMd`, `managedMcpServers`, `extraKnownMarketplaces`,
-`enabledPlugins`). Full guide: [account-sync.md](./account-sync.md).
+Local users can store a personal sync profile (instructions up to 3000 chars,
+memories up to 100 × 500 chars, `auto_capture`, MCP connectors up to 100,
+skills up to 50 / 512 KB total) under `user_sync_profiles`, edited at
+`/account/sync`, `/admin/users/:id/sync`, or the client-authenticated
+`/account-sync/profile` write API (`account_sync` scope, optimistic concurrency
+via `revision`/`If-Match`). Explicit `remember ...` / `memory: ...` lines in
+inference prompts are captured automatically when `auto_capture` is enabled.
+Relay delivers the profile to Claude Desktop (bootstrap OIDC,
+`organizationInstructions` including memory bullets, `managedMcpServers`,
+`allowedPluginMarketplaces`) and Claude Code (`/managed/settings` `claudeMd`,
+`managedMcpServers`, `extraKnownMarketplaces`, `enabledPlugins`). Full guide:
+[account-sync.md](./account-sync.md).
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /admin/users/:id/sync` | Read the user's sync profile: `{ok:true, profile}` (`user_id`, `instructions`, `connectors`, `skills`, `updated_at`); `404 not_found` for unknown user. |
-| `PUT /admin/users/:id/sync` · `PATCH /admin/users/:id/sync` | Validate and save the profile (`instructions`, `connectors`, `skills`); `{ok:true, profile}`; audit `oidc.user.sync_update` (no content). `400 invalid_*`. |
+| `GET /admin/users/:id/sync` | Read the user's sync profile: `{ok:true, profile}` (`user_id`, `instructions`, `connectors`, `skills`, `memories`, `auto_capture`, `revision`, `updated_at`); `404 not_found` for unknown user. |
+| `PUT /admin/users/:id/sync` · `PATCH /admin/users/:id/sync` | Validate and replace (`PUT`) or partially merge (`PATCH`) the profile (`instructions`, `connectors`, `skills`, `memories`, `auto_capture`); `{ok:true, profile}`; audit `oidc.user.sync_update` (no content). `400 invalid_*`. |
 | `DELETE /admin/users/:id/sync` | Reset the profile to empty; `{ok:true, profile}`; audit `oidc.user.sync_update` detail `reset`. |
 
-Profile content (instructions, connector headers/env, skill text) is never
-returned in audit events or logs. Deleting a user cascades and removes their
-profile.
+Profile content (instructions, memories, connector headers/env, skill text) is
+never returned in audit events or logs; automatic memory capture never logs
+prompt or memory content. Deleting a user cascades and removes their profile.
 
 ### Provider config and registration policy
 
@@ -880,12 +890,16 @@ does not surface a field.
   an **active** local user, and use `aud` matching an **enabled** OIDC client.
   Only the `Authorization: Bearer` header is accepted (never `x-api-key`);
   tokens are never logged. `/account/sync` requires the owning local session
-  and admin sync routes require admin auth; audit events record no profile
-  content; connector headers/env and skill text are never logged. Limits are
-  enforced (instructions ≤3000, connectors ≤100 with managed-MCP validation,
-  skills ≤50 / ≤512 KB with name regex and unique names), prototype-pollution
-  keys are rejected, archive paths are validated as `<64 hex>.zip`, and
-  organization policy always wins name/key conflicts. See
+  and admin sync routes require admin auth; sync write endpoints additionally
+  require the token's `scope` to include `account_sync` (`403
+  insufficient_scope`) and support `expected_revision`/`If-Match` optimistic
+  concurrency (`409 conflict` with the current profile). Audit events record no
+  profile content; connector headers/env, memory/prompt content, and skill text
+  are never logged. Limits are enforced (instructions ≤3000, memories
+  ≤100 × 500 / ≤64 KB, connectors ≤100 with managed-MCP validation, skills ≤50 /
+  ≤512 KB with name regex and unique names), prototype-pollution keys are
+  rejected, archive paths are validated as `<64 hex>.zip`, and organization
+  policy always wins name/key conflicts. See
   [account-sync.md](./account-sync.md#security-notes).
 - **Redirect safety.** Authorization requests require an exact registered
   `redirect_uri`; invalid client/redirect pairs never redirect (hard 400).

@@ -209,6 +209,9 @@ CREATE TABLE IF NOT EXISTS user_sync_profiles (
   instructions TEXT NOT NULL DEFAULT '',
   connectors TEXT NOT NULL DEFAULT '[]',
   skills TEXT NOT NULL DEFAULT '[]',
+  memories TEXT NOT NULL DEFAULT '[]',
+  auto_capture INTEGER NOT NULL DEFAULT 1,
+  revision INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_oidc_users_role ON users(role_id);
@@ -388,6 +391,9 @@ CREATE TABLE IF NOT EXISTS user_sync_profiles (
   instructions TEXT NOT NULL DEFAULT '',
   connectors TEXT NOT NULL DEFAULT '[]',
   skills TEXT NOT NULL DEFAULT '[]',
+  memories TEXT NOT NULL DEFAULT '[]',
+  auto_capture INTEGER NOT NULL DEFAULT 1,
+  revision INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_oidc_users_role ON users(role_id);
@@ -441,9 +447,37 @@ function ensureUserTotpColumns(): void {
   }
 }
 
+function ensureUserSyncProfileColumns(): void {
+  const columns: Array<[string, string]> = [
+    ["memories", "TEXT NOT NULL DEFAULT '[]'"],
+    ["auto_capture", "INTEGER NOT NULL DEFAULT 1"],
+    ["revision", "INTEGER NOT NULL DEFAULT 0"],
+  ];
+  if (isPostgres) {
+    for (const [name, definition] of columns) {
+      execSql(
+        `ALTER TABLE user_sync_profiles ADD COLUMN IF NOT EXISTS ${name} ${definition}`,
+      );
+    }
+    return;
+  }
+  const existing = new Set(
+    queryAll<{ name: string }>("PRAGMA table_info(user_sync_profiles)").map(
+      (row) => row.name,
+    ),
+  );
+  for (const [name, definition] of columns) {
+    if (existing.has(name)) continue;
+    execSql(
+      `ALTER TABLE user_sync_profiles ADD COLUMN ${name} ${definition}`,
+    );
+  }
+}
+
 export function initOidcProviderSchema(): void {
   execSql(isPostgres ? SCHEMA_POSTGRES : SCHEMA_SQLITE);
   ensureUserTotpColumns();
+  ensureUserSyncProfileColumns();
   seedSystemRoles();
 }
 

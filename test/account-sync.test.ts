@@ -14,6 +14,9 @@ const { adminOidc } = await import("../src/routes/admin-oidc");
 const { oidcProvider } = await import("../src/routes/oidc-provider");
 const { oauth } = await import("../src/routes/oauth");
 const { managed } = await import("../src/routes/managed");
+const { v1 } = await import("../src/routes/v1");
+const { getCatalog, invalidateCatalog } = await import("../src/catalog");
+const { setOidcPolicies } = await import("../src/policies");
 const dbm = await import("../src/oidc-provider-db");
 const prov = await import("../src/oidc-provider");
 const store = await import("../src/store");
@@ -35,6 +38,7 @@ app.route("/admin", adminOidc);
 app.route("/", oidcProvider);
 app.route("/", oauth);
 app.route("/", managed);
+app.route("/v1", v1);
 
 const master = { "x-api-key": "test-key" };
 
@@ -68,6 +72,7 @@ function resetAll(): void {
   store.setSetting(dbm.OIDC_PROVIDER_CONFIG_KEY, {});
   store.setSetting(dbm.REGISTRATION_POLICY_KEY, {});
   store.setSetting(DESKTOP_BOOTSTRAP_SETTING_KEY, null);
+  store.setSetting("oidc_policies", []);
   clearEnterprisePolicy();
   prov.resetProviderCaches();
   limits.resetRateLimits();
@@ -181,6 +186,7 @@ async function obtainProviderTokens(
   email: string,
   password: string,
   clientId = "sync-app",
+  scope = "openid profile email",
 ): Promise<{
   user: any;
   accessToken: string;
@@ -204,7 +210,7 @@ async function obtainProviderTokens(
   authorizeUrl.searchParams.set("response_type", "code");
   authorizeUrl.searchParams.set("client_id", clientId);
   authorizeUrl.searchParams.set("redirect_uri", REDIRECT_URI);
-  authorizeUrl.searchParams.set("scope", "openid profile email");
+  authorizeUrl.searchParams.set("scope", scope);
   authorizeUrl.searchParams.set("code_challenge", pkce.challenge);
   authorizeUrl.searchParams.set("code_challenge_method", "S256");
   const authRes = await app.request(authorizeUrl.pathname + authorizeUrl.search, {
@@ -293,7 +299,13 @@ function readUInt32LE(bytes: Uint8Array, offset: number): number {
 describe("user sync validation and storage", () => {
   test("defaults empty fields and normalizes skills", () => {
     const input = sync.validateUserSyncInput({});
-    expect(input).toEqual({ instructions: "", connectors: [], skills: [] });
+    expect(input).toEqual({
+      instructions: "",
+      connectors: [],
+      skills: [],
+      memories: [],
+      auto_capture: true,
+    });
     const withSkill = sync.validateUserSyncInput({
       skills: [{ name: "my-skill", instructions: "do things" }],
     });
@@ -416,6 +428,9 @@ describe("user sync validation and storage", () => {
       instructions: "",
       connectors: [],
       skills: [],
+      memories: [],
+      auto_capture: true,
+      revision: 0,
       updated_at: null,
     });
   });
@@ -669,6 +684,9 @@ describe("account sync self-service and admin API", () => {
       instructions: "",
       connectors: [],
       skills: [],
+      memories: [],
+      auto_capture: true,
+      revision: 0,
       updated_at: null,
     });
 
@@ -797,6 +815,9 @@ describe("account sync self-service and admin API", () => {
       instructions: "",
       connectors: [],
       skills: [],
+      memories: [],
+      auto_capture: true,
+      revision: 0,
       updated_at: null,
     });
   });
@@ -1044,5 +1065,410 @@ describe("provider bearer account sync delivery", () => {
     const masterBody = (await masterSettings.json()) as any;
     expect(masterBody.settings.claudeMd).toBe("ORG CODE MEMORY");
     expect(masterBody.settings.extraKnownMarketplaces).toBeUndefined();
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Bidirectional client sync + automatic memory capture                       */
+/* -------------------------------------------------------------------------- */
+
+describe("bidirectional account sync and automatic memory capture", () => {
+  test("validates memories and auto_capture", () => {
+    const valid = sync.validateUserSyncInput({
+      memories: ["  Prefers concise answers  ", "Works on Relay"],
+      auto_capture: false,
+    });
+    expect(valid.memories).toEqual(["Prefers concise answers", "Works on Relay"]);
+    expect(valid.auto_capture).toBe(false);
+
+    const badCases: unknown[] = [
+      { memories: "nope" },
+      { memories: [42] },
+      { memories: [""] },
+      { memories: ["a\u0000b"] },
+      { memories: ["x".repeat(501)] },
+      { memories: ["dup", "dup"] },
+      {
+        memories: Array.from({ length: 101 }, (_, i) => `memory ${i}`),
+      },
+      { auto_capture: "yes" },
+    ];
+    for (const bad of badCases) {
+      expect(() => sync.validateUserSyncInput(bad)).toThrow(
+        sync.SyncProfileError,
+      );
+    }
+  });
+
+  test("composes structured memories alongside instructions in delivery overlays", () => {
+    const profile: any = {
+      user_id: "u",
+      instructions: "Prefer concise answers.",
+      connectors: [],
+      skills: [],
+      memories: ["Works on Relay", "Uses Bun"],
+      auto_capture: true,
+      revision: 1,
+      updated_at: null,
+    };
+    const text = sync.composeSyncInstructions(profile);
+    expect(text).toBe(
+      "Prefer concise answers.\n\n- Works on Relay\n- Uses Bun",
+    );
+    const desktop = sync.applyUserSyncToDesktopProfile(
+      {},
+      profile,
+      "https://relay.example.com",
+    );
+    expect(desktop.organizationInstructions).toBe(text);
+    expect((desktop.claudeCodeSettings as any).claudeMd).toBe(text);
+    const code = sync.applyUserSyncToClaudeCodeSettings(
+      {},
+      profile,
+      "https://relay.example.com",
+      null,
+    );
+    expect(code.claudeMd).toBe(text);
+    expect(sync.composeSyncInstructions({ instructions: "", memories: [] })).toBe(
+      "",
+    );
+  });
+
+  test("extracts explicit memory commands from Anthropic and OpenAI messages", () => {
+    expect(
+      sync.extractMemoryCommands(
+        [
+          "Remember that I prefer TypeScript.",
+          "Please remember: use tabs for indentation.",
+          "Memory: deploy uses bun",
+          "remember what the user asked?",
+          "No memory command here",
+        ].join("\n"),
+      ),
+    ).toEqual([
+      "I prefer TypeScript.",
+      "use tabs for indentation.",
+      "deploy uses bun",
+    ]);
+
+    const body = {
+      model: "m",
+      max_tokens: 16,
+      messages: [
+        { role: "user", content: "Remember that old memory" },
+        { role: "assistant", content: [{ type: "text", text: "ok" }] },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Remember that latest fact" },
+            { type: "tool_result", content: "Remember that ignored tool output" },
+          ],
+        },
+      ],
+    };
+    expect(sync.captureMemoriesFromRequestBody("user-capture", body)).toEqual({
+      added: ["latest fact"],
+    });
+    expect(sync.captureMemoriesFromRequestBody("user-capture", body)).toEqual({
+      added: [],
+    });
+    expect(sync.getUserSyncProfile("user-capture").memories).toEqual([
+      "latest fact",
+    ]);
+
+    const openaiBody = {
+      model: "m",
+      max_tokens: 16,
+      messages: [{ role: "user", content: "remember that OpenAI shape works" }],
+    };
+    expect(
+      sync.captureMemoriesFromRequestBody("user-capture", openaiBody),
+    ).toEqual({ added: ["OpenAI shape works"] });
+
+    const captureProfile = sync.getUserSyncProfile("user-capture");
+    sync.saveUserSyncProfile("user-capture", {
+      instructions: captureProfile.instructions,
+      connectors: captureProfile.connectors,
+      skills: captureProfile.skills,
+      memories: captureProfile.memories,
+      auto_capture: false,
+    });
+    expect(
+      sync.captureMemoriesFromRequestBody("user-capture", {
+        messages: [{ role: "user", content: "remember that disabled" }],
+      }),
+    ).toEqual({ added: [] });
+    expect(sync.getUserSyncProfile("user-capture").memories).toEqual([
+      "latest fact",
+      "OpenAI shape works",
+    ]);
+  });
+
+  test("client-authenticated PUT/PATCH/DELETE, conflicts, and memory append", async () => {
+    const { user } = await createUserAndLogin("sync-write@example.com");
+
+    const { accessToken: readOnly } = await obtainProviderTokens(
+      "sync-write@example.com",
+      "password123",
+      "sync-read",
+    );
+    const readRes = await app.request("/account-sync/profile", {
+      headers: { authorization: `Bearer ${readOnly}` },
+    });
+    expect(readRes.status).toBe(200);
+
+    const denied = await jsonReq(
+      "/account-sync/profile",
+      "PUT",
+      { instructions: "nope" },
+      { authorization: `Bearer ${readOnly}` },
+    );
+    expect(denied.status).toBe(403);
+    expect(denied.headers.get("cache-control")).toBe("no-store");
+    expect(denied.headers.get("www-authenticate")).toContain("account_sync");
+    expect(((await denied.json()) as any).error.code).toBe("insufficient_scope");
+
+    const { accessToken } = await obtainProviderTokens(
+      "sync-write@example.com",
+      "password123",
+      "sync-write",
+      "openid profile email account_sync",
+    );
+
+    const put = await jsonReq(
+      "/account-sync/profile",
+      "PUT",
+      {
+        expected_revision: 0,
+        instructions: "Client profile",
+        connectors: [],
+        skills: [{ name: "client-skill", instructions: "Do it" }],
+        memories: ["Prefers dark mode"],
+      },
+      { authorization: `Bearer ${accessToken}` },
+    );
+    expect(put.status).toBe(200);
+    expect(put.headers.get("cache-control")).toBe("no-store");
+    expect(put.headers.get("etag")).toBe('"1"');
+    const putBody = (await put.json()) as any;
+    expect(putBody.ok).toBe(true);
+    expect(putBody.profile).toMatchObject({
+      user_id: user.id,
+      instructions: "Client profile",
+      memories: ["Prefers dark mode"],
+      auto_capture: true,
+      revision: 1,
+    });
+
+    const stale = await jsonReq(
+      "/account-sync/profile",
+      "PUT",
+      { expected_revision: 0, instructions: "stale" },
+      { authorization: `Bearer ${accessToken}` },
+    );
+    expect(stale.status).toBe(409);
+    const staleBody = (await stale.json()) as any;
+    expect(staleBody.error.code).toBe("conflict");
+    expect(staleBody.current.revision).toBe(1);
+
+    const badIfMatch = await jsonReq(
+      "/account-sync/profile",
+      "PATCH",
+      { instructions: "x" },
+      { authorization: `Bearer ${accessToken}`, "if-match": "not-a-revision" },
+    );
+    expect(badIfMatch.status).toBe(400);
+
+    const patch = await jsonReq(
+      "/account-sync/profile",
+      "PATCH",
+      { memories: ["Prefers dark mode", "Uses Bun"], auto_capture: false },
+      { authorization: `Bearer ${accessToken}`, "if-match": '"1"' },
+    );
+    expect(patch.status).toBe(200);
+    expect(patch.headers.get("etag")).toBe('"2"');
+    const patchBody = (await patch.json()) as any;
+    expect(patchBody.profile).toMatchObject({
+      instructions: "Client profile",
+      memories: ["Prefers dark mode", "Uses Bun"],
+      auto_capture: false,
+      revision: 2,
+    });
+
+    const conflictPatch = await jsonReq(
+      "/account-sync/profile",
+      "PATCH",
+      { instructions: "conflict" },
+      { authorization: `Bearer ${accessToken}`, "if-match": '"1"' },
+    );
+    expect(conflictPatch.status).toBe(409);
+
+    const noChange = await app.request("/account-sync/profile", {
+      headers: {
+        authorization: `Bearer ${accessToken}`,
+        "if-none-match": '"2"',
+      },
+    });
+    expect(noChange.status).toBe(304);
+    expect(noChange.headers.get("etag")).toBe('"2"');
+
+    const appendDup = await jsonReq(
+      "/account-sync/memories",
+      "POST",
+      { text: "Prefers dark mode" },
+      { authorization: `Bearer ${accessToken}` },
+    );
+    expect(appendDup.status).toBe(200);
+    const appendDupBody = (await appendDup.json()) as any;
+    expect(appendDupBody.added).toEqual([]);
+    expect(appendDupBody.profile.revision).toBe(2);
+
+    const append = await jsonReq(
+      "/account-sync/memories",
+      "POST",
+      { memories: ["Likes concise diffs", "Prefers dark mode"] },
+      { authorization: `Bearer ${accessToken}` },
+    );
+    expect(append.status).toBe(200);
+    const appendBody = (await append.json()) as any;
+    expect(appendBody.added).toEqual(["Likes concise diffs"]);
+    expect(appendBody.profile.memories).toEqual([
+      "Prefers dark mode",
+      "Uses Bun",
+      "Likes concise diffs",
+    ]);
+    expect(appendBody.profile.revision).toBe(3);
+
+    const badMemory = await jsonReq(
+      "/account-sync/memories",
+      "POST",
+      { text: "   " },
+      { authorization: `Bearer ${accessToken}` },
+    );
+    expect(badMemory.status).toBe(400);
+    expect(((await badMemory.json()) as any).error.code).toBe("invalid_memories");
+
+    const reset = await jsonReq(
+      "/account-sync/profile",
+      "DELETE",
+      undefined,
+      { authorization: `Bearer ${accessToken}` },
+    );
+    expect(reset.status).toBe(200);
+    const resetBody = (await reset.json()) as any;
+    expect(resetBody.profile).toMatchObject({
+      user_id: user.id,
+      instructions: "",
+      memories: [],
+      revision: 0,
+      updated_at: null,
+    });
+  });
+
+  test("captures memories automatically on local-user inference requests", async () => {
+    let upstreamMessages = 0;
+    const upstream = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/v1/models") {
+          return Response.json({
+            data: [{ id: "acme/claude-sonnet-mock", name: "Claude Sonnet Mock" }],
+          });
+        }
+        if (url.pathname === "/v1/messages") {
+          upstreamMessages += 1;
+          return Response.json({
+            id: "msg_memory",
+            type: "message",
+            role: "assistant",
+            model: "claude-sonnet-mock",
+            content: [{ type: "text", text: "ok" }],
+            stop_reason: "end_turn",
+            stop_sequence: null,
+            usage: { input_tokens: 2, output_tokens: 1 },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    const provider = store.createProvider({
+      name: "Memory mock",
+      type: "commandcode",
+      base_url: `http://127.0.0.1:${upstream.port}/v1`,
+      api_key: "mock-key",
+      enabled: true,
+    });
+    invalidateCatalog();
+    try {
+      await getCatalog(true);
+      setOidcPolicies([
+        {
+          name: "members",
+          email_domains: ["example.com"],
+          allowed_models: ["*"],
+        },
+      ]);
+      const { user } = await createUserAndLogin("sync-memory@example.com");
+      const { accessToken } = await obtainProviderTokens(
+        "sync-memory@example.com",
+        "password123",
+        "sync-memory",
+        "openid profile email account_sync",
+      );
+
+      const res = await jsonReq(
+        "/v1/messages",
+        "POST",
+        {
+          model: "claude-sonnet-mock",
+          max_tokens: 16,
+          messages: [
+            {
+              role: "user",
+              content:
+                "Remember that I prefer TypeScript over JavaScript.\nMemory: Relay docs live in docs/.",
+            },
+          ],
+        },
+        { authorization: `Bearer ${accessToken}` },
+      );
+      expect(res.status).toBe(200);
+      expect(upstreamMessages).toBe(1);
+      expect(sync.getUserSyncProfile(user.id).memories).toEqual([
+        "I prefer TypeScript over JavaScript.",
+        "Relay docs live in docs/.",
+      ]);
+
+      const profile = sync.getUserSyncProfile(user.id);
+      sync.saveUserSyncProfile(user.id, {
+        instructions: profile.instructions,
+        connectors: profile.connectors,
+        skills: profile.skills,
+        memories: profile.memories,
+        auto_capture: false,
+      });
+      const disabledRes = await jsonReq(
+        "/v1/messages",
+        "POST",
+        {
+          model: "claude-sonnet-mock",
+          max_tokens: 16,
+          messages: [
+            { role: "user", content: "remember that this must not be captured" },
+          ],
+        },
+        { authorization: `Bearer ${accessToken}` },
+      );
+      expect(disabledRes.status).toBe(200);
+      expect(sync.getUserSyncProfile(user.id).memories).toEqual([
+        "I prefer TypeScript over JavaScript.",
+        "Relay docs live in docs/.",
+      ]);
+    } finally {
+      store.deleteProvider(provider.id);
+      invalidateCatalog();
+      upstream.stop(true);
+    }
   });
 });

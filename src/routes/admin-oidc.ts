@@ -727,7 +727,28 @@ async function updateUserSync(c: Context) {
   const body = await readJson(c);
   if (!body) return jsonError(c, 400, "invalid_request", "invalid JSON body");
   try {
-    const profile = saveUserSyncProfile(id, body);
+    const input =
+      c.req.method === "PATCH"
+        ? (() => {
+            const current = getUserSyncProfile(id);
+            const has = (key: string) =>
+              Object.prototype.hasOwnProperty.call(body, key);
+            return {
+              instructions: has("instructions")
+                ? body.instructions
+                : current.instructions,
+              connectors: has("connectors")
+                ? body.connectors
+                : current.connectors,
+              skills: has("skills") ? body.skills : current.skills,
+              memories: has("memories") ? body.memories : current.memories,
+              auto_capture: has("auto_capture")
+                ? body.auto_capture
+                : current.auto_capture,
+            };
+          })()
+        : body;
+    const profile = saveUserSyncProfile(id, input);
     audit(c, "oidc.user.sync_update", "success", id, {
       principal: adminActor(c),
       email: existing.email,

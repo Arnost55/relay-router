@@ -579,17 +579,35 @@ Both features were added after the §1–§7 roadmap items. Detailed guides:
   `/managed/settings`, and the Relay-hosted marketplace. See
   [account-sync.md](./account-sync.md).
 - **Profile storage and limits:** `user_sync_profiles` (SQLite + PostgreSQL;
-  `user_id` PK, `instructions`, `connectors` JSON, `skills` JSON, `updated_at`;
-  cascaded on user delete). Limits: instructions ≤3000 chars; connectors ≤100
-  with managed-MCP validation and duplicate name rejection; skills ≤50,
+  `user_id` PK, `instructions`, `connectors` JSON, `skills` JSON, `memories`
+  JSON, `auto_capture` integer, `revision` integer, `updated_at`; cascaded on
+  user delete). Limits: instructions ≤3000 chars; memories ≤100 entries × ≤500
+  chars, unique, ≤64 KB total; auto_capture boolean; connectors ≤100 with
+  managed-MCP validation and duplicate name rejection; skills ≤50,
   name `^[a-z0-9][a-z0-9-]{0,63}$`, unique, description ≤500, instructions
   ≤20,000, total ≤512 KB; NUL and prototype-pollution keys rejected.
 - **Self-service and admin:** `/account` → **Account sync** → `GET/POST
-  /account/sync` (HTML form with instructions, connectors JSON, skills JSON;
-  JSON API via `{instructions, connectors|connectors_json, skills|skills_json}`)
+  /account/sync` (HTML form with instructions, memories, auto-capture,
+  connectors JSON, skills JSON; JSON API accepts native arrays or form fields)
   requiring the local session; JSON `{ok:true, profile}`; audit
   `oidc.account_sync.update` (no content). Admin `GET/PUT/PATCH/DELETE
-  /admin/users/:id/sync`; audit `oidc.user.sync_update` (no content).
+  /admin/users/:id/sync` (`PATCH` merges omitted fields); audit
+  `oidc.user.sync_update` (no content).
+- **Bidirectional client sync:** new `account_sync` OIDC scope; provider-token
+  `PUT`/`PATCH`/`DELETE /account-sync/profile` and `POST
+  /account-sync/memories`; writes require `account_sync` (`403
+  insufficient_scope` otherwise); `PUT`/`PATCH` support `expected_revision` and
+  quoted `If-Match: "<revision>"` optimistic concurrency (`409 conflict` returns
+  `current`); every save increments `revision`; `GET` returns `ETag` and
+  supports `If-None-Match`.
+- **Automatic memory capture:** `/v1/messages` and `/v1/chat/completions`
+  requests resolved to a local user inspect the latest user message for
+  explicit `remember ...` / `memory: ...` lines (max 5 per request) and append
+  them when `auto_capture` is true; duplicates/invalid/over-limit entries are
+  skipped; memories are delivered as bullet lines in instructions/`claudeMd`/
+  `organizationInstructions`. Rule-based only (no background LLM extraction),
+  ignores assistant/tool content, never logs content, failures never break
+  inference.
 - **Relay-hosted personal marketplace:** `GET /account-sync/marketplace.json`
   (`relay-personal`, plugin `relay-skills`, `archive` source with `sha256` and
   per-plugin `installationPreference: "auto_install"`) and
@@ -617,18 +635,22 @@ Both features were added after the §1–§7 roadmap items. Detailed guides:
   `enabledPlugins["relay-skills@relay-personal"] = true`. Existing master/admin/
   client-key/OIDC-relying-party rules are unchanged; email-matched
   relying-party principals overlay instructions/connectors only.
-- **Boundaries:** no claude.ai import/API sync; no conversations/projects/chats;
-  "memories" are managed instructions rather than Anthropic's claude.ai memory
-  store; skills sync one-way Relay → client; connector OAuth sign-ins stay on
-  the device; org policy always wins conflicts; provider token in the Claude
-  Code marketplace header expires with token lifetime (managed settings refetch
-  expected); bootstrap static-token mode has no per-user identity; Desktop
-  plugin auto-install depends on Desktop version and `trustBootstrapDelivery`.
+- **Boundaries:** no claude.ai import/API sync; no conversations/projects/chats
+  sync; automatic memory capture is explicit-command-based (no background LLM
+  fact extraction); client uploads of profile/skills/memories are API-driven
+  (`account_sync` scope), not client-local scraping; connector OAuth sign-ins
+  stay on the device; org policy always wins conflicts; provider token in the
+  Claude Code marketplace header expires with token lifetime (managed settings
+  refetch expected); bootstrap static-token mode has no per-user identity;
+  Desktop plugin auto-install depends on Desktop version and
+  `trustBootstrapDelivery`.
 - **Tests:** `test/account-sync.test.ts` covers profile validation/limits,
   self-service UI/JSON, admin sync API, marketplace/archive auth and
-  determinism, Desktop/Claude Code overlays, org-policy precedence, and
-  provider-bearer validation (including `aud`/active user/enabled client);
-  desktop bootstrap tests cover `bootstrap_oidc` config and minimal snippet.
+  determinism, Desktop/Claude Code overlays, org-policy precedence,
+  provider-bearer validation (including `aud`/active user/enabled client),
+  bidirectional PUT/PATCH/DELETE/conflict/scope behavior, memory append, and
+  automatic inference capture; desktop bootstrap tests cover `bootstrap_oidc`
+  config and minimal snippet.
 
 ### Remaining boundaries (explicit)
 

@@ -418,8 +418,9 @@ configuration, storage, admin API, and security rules covered by the code.
 | `/account/2fa/setup` | `GET`/`POST` | `GET` starts enrollment (encrypted pending secret + base32 key + `otpauth://` URI); `POST {code}` enables 2FA and returns ten recovery codes once. `409 already_enabled`, `400 setup_expired`/`invalid_code`. |
 | `/account/2fa/disable` | `POST` | Disable 2FA; requires `password` (clears secret, recovery codes, challenges). |
 | `/account/2fa/recovery-codes` | `POST` | Regenerate the ten recovery codes (shown once; old codes invalidated); requires `password` and enabled 2FA. |
-| `/account/sync` | `GET`/`POST` | Relay Account Sync profile (memories/instructions, connectors, skills); requires the local session (JSON `401` or `/login` redirect). `GET` HTML/JSON, `POST` validates and saves (`400 invalid_*`, JSON `{ok:true, profile}`, audit `oidc.account_sync.update` with no content). Provider-disabled rules apply. |
-| `/account-sync/profile` | `GET` | Relay-native sync read API: requires a valid Relay OIDC Provider Bearer access/ID token for an active local user; returns `{ok:true, profile}` with `cache-control: no-store`; `401 invalid_token` without/with an invalid token. |
+| `/account/sync` | `GET`/`POST` | Relay Account Sync profile (instructions, memories, auto-capture, connectors, skills); requires the local session (JSON `401` or `/login` redirect). `GET` HTML/JSON, `POST` validates and saves (`400 invalid_*`, JSON `{ok:true, profile}`, audit `oidc.account_sync.update` with no content). Provider-disabled rules apply. |
+| `/account-sync/profile` | `GET`/`PUT`/`PATCH`/`DELETE` | Relay-native sync API: requires a valid Relay OIDC Provider Bearer access/ID token for an active local user. `GET` returns `{ok:true, profile}` with `ETag`/`cache-control: no-store` (`304` on `If-None-Match`). `PUT`/`PATCH`/`DELETE` require the `account_sync` scope (`403 insufficient_scope`); `PUT`/`PATCH` accept `expected_revision` or `If-Match` and return `409 conflict` with `current` when stale; saves bump `revision`. `401 invalid_token` otherwise. |
+| `/account-sync/memories` | `POST` | Append memories for the provider-token local user: `{text}` or `{memories:[...]}`; requires the `account_sync` scope (`403 insufficient_scope`); skips duplicates, invalid/over-limit entries, and entries past the 100 cap; returns `{ok:true, added, profile}`; `no-store`. |
 | `/account-sync/marketplace.json` | `GET` | Relay-hosted personal marketplace `relay-personal` (plugin `relay-skills`, `archive` source with `sha256` + `installationPreference: "auto_install"`) built from the authenticated user's skills. Requires a valid provider **Bearer** access/ID token (`aud` = enabled OIDC client, active local user); `401 invalid_token` otherwise; `no-store`; empty plugins when no skills. |
 | `/account-sync/plugins/<sha256>.zip` | `GET` | Deterministic (store-method, fixed timestamps, sorted) plugin archive with `.claude-plugin/plugin.json` + `skills/<name>/SKILL.md`; per-user, `<64 hex>.zip` path validated, wrong hash/no skills `404`; `Content-Type: application/zip`, `private, no-store`, `nosniff`. |
 
@@ -432,7 +433,7 @@ endpoint are unaffected.
 
 ### Scopes, claims, keys, and tokens
 
-- **Scopes:** `openid profile email groups offline_access`; `openid` required.
+- **Scopes:** `openid profile email groups offline_access account_sync`; `openid` required. `account_sync` is required for `/account-sync/*` write endpoints.
 - **Claims:** `sub` (user ID), `email`, `email_verified` (always `false`),
   `name`, `preferred_username`, `groups`, `roles` (array of role slug).
   Token payloads add `iss`, `aud` (client ID), `iat`, `exp`, `scope`,
@@ -467,7 +468,8 @@ endpoint are unaffected.
   `oidc_authorization_codes`, `oidc_refresh_tokens`, `user_sessions`,
   `oidc_provider_keys`, `password_reset_tokens`, `user_recovery_codes`,
   `two_factor_challenges`, `user_sync_profiles` (`user_id` PK, `instructions`,
-  `connectors` JSON, `skills` JSON, `updated_at`; cascaded on user delete).
+  `connectors` JSON, `skills` JSON, `memories` JSON, `auto_capture`,
+  `revision`, `updated_at`; cascaded on user delete).
   Provider config and registration policy are stored in
   `settings` (`oidc_provider_config`, `registration_policy`). Tables and the TOTP
   column migration are created automatically on both SQLite and PostgreSQL.
@@ -623,18 +625,35 @@ Admin API: `GET /admin/bootstrap-config` (safe view, endpoint, minimal local sni
 ## Account sync (per-user profile delivery)
 
 Relay local accounts (built-in OIDC Provider) can store a personal sync profile
-in `user_sync_profiles`: **memories/instructions** (≤3000 chars), **connectors**
+in `user_sync_profiles`: **instructions** (≤3000 chars), **memories** (≤100,
+≤500 chars each, ≤64 KB total), **`auto_capture`** (boolean), **connectors**
 (MCP servers, ≤100, same validation as managed MCP, org wins name conflicts),
 and **skills** (≤50, name `^[a-z0-9][a-z0-9-]{0,63}$`, unique, description
-≤500, instructions ≤20k, total ≤512 KB). Full guide:
-[account-sync.md](./account-sync.md).
+≤500, instructions ≤20k, total ≤512 KB), with a monotonic **`revision`** for
+optimistic concurrency. Full guide: [account-sync.md](./account-sync.md).
 
 - **Self-service:** `/account` → **Account sync** → `GET/POST /account/sync`
-  (HTML form with instructions, connectors JSON, skills JSON; JSON API also
-  supported) requiring a local session. JSON returns `{ok:true, profile}`.
-  Audit `oidc.account_sync.update` (no content).
-- **Admin:** `GET/PUT/PATCH/DELETE /admin/users/:id/sync`; audit
-  `oidc.user.sync_update` (no content). Unknown user → `404 not_found`.
+  (HTML form with instructions, memories, auto-capture, connectors JSON, skills
+  JSON; JSON API also supported) requiring a local session. JSON returns
+  `{ok:true, profile}` and saves increment `revision`. Audit
+  `oidc.account_sync.update` (no content).
+- **Client write API (bidirectional sync):** `GET/PUT/PATCH/DELETE
+  /account-sync/profile` and `POST /account-sync/memories` with a provider
+  Bearer token for the active local user. Writes require the `account_sync`
+  scope (`403 insufficient_scope`); `PUT`/`PATCH` support `expected_revision`
+  or quoted `If-Match: "<rev>"` and return `409 conflict` with `current` on
+  stale revisions; `GET` supports `If-None-Match`/`ETag`. Uploaded memories
+  skip duplicates and cap at 100 entries.
+- **Automatic memory capture:** inference requests via `/v1/messages` or
+  `/v1/chat/completions` authenticated as a local user (provider token or
+  email-matched external OIDC principal) inspect the latest user message for
+  explicit `remember ...` / `memory: ...` lines (max 5/request) and append them
+  to `memories` when `auto_capture` is true. Rule-based, ignores assistant/tool
+  content, never logs memory/prompt content, and never breaks inference on
+  failure.
+- **Admin:** `GET/PUT/PATCH/DELETE /admin/users/:id/sync`; `PATCH` merges
+  omitted fields; audit `oidc.user.sync_update` (no content). Unknown user →
+  `404 not_found`.
 - **Marketplace/archive:** `GET /account-sync/marketplace.json` (`relay-personal`,
   plugin `relay-skills`, `archive` source with `sha256` and per-plugin
   `auto_install`) and `GET /account-sync/plugins/<sha256>.zip` (deterministic
@@ -657,7 +676,8 @@ triggers a per-user overlay:
 | `GET /managed/settings` | Accepted without `config_delivery` (own-account token); overlays instructions (`claudeMd`), connectors (`managedMcpServers`, org wins), and — because a bearer token is present — `extraKnownMarketplaces["relay-personal"] = {source:{source:"url", url:"<origin>/account-sync/marketplace.json", headers:{Authorization:"Bearer <token>"}}, autoUpdate:true}` + `enabledPlugins["relay-skills@relay-personal"] = true`. | Unchanged: master/admin/OIDC-admin or inference key with `config_delivery: true` (else `403 permission_error`). If an OIDC relying-party principal's `email` matches an active local user, instructions/connectors are overlaid only (**no marketplace**). | n/a |
 | `GET /managed/desktop-profile` | Same as `/managed/settings` (desktop profile overlay: `organizationInstructions`, `managedMcpServers` array, `allowedPluginMarketplaces`). | Same as `/managed/settings`; email-matched users get instructions/connectors only. | n/a |
 
-Desktop overlay details: instructions append to existing
+Desktop overlay details: instructions and memories combine as instructions
+followed by `- <memory>` bullet lines, then append to existing
 `organizationInstructions` (org text first, `\n\n`, truncated to 3000) and to
 `claudeCodeSettings.claudeMd`; connectors append to `managedMcpServers` in the
 existing desktop entry shape (org names win); skills append
