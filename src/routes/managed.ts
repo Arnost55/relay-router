@@ -15,10 +15,10 @@ import {
   verifyBootstrapToken,
 } from "../desktop-bootstrap";
 import { publicOrigin } from "../oidc-login";
-import * as dbm from "../oidc-provider-db";
 import {
   applyUserSyncToClaudeCodeSettings,
   applyUserSyncToDesktopProfile,
+  getEmailMatchedLocalUserId,
   getUserSyncProfile,
   resolveProviderBearerUser,
 } from "../account-sync";
@@ -105,17 +105,14 @@ managed.get("/managed/settings", async (c) => {
   }
   const base = buildClaudeCodeManagedSettings();
   let settings = base;
-  const email = auth.oidc?.email;
-  if (email) {
-    const localUser = dbm.getUserRowByEmail(email);
-    if (localUser && localUser.status === "active") {
-      settings = applyUserSyncToClaudeCodeSettings(
-        base,
-        getUserSyncProfile(localUser.id),
-        publicOrigin(c),
-        null,
-      );
-    }
+  const matchedLocalUserId = getEmailMatchedLocalUserId(auth.oidc?.email);
+  if (matchedLocalUserId) {
+    settings = applyUserSyncToClaudeCodeSettings(
+      base,
+      getUserSyncProfile(matchedLocalUserId),
+      publicOrigin(c),
+      null,
+    );
   }
   return respondWithEtag(c, { settings });
 });
@@ -141,16 +138,13 @@ managed.get("/managed/desktop-profile", async (c) => {
   }
   const base = buildDesktopManagedProfile();
   let profile = base;
-  const email = auth.oidc?.email;
-  if (email) {
-    const localUser = dbm.getUserRowByEmail(email);
-    if (localUser && localUser.status === "active") {
-      profile = applyUserSyncToDesktopProfile(
-        base,
-        getUserSyncProfile(localUser.id),
-        publicOrigin(c),
-      );
-    }
+  const matchedLocalUserId = getEmailMatchedLocalUserId(auth.oidc?.email);
+  if (matchedLocalUserId) {
+    profile = applyUserSyncToDesktopProfile(
+      base,
+      getUserSyncProfile(matchedLocalUserId),
+      publicOrigin(c),
+    );
   }
   return respondWithEtag(c, { profile });
 });
@@ -174,7 +168,12 @@ managed.get("/desktop/bootstrap", async (c) => {
   // the local user whose sync profile is overlaid onto the managed profile.
   const providerUser = await resolveProviderBearerUser(c);
   if (providerUser) authorized = true;
-  if (!authorized && config.require_token) {
+  // require_token=false may expose token-less profiles, but never a static
+  // inference credential. Static bootstrap still requires token/admin auth.
+  if (!authorized && !config.require_token && config.credential_kind !== "static") {
+    authorized = true;
+  }
+  if (!authorized) {
     const auth = await authenticate(c);
     authorized = !!auth && auth.scope === "admin";
   }

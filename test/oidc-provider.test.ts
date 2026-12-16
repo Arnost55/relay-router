@@ -1696,6 +1696,17 @@ describe("OIDC authorization code + PKCE + refresh flow", () => {
     });
     expect(familyAfterReuse.status).toBe(400);
     expect(((await familyAfterReuse.json()) as any).error).toBe("invalid_grant");
+
+    // UserInfo rejects an access token whose audience/client is disabled.
+    const disabledClient = await adminPatch(
+      `/admin/oidc-clients/${client.client.id}`,
+      { enabled: false },
+    );
+    expect(disabledClient.status).toBe(200);
+    const userinfoDisabledClient = await app.request("/oauth/userinfo", {
+      headers: { authorization: `Bearer ${refreshed.access_token}` },
+    });
+    expect(userinfoDisabledClient.status).toBe(401);
   });
 
   test("confidential client basic auth and public client (no secret) both work", async () => {

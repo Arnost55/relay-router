@@ -755,7 +755,6 @@ export function saveDesktopBootstrapConfig(
 
 export function verifyBootstrapToken(headerValue: string | undefined): boolean {
   const config = getDesktopBootstrapConfig();
-  if (!config.require_token) return true;
   if (!config.token_encrypted) return false;
   if (typeof headerValue !== "string" || !headerValue) return false;
   const stored = decryptSecret(config.token_encrypted);

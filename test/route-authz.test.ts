@@ -325,4 +325,24 @@ describe("GET /desktop/bootstrap authorization", () => {
     const profile = (await res.json()) as any;
     expect(profile.inferenceProvider).toBe("gateway");
   });
+
+  test("require_token=false never exposes a static credential anonymously", async () => {
+    const key = makeKey({ name: "bootstrap static" });
+    saveDesktopBootstrapConfig({
+      base_url: origin,
+      models: ["claude-opus-4-6"],
+      credential_kind: "static",
+      api_key: key.secret,
+      require_token: false,
+    });
+    const anon = await app.request("/desktop/bootstrap");
+    expect(anon.status).toBe(401);
+
+    const withMaster = await app.request("/desktop/bootstrap", {
+      headers: master,
+    });
+    expect(withMaster.status).toBe(200);
+    const profile = (await withMaster.json()) as any;
+    expect(profile.inferenceGatewayApiKey).toBe(key.secret);
+  });
 });

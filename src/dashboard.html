@@ -3198,7 +3198,7 @@ function logRowHtml(l) {
   '</tr>';
 }
 function emptyLogsRow(message) {
-  return '<tr><td colspan="10"><div class="empty">' + message + '</div></td></tr>';
+  return '<tr><td colspan="10"><div class="empty">' + esc(String(message)) + '</div></td></tr>';
 }
 function renderLogRows(tbody, logs, compact = false) {
   if (!logs.length) {

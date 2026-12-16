@@ -110,9 +110,12 @@ import {
   verifyBootstrapToken,
 } from "../desktop-bootstrap";
 import { clientIp, isSecureCookieEnabled } from "../middleware";
+import { bodyLimitMiddleware, MAX_ADMIN_BODY_BYTES } from "../body-limit";
 import type { Provider, RequestLog } from "../types";
 
 export const admin = new Hono();
+
+admin.use("*", bodyLimitMiddleware(MAX_ADMIN_BODY_BYTES));
 
 /* -------------------------------------------------------------------------- */
 /* Logout + public auth metadata                                              */
@@ -1367,7 +1370,9 @@ admin.post("/bootstrap-config/test", async (c) => {
   }
   if (!config.require_token) {
     warnings.push(
-      "bootstrap token requirement is disabled (require_token=false) — anyone who can reach the endpoint can fetch the profile",
+      config.credential_kind === "static"
+        ? "bootstrap token requirement is disabled (require_token=false) — static credentials still require token or admin authentication"
+        : "bootstrap token requirement is disabled (require_token=false) — anyone who can reach the endpoint can fetch the profile",
     );
   }
   if (config.require_token && !config.token_encrypted) {
@@ -1376,9 +1381,9 @@ admin.post("/bootstrap-config/test", async (c) => {
     );
   }
 
-  const tokenAccepted = config.require_token
-    ? verifyBootstrapToken(token)
-    : true;
+  const openAllowed =
+    !config.require_token && config.credential_kind !== "static";
+  const tokenAccepted = verifyBootstrapToken(token) || openAllowed;
   if (!tokenAccepted) {
     return c.json({
       ok: false,

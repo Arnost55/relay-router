@@ -17,6 +17,11 @@ import { publicOrigin } from "../oidc-login";
 import { resolveOidcAccess } from "../policies";
 import { insertAudit, resolveDashboardSession } from "../store";
 import { clientIp } from "../middleware";
+import {
+  bodyLimitMiddleware,
+  MAX_OAUTH_BODY_BYTES,
+  readRequestTextLimited,
+} from "../body-limit";
 import { takeToken } from "../limits";
 import {
   exchangeProviderAuthorizationCode,
@@ -31,6 +36,8 @@ type Dict = Record<string, unknown>;
 
 export const oauth = new Hono();
 
+oauth.use("*", bodyLimitMiddleware(MAX_OAUTH_BODY_BYTES));
+
 /** Unauthenticated device-authorization requests allowed per IP per minute. */
 const DEVICE_AUTHORIZATION_LIMIT = 30;
 
@@ -44,15 +51,15 @@ const TOKEN_LIMIT_PER_MINUTE = 120;
 async function readParams(c: any): Promise<Record<string, string>> {
   const contentType = c.req.header("content-type") || "";
   try {
+    const text = await readRequestTextLimited(c, MAX_OAUTH_BODY_BYTES);
     if (contentType.includes("application/json")) {
-      const body = (await c.req.json()) as Dict;
+      const body = (text.trim() ? JSON.parse(text) : {}) as Dict;
       const out: Record<string, string> = {};
       for (const [key, value] of Object.entries(body || {})) {
         if (typeof value === "string") out[key] = value;
       }
       return out;
     }
-    const text = await c.req.text();
     const form = new URLSearchParams(text);
     const out: Record<string, string> = {};
     form.forEach((value, key) => {

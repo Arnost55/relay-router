@@ -13,6 +13,7 @@
 
 import { createHash } from "node:crypto";
 import type { Context } from "hono";
+import { config } from "./config";
 import { db } from "./db";
 import * as dbm from "./oidc-provider-db";
 import {
@@ -917,7 +918,23 @@ export interface ProviderBearerUser {
   view: dbm.UserView;
   token: string;
   scopes: string[];
+  tokenUse: "access" | "id";
   canWrite: boolean;
+}
+
+/**
+ * Opt-in email matching between an external OIDC relying-party principal and
+ * a local Relay account. Disabled by default because external IdP email
+ * ownership is not guaranteed; enable with ACCOUNT_SYNC_EMAIL_MATCH=1 only
+ * when the external IdP is trusted to verify emails.
+ */
+export function getEmailMatchedLocalUserId(
+  email: string | null | undefined,
+): string | null {
+  if (!config.accountSyncEmailMatch) return null;
+  if (!email) return null;
+  const user = dbm.getUserRowByEmail(email);
+  return user && user.status === "active" ? user.id : null;
 }
 
 /** Extract a Bearer token from the Authorization header (never x-api-key). */
@@ -965,7 +982,8 @@ export async function resolveProviderBearerUser(
       view: dbm.toUserView(user),
       token,
       scopes,
-      canWrite: scopes.includes("account_sync"),
+      tokenUse,
+      canWrite: tokenUse === "access" && scopes.includes("account_sync"),
     };
   } catch {
     return null;

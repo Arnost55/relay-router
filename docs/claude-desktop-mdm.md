@@ -249,8 +249,11 @@ When set, the generated minimal local snippet prefers `bootstrapOidc` and
   accepted**, even if it has `config_delivery`. If `require_token` is true but no
   token is stored, static-token auth fails (`401`), though a valid provider
   Bearer token still succeeds for its own user.
-- `require_token: false`: the endpoint is open to anyone who can reach it. Only
-  use this on a network-isolated listener; **Test as device** warns about it.
+- `require_token: false`: token-less fetches are allowed for non-static profiles
+  (interactive/helper-script/external-idp). **Static credential profiles still
+  require the bootstrap token or an admin credential**, so an inference key is
+  never exposed anonymously. Only use open mode on a network-isolated listener;
+  **Test as device** warns about it.
 - The static `X-Relay-Bootstrap-Token` and admin paths always return the
   **global** managed profile with no per-user overlay. A provider Bearer token
   overlays that user's account sync profile (instructions, connectors, skills

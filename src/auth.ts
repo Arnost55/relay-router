@@ -9,8 +9,10 @@ import {
   resolveLocalUserAdminSession,
   USER_SESSION_COOKIE_NAME,
 } from "./oidc-provider";
-import { resolveProviderBearerUser } from "./account-sync";
-import { getUserRowByEmail } from "./oidc-provider-db";
+import {
+  getEmailMatchedLocalUserId,
+  resolveProviderBearerUser,
+} from "./account-sync";
 
 const SESSION_COOKIE = "rc_session";
 
@@ -61,9 +63,7 @@ async function authenticateOidc(token: string): Promise<ResolvedAuth | null> {
     const verified = await verifyOidcToken(token);
     const access = resolveOidcAccess(verified.groups, verified.email);
     const subject = verified.subject;
-    const localUser = verified.email
-      ? getUserRowByEmail(verified.email)
-      : null;
+    const localUserId = getEmailMatchedLocalUserId(verified.email);
     return {
       id: `oidc:${subject}`,
       name:
@@ -84,9 +84,7 @@ async function authenticateOidc(token: string): Promise<ResolvedAuth | null> {
         groups: verified.groups,
       },
       oidcPolicy: access.policy ?? undefined,
-      ...(localUser && localUser.status === "active"
-        ? { localUserId: localUser.id }
-        : {}),
+      ...(localUserId ? { localUserId } : {}),
     };
   } catch {
     return null;
@@ -97,19 +95,23 @@ async function authenticateProviderToken(c: Context): Promise<ResolvedAuth | nul
   const provider = await resolveProviderBearerUser(c);
   if (!provider) return null;
   const access = resolveOidcAccess(provider.view.groups, provider.view.email);
+  // Local accounts get admin only from their local Relay role, and only with
+  // an access token. Relying-party OIDC policies still govern model access.
+  const isLocalAdmin =
+    provider.tokenUse === "access" && provider.view.admin === true;
   return {
     id: `local:${provider.user.id}`,
     name:
       provider.view.display_name ||
       provider.view.username ||
       provider.view.email,
-    scope: access.admin ? "admin" : "inference",
+    scope: isLocalAdmin ? "admin" : "inference",
     allowedModels: access.allowedModels,
     deniedModels: access.deniedModels,
     isMaster: false,
     budgetUsd: access.budgetUsd,
     budgetPeriod: access.budgetPeriod,
-    configDelivery: !!access.admin,
+    configDelivery: isLocalAdmin,
     oidc: {
       sub: provider.user.id,
       email: provider.user.email,

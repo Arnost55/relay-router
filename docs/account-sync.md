@@ -120,10 +120,11 @@ user ID, email, IP; **no profile content**).
 ## Relay-native sync API (client-authenticated)
 
 Clients can read and write the local user's profile directly with a Relay OIDC
-Provider **Bearer** access or ID token (`Authorization: Bearer <token>`). This
-makes sync **bidirectional**: clients upload profile changes, and Relay serves
-them back through `/account-sync/profile` and the managed-config delivery
-surfaces.
+Provider **Bearer** token (`Authorization: Bearer <token>`). Reads accept an
+access or ID token; **writes require an access token** (ID tokens are front-channel
+artifacts and never authorize writes). This makes sync **bidirectional**:
+clients upload profile changes, and Relay serves them back through
+`/account-sync/profile` and the managed-config delivery surfaces.
 
 | Endpoint | Method | Behavior |
 | --- | --- | --- |
@@ -176,9 +177,10 @@ written to audit events or logs.
 ## Automatic memory capture
 
 When a Relay inference request is authenticated as a local Relay user (a Relay
-OIDC Provider Bearer token, or an external OIDC relying-party principal whose
-email matches an active local user), Relay inspects the **latest user message**
-for explicit memory commands and appends them to that user's `memories`:
+OIDC Provider Bearer token, or, when `ACCOUNT_SYNC_EMAIL_MATCH=1` is set, an
+external OIDC relying-party principal whose email matches an active local user),
+Relay inspects the **latest user message** for explicit memory commands and
+appends them to that user's `memories`:
 
 - Recognized anchors (case-insensitive, one per line): `remember that ...`,
   `remember: ...`, `remember - ...`, `remember ...` (excluding questions and
@@ -235,8 +237,8 @@ whose `aud` matches an **enabled** registered OIDC client. Only the
 `Cache-Control: no-store`; missing or invalid tokens return
 `401 {"error":"invalid_token","error_description":"A valid Relay provider bearer token is required"}`.
 Write endpoints (`PUT`/`PATCH`/`DELETE /account-sync/profile`,
-`POST /account-sync/memories`) additionally require the token's `scope` to
-include `account_sync`; otherwise they return `403` with
+`POST /account-sync/memories`) require an **access** token whose `scope`
+includes `account_sync`; ID tokens and tokens without the scope return `403` with
 `www-authenticate: Bearer error="insufficient_scope", scope="account_sync"` and
 `{"ok":false,"error":{"code":"insufficient_scope",...}}`. Each user can only
 read/write their own profile and fetch their own marketplace/archive.
@@ -369,11 +371,13 @@ profile for the authenticated local user:
   - `enabledPlugins["relay-skills@relay-personal"] = true` (if not already set).
 - **Existing credential rules are unchanged:** master key, admin-scope client
   key, or an inference client key with `config_delivery: true` (plain inference
-  keys get `403 permission_error`). For these non-provider credentials, if the
-  authenticated OIDC relying-party principal has an email matching an active
-  local user, Relay overlays that user's **instructions/memories and connectors
-  only** (no marketplace, because there is no provider Bearer token to put in
-  the marketplace headers). In that case the profile is keyed by email matching.
+  keys get `403 permission_error`). For these non-provider credentials, if
+  `ACCOUNT_SYNC_EMAIL_MATCH=1` is set and the authenticated OIDC relying-party
+  principal has an email matching an active local user, Relay overlays that
+  user's **instructions/memories and connectors only** (no marketplace, because
+  there is no provider Bearer token to put in the marketplace headers). Email
+  matching is **off by default** because relying-party email ownership is not
+  guaranteed; enable it only when the external IdP verifies emails.
 - Overlay details: `claudeMd` gets the combined instructions + memory bullets
   appended; `managedMcpServers`
   (object keyed by server name) gets connector entries via the Claude Code MCP
@@ -483,10 +487,12 @@ Deleting a local user cascades and removes their sync profile.
 - **Provider token lifetime in Claude Code marketplace headers** is the access
   token's lifetime; managed settings must be refetched with a fresh token when
   it expires.
-- **External-idp/email-matching path:** users matched by OIDC email get
+- **External-idp/email-matching path:** disabled by default. With
+  `ACCOUNT_SYNC_EMAIL_MATCH=1`, users matched by OIDC email get
   instructions/connectors only (no marketplace) unless they authenticate with a
   Relay provider Bearer token. Email matching uses the relying-party principal's
-  `email` claim and an active local user with that email.
+  `email` claim and an active local user with that email; only enable it when the
+  external IdP is trusted to verify email ownership.
 - **Bootstrap static-token mode has no per-user identity** and returns the
   global profile.
 - **Claude Desktop plugin behavior depends on the Desktop version and

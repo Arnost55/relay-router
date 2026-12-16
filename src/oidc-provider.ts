@@ -1096,6 +1096,22 @@ export async function getUserInfoForAccessToken(
       "token is not an access token",
     );
   }
+  const aud = typeof payload.aud === "string" ? payload.aud : "";
+  if (!aud) {
+    throw new ProviderTokenError(
+      401,
+      "invalid_token",
+      "token missing audience",
+    );
+  }
+  const client = dbm.getClientRowByClientId(aud);
+  if (!client || !client.enabled) {
+    throw new ProviderTokenError(
+      401,
+      "invalid_token",
+      "token audience is not an enabled client",
+    );
+  }
   const sub = typeof payload.sub === "string" ? payload.sub : "";
   if (!sub) {
     throw new ProviderTokenError(401, "invalid_token", "token missing subject");

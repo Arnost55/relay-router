@@ -1228,11 +1228,27 @@ describe("bidirectional account sync and automatic memory capture", () => {
     expect(denied.headers.get("www-authenticate")).toContain("account_sync");
     expect(((await denied.json()) as any).error.code).toBe("insufficient_scope");
 
-    const { accessToken } = await obtainProviderTokens(
+    const { accessToken, idToken } = await obtainProviderTokens(
       "sync-write@example.com",
       "password123",
       "sync-write",
       "openid profile email account_sync",
+    );
+
+    // ID tokens can read their own profile but never authorize writes.
+    const idRead = await app.request("/account-sync/profile", {
+      headers: { authorization: `Bearer ${idToken}` },
+    });
+    expect(idRead.status).toBe(200);
+    const idWrite = await jsonReq(
+      "/account-sync/profile",
+      "PUT",
+      { instructions: "id token write must fail" },
+      { authorization: `Bearer ${idToken}` },
+    );
+    expect(idWrite.status).toBe(403);
+    expect(((await idWrite.json()) as any).error.code).toBe(
+      "insufficient_scope",
     );
 
     const put = await jsonReq(
@@ -1363,6 +1379,80 @@ describe("bidirectional account sync and automatic memory capture", () => {
       revision: 0,
       updated_at: null,
     });
+  });
+
+  test("provider tokens get admin only from the local role and access tokens", async () => {
+    setOidcPolicies([
+      {
+        name: "external-admins",
+        email_domains: ["example.com"],
+        allowed_models: ["*"],
+        admin: true,
+      },
+    ]);
+    const { user } = await createUserAndLogin("provider-admin-check@example.com");
+    const { accessToken, idToken } = await obtainProviderTokens(
+      "provider-admin-check@example.com",
+      "password123",
+      "provider-admin-check",
+      "openid profile email account_sync",
+    );
+
+    // A matching relying-party policy with admin:true must not elevate the
+    // local member account through its provider bearer token.
+    const policyOnly = await app.request("/admin/users", {
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    expect(policyOnly.status).toBe(401);
+
+    // Admin now comes from the local Relay role.
+    const promote = await jsonReq(
+      `/admin/users/${user.id}`,
+      "PATCH",
+      { role_id: "role_admin" },
+      master,
+    );
+    expect(promote.status).toBe(200);
+    const localAdmin = await app.request("/admin/users", {
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    expect(localAdmin.status).toBe(200);
+
+    // ID tokens never grant admin even for a local admin account.
+    const idAsAdmin = await app.request("/admin/users", {
+      headers: { authorization: `Bearer ${idToken}` },
+    });
+    expect(idAsAdmin.status).toBe(401);
+  });
+
+  test("email-matched local profiles are opt-in only", async () => {
+    const { config } = await import("../src/config");
+    const { user } = await createUserAndLogin("email-match@example.com");
+    const previous = config.accountSyncEmailMatch;
+    try {
+      config.accountSyncEmailMatch = false;
+      expect(sync.getEmailMatchedLocalUserId("email-match@example.com")).toBeNull();
+      config.accountSyncEmailMatch = true;
+      expect(sync.getEmailMatchedLocalUserId("email-match@example.com")).toBe(
+        user.id,
+      );
+      expect(sync.getEmailMatchedLocalUserId("missing@example.com")).toBeNull();
+    } finally {
+      config.accountSyncEmailMatch = previous;
+    }
+  });
+
+  test("rejects oversized OIDC request bodies", async () => {
+    const res = await app.request("/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        email: "a@example.com",
+        password: "x".repeat(4 * 1024 * 1024 + 1),
+      }),
+    });
+    expect(res.status).toBe(413);
+    expect(((await res.json()) as any).error.code).toBe("payload_too_large");
   });
 
   test("captures memories automatically on local-user inference requests", async () => {

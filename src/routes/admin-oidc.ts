@@ -13,6 +13,11 @@ import * as prov from "../oidc-provider";
 import { hashPassword, randomBytes, randomToken, sha256Hex } from "../oidc-provider-crypto";
 import { publicOrigin } from "../oidc-login";
 import { clientIp } from "../middleware";
+import {
+  bodyLimitMiddleware,
+  MAX_ADMIN_BODY_BYTES,
+  readJsonObjectLimited,
+} from "../body-limit";
 import { insertAudit } from "../store";
 import {
   deleteUserSyncProfile,
@@ -23,6 +28,7 @@ import {
 
 export const adminOidc = new Hono();
 
+adminOidc.use("*", bodyLimitMiddleware(MAX_ADMIN_BODY_BYTES));
 adminOidc.use("*", adminAuth);
 
 /* -------------------------------------------------------------------------- */
@@ -42,10 +48,7 @@ async function readJson(
   c: Context,
 ): Promise<Record<string, unknown> | null> {
   try {
-    const body = await c.req.json();
-    if (body && typeof body === "object" && !Array.isArray(body)) {
-      return body as Record<string, unknown>;
-    }
+    return await readJsonObjectLimited(c, MAX_ADMIN_BODY_BYTES);
   } catch {
     /* ignore */
   }

@@ -9,6 +9,7 @@ import {
 import { pruneRateLimits } from "./limits";
 import { renderMetrics } from "./metrics";
 import { corsMiddleware, securityHeaders } from "./middleware";
+import { bodyLimitMiddleware, MAX_ADMIN_BODY_BYTES } from "./body-limit";
 import { otelMiddleware, shutdownOtel } from "./otel";
 import { v1 } from "./routes/v1";
 import { openai } from "./routes/openai";
@@ -39,6 +40,7 @@ app.use("*", async (c, next) => {
 app.use("*", otelMiddleware);
 app.use("*", securityHeaders);
 app.use("*", corsMiddleware);
+app.use("/admin/*", bodyLimitMiddleware(MAX_ADMIN_BODY_BYTES));
 
 app.get("/health", (c) =>
   c.json({

@@ -58,6 +58,12 @@ export const config = {
   version: "1.0.0",
   // Governance / safety limits
   maxBodyBytes: numEnv("MAX_BODY_BYTES", 10 * 1024 * 1024),
+  // Opt-in: overlay a local user's sync profile when an external OIDC
+  // relying-party principal has the same (unverified) email address.
+  accountSyncEmailMatch:
+    ["1", "true", "yes"].includes(
+      (process.env.ACCOUNT_SYNC_EMAIL_MATCH || "").trim().toLowerCase(),
+    ),
   maxMessages: numEnv("MAX_MESSAGES", 1000),
   upstreamTimeoutMs: numEnv("UPSTREAM_TIMEOUT_MS", 120_000),
   // Maximum residual bytes buffered while waiting for an SSE delimiter.

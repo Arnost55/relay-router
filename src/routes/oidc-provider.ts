@@ -55,6 +55,11 @@ import {
   type ProviderBearerUser,
 } from "../account-sync";
 import { clientIp, isSecureCookieEnabled } from "../middleware";
+import {
+  bodyLimitMiddleware,
+  MAX_PUBLIC_JSON_BYTES,
+  readRequestTextLimited,
+} from "../body-limit";
 import { takeToken } from "../limits";
 import {
   insertAudit,
@@ -62,6 +67,8 @@ import {
 } from "../store";
 
 export const oidcProvider = new Hono();
+
+oidcProvider.use("*", bodyLimitMiddleware(MAX_PUBLIC_JSON_BYTES));
 
 const LOGIN_LIMIT_PER_MINUTE = 30;
 const REGISTER_LIMIT_PER_MINUTE = 10;
@@ -80,8 +87,10 @@ const PASSWORD_RESET_TTL_MINUTES = 30;
 async function readBody(c: Context): Promise<Record<string, unknown>> {
   const contentType = (c.req.header("content-type") || "").toLowerCase();
   try {
+    const text = await readRequestTextLimited(c, MAX_PUBLIC_JSON_BYTES);
     if (contentType.includes("application/json")) {
-      const parsed = await c.req.json();
+      if (!text.trim()) return {};
+      const parsed = JSON.parse(text) as unknown;
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         return parsed as Record<string, unknown>;
       }
@@ -92,7 +101,6 @@ async function readBody(c: Context): Promise<Record<string, unknown>> {
       contentType.includes("multipart/form-data") ||
       contentType === ""
     ) {
-      const text = await c.req.text();
       const out: Record<string, unknown> = {};
       new URLSearchParams(text).forEach((value, key) => {
         out[key] = value;
