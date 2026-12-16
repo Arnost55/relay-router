@@ -1,7 +1,7 @@
 {
-  "name": "relay-apply-desktop-config",
+  "name": "@arnost55/relay-router",
   "version": "0.1.0",
-  "description": "Relay Claude Desktop 3P config applier - apply a Relay setup bundle to Claude Desktop from the command line.",
+  "description": "Lightweight LLM router & gateway with an Anthropic-compatible API and a dark monochrome dashboard.",
   "type": "module",
   "module": "src/index.ts",
   "license": "MIT",
@@ -9,10 +9,15 @@
     "type": "git",
     "url": "git+https://github.com/Arnost55/relay-router.git"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "bin": {
+    "relay-router": "src/index.ts",
     "relay-apply-desktop-config": "scripts/apply-desktop-config.mjs"
   },
   "files": [
+    "src",
     "scripts/apply-desktop-config.mjs"
   ],
   "scripts": {

@@ -1,3 +1,4 @@
+#!/usr/bin/env bun
 import { Hono } from "hono";
 import { config } from "./config";
 import { db } from "./db";
