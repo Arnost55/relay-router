@@ -37,8 +37,16 @@ jobs:
       - name: Typecheck backup/perf tests and scripts
         run: bunx tsc --noEmit -p tsconfig.tests.json
 
+      - name: Lint
+        run: bun run lint
+
+      # The dashboard is a single build-less HTML file; this parses its inline
+      # <script> blocks so a syntax error can't ship unnoticed.
+      - name: Check dashboard scripts
+        run: bun run check:dashboard
+
       - name: Test
-        run: bun test --parallel=1
+        run: bun test --parallel=1 --coverage --coverage-reporter=text
 
   docker:
     name: Build and smoke-test image

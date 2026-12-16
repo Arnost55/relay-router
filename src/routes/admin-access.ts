@@ -59,7 +59,7 @@ adminAccess.post("/model-map", async (c) => {
   }
 });
 
-function validateModelString(value: unknown, label: string): string | null {
+function validateModelString(value: unknown, _label: string): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (!trimmed) return null;

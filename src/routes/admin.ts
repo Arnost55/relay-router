@@ -525,7 +525,10 @@ async function readProviderInput(c: any): Promise<ProviderInput | null> {
     const body = (await c.req.json()) as Record<string, unknown>;
     const input: ProviderInput = {};
     if (typeof body.name === "string") input.name = body.name;
-    if (typeof body.type === "string") input.type = body.type as Provider["type"];
+    if (typeof body.type === "string") {
+      if (!PROVIDER_TYPES.includes(body.type as Provider["type"])) return null;
+      input.type = body.type as Provider["type"];
+    }
     if (typeof body.base_url === "string") input.base_url = body.base_url;
     // Only overwrite the key when the client actually sends one.
     if (typeof body.api_key === "string" && body.api_key.trim() !== "") {

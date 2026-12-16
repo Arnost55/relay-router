@@ -1,4 +1,5 @@
 import { db } from "./db";
+import { timingSafeEqualString } from "./constant-time";
 
 export type KeyScope = "inference" | "admin";
 
@@ -66,15 +67,6 @@ export interface PublicApiKey {
 
 function hashSecret(secret: string): string {
   return new Bun.CryptoHasher("sha256").update(secret).digest("hex");
-}
-
-function safeEqual(a: string, b: string): boolean {
-  const len = Math.max(a.length, b.length);
-  let diff = a.length ^ b.length;
-  for (let i = 0; i < len; i++) {
-    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
-  }
-  return diff === 0;
 }
 
 function parseModels(raw: string): string[] {
@@ -363,7 +355,7 @@ export function resolveApiKey(secret: string): ResolvedAuth | null {
   const rows = entry.rows;
 
   const presented = hashSecret(secret);
-  const row = rows.find((r) => safeEqual(r.hash, presented));
+  const row = rows.find((r) => timingSafeEqualString(r.hash, presented));
   if (!row) return null;
   if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) {
     return null;

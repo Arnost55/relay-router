@@ -31,7 +31,7 @@ export function setRequestClassModels(
   const clean: Record<string, string> = {};
   for (const [key, value] of Object.entries(input ?? {})) {
     const name = key.trim().toLowerCase();
-    if (!name) continue;
+    if (!REQUEST_CLASSES.includes(name as RequestClass)) continue;
     if (typeof value === "string" && value.trim()) {
       clean[name] = value.trim();
     }

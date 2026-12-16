@@ -13,12 +13,17 @@
     "start": "bun run src/index.ts",
     "apply-desktop-config": "bun scripts/apply-desktop-config.mjs",
     "typecheck": "tsc --noEmit",
+    "lint": "biome lint src scripts test",
+    "lint:fix": "biome lint --write src scripts test",
+    "format": "biome format --write src scripts test",
+    "check:dashboard": "bun scripts/check-dashboard.mjs",
     "test": "bun test --parallel=1"
   },
   "dependencies": {
     "hono": "^4.9.7"
   },
   "devDependencies": {
+    "@biomejs/biome": "1.9.4",
     "@types/bun": "latest",
     "typescript": "^5.9.2"
   },

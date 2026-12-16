@@ -54,6 +54,9 @@ function createSqliteDb(dbPath: string): DbFacade {
   sqlite.exec("PRAGMA journal_mode = WAL;");
   sqlite.exec("PRAGMA synchronous = NORMAL;");
   sqlite.exec("PRAGMA busy_timeout = 5000;");
+  // Enforce declared FK constraints (schema currently declares none, so this is
+  // forward-looking for new tables; it does not change existing behavior).
+  sqlite.exec("PRAGMA foreign_keys = ON;");
   // Bounded-but-useful memory/IO settings.
   sqlite.exec("PRAGMA cache_size = -16384;"); // 16 MB page cache
   sqlite.exec("PRAGMA temp_store = MEMORY;");
@@ -330,5 +333,3 @@ export const db: DbFacade = config.databaseUrl
   ? createPostgresDb(config.databaseUrl)
   : createSqliteDb(config.dbPath);
 
-/* Kept for callers that only need to know the active datastore. */
-export const dbDialect: DbDialect = db.dialect;

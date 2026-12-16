@@ -9,7 +9,8 @@ import {
 import { pruneRateLimits } from "./limits";
 import { renderMetrics } from "./metrics";
 import { corsMiddleware, securityHeaders } from "./middleware";
-import { bodyLimitMiddleware, MAX_ADMIN_BODY_BYTES } from "./body-limit";
+import { bodyLimitMiddleware, MAX_ADMIN_BODY_BYTES, MAX_PUBLIC_JSON_BYTES } from "./body-limit";
+import { timingSafeEqualString } from "./constant-time";
 import { otelMiddleware, shutdownOtel } from "./otel";
 import { v1 } from "./routes/v1";
 import { openai } from "./routes/openai";
@@ -41,6 +42,7 @@ app.use("*", otelMiddleware);
 app.use("*", securityHeaders);
 app.use("*", corsMiddleware);
 app.use("/admin/*", bodyLimitMiddleware(MAX_ADMIN_BODY_BYTES));
+app.use("/v1/*", bodyLimitMiddleware(MAX_PUBLIC_JSON_BYTES));
 
 app.get("/health", (c) =>
   c.json({
@@ -88,7 +90,10 @@ app.get("/metrics", (c) => {
     const header = c.req.header("x-metrics-token");
     const match = /^Bearer\s+(.+)$/i.exec(c.req.header("authorization") || "");
     const bearer = match?.[1]?.trim();
-    if (header !== config.metricsToken && bearer !== config.metricsToken) {
+    if (
+      !timingSafeEqualString(header ?? "", config.metricsToken) &&
+      !timingSafeEqualString(bearer ?? "", config.metricsToken)
+    ) {
       return c.text("unauthorized", 401);
     }
   }
@@ -125,7 +130,14 @@ app.notFound((c) => {
 app.onError((err, c) => {
   console.error("[router] unhandled error:", err);
   return c.json(
-    { type: "error", error: { type: "api_error", message: err.message } },
+    {
+      type: "error",
+      error: {
+        type: "api_error",
+        message: "internal server error",
+        ...(c.get("requestId") ? { request_id: c.get("requestId") } : {}),
+      },
+    },
     500,
   );
 });
@@ -242,3 +254,13 @@ async function shutdown(signal: string): Promise<void> {
 
 process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
+
+// A stray rejection or exception should be visible, not fatal. The request
+// path already catches its own errors; these guard background tasks (maintenance,
+// OTel flushes, stream pumps) so one bad promise cannot silently kill the process.
+process.on("unhandledRejection", (reason) => {
+  console.error("[router] unhandled rejection:", reason);
+});
+process.on("uncaughtException", (err) => {
+  console.error("[router] uncaught exception:", err);
+});

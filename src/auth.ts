@@ -13,18 +13,9 @@ import {
   getEmailMatchedLocalUserId,
   resolveProviderBearerUser,
 } from "./account-sync";
+import { timingSafeEqualString } from "./constant-time";
 
 const SESSION_COOKIE = "rc_session";
-
-/** Constant-time-ish string comparison to avoid trivially leaking key length/prefix. */
-function safeEqual(a: string, b: string): boolean {
-  const len = Math.max(a.length, b.length);
-  let diff = a.length ^ b.length;
-  for (let i = 0; i < len; i++) {
-    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
-  }
-  return diff === 0;
-}
 
 export function bearerToken(header: string | undefined): string | null {
   if (!header) return null;
@@ -40,7 +31,7 @@ export function presentedKey(c: Context): string | null {
 }
 
 export function isValidMasterKey(key: string | null): boolean {
-  return !!key && safeEqual(key, config.masterKey);
+  return !!key && timingSafeEqualString(key, config.masterKey);
 }
 
 export const SESSION_COOKIE_NAME = SESSION_COOKIE;

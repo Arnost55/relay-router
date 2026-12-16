@@ -81,7 +81,3 @@ export function estimateTokens(body: Dict): number {
   const overhead = (body?.messages?.length ?? 0) * 4 + 8;
   return Math.max(0, Math.ceil(acc.chars / 4) + Math.ceil(acc.extra) + overhead);
 }
-
-export function estimateOutputTokens(text: string): number {
-  return Math.max(0, Math.ceil(String(text ?? "").length / 4));
-}

@@ -644,7 +644,6 @@ export async function verifyOidcToken(
       if (Date.now() - last < JWKS_REFETCH_COOLDOWN_MS) break;
       forceRefetchAt.set(discovery.jwks_uri, Date.now());
       jwks = await getJwks(discovery.jwks_uri, true);
-      continue;
     }
   }
   if (!verified) {

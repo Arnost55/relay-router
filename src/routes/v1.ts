@@ -230,7 +230,13 @@ v1.post("/messages/count_tokens", async (c) => {
   try {
     body = (await c.req.json()) as Dict;
   } catch {
-    return c.json({ input_tokens: 0 });
+    return c.json(
+      {
+        type: "error",
+        error: { type: "invalid_request_error", message: "invalid JSON body" },
+      },
+      400,
+    );
   }
   const limited = await rateLimited(c);
   if (limited) return limited;

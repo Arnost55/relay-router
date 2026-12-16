@@ -236,8 +236,11 @@ Reality check: **the Gateway panel does not define tools/MCP**. The gateway only
 
 ## 7. Hardening, operations & onboarding (implemented)
 
-Everything in this section is implemented in `src/` and covered by the test
+Everything in this section is implemented in `src/` and exercised by the test
 suite (`bun test --parallel=1`; shared SQLite means the suites run serially).
+Coverage is broad but not exhaustive: the dashboard HTML, server wiring in
+`src/index.ts`, and the PostgreSQL worker are checked indirectly rather than by
+dedicated unit tests.
 §1–§4 are the research-driven features; this section records the follow-up
 security, correctness, and operability work.
 
