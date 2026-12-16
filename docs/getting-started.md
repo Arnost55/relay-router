@@ -32,6 +32,33 @@ The dashboard's **Overview → Get started** card tracks the same steps
 
 ## 1. Install and start
 
+Run Relay without cloning, or from a checkout. The gateway is Bun-native; use
+**Docker** (no local runtime) or **Bun >= 1.2**. `npx`/Node can run only the
+standalone desktop applier CLI, not the server — see
+[claude-desktop-mdm.md](./claude-desktop-mdm.md#applying-a-bundle).
+
+**No clone — Docker (recommended for servers):**
+
+```bash
+docker run -d --name relay-router -p 4000:4000 \
+  -v relay-data:/data \
+  -e ROUTER_MASTER_KEY=$(openssl rand -hex 24) \
+  ghcr.io/arnost55/relay-router:latest
+```
+
+The multi-arch image (amd64/arm64) runs as the non-root `bun` user, persists
+SQLite under `/data`, and health-checks `/readyz`. Add
+`-e ROUTER_ENCRYPTION_KEY=$(openssl rand -hex 32)` and `-e DATABASE_URL=...`
+as needed. From a checkout, the Compose commands below build locally.
+
+**No clone — Bunx (requires [Bun](https://bun.sh)):**
+
+```bash
+bunx @arnost55/relay-router
+```
+
+The commands below run Relay from source.
+
 ```bash
 bun install
 cp .env.example .env          # or export the vars directly
@@ -194,7 +221,7 @@ exclusive.
 | Delivery | Endpoint / UI | Use it when |
 | --- | --- | --- |
 | **Static managed profile** | MDM JSON (see [claude-desktop-mdm.md](./claude-desktop-mdm.md)) | You want a one-shot per-device config and a shared key. |
-| **Portable setup bundle** | `POST /admin/desktop-config` — **Settings → Desktop setup config** | You want a base64 bundle applied with `bun scripts/apply-desktop-config.mjs` / `npx relay-router apply-desktop-config`. |
+| **Portable setup bundle** | `POST /admin/desktop-config` — **Settings → Desktop setup config** | You want a base64 bundle applied with `npx relay-apply-desktop-config`, `bunx relay-apply-desktop-config`, or `bun scripts/apply-desktop-config.mjs`. |
 | **Desktop 3P bootstrap server** | `GET /desktop/bootstrap` — **Enterprise → Desktop bootstrap server (3P)** | You want devices to hold only a tiny local snippet and re-fetch config, models, and enterprise policy centrally. |
 | **Claude Code / Code managed settings** | `GET /managed/settings` (+ `GET /managed/desktop-profile`) | You want Claude Code sessions to pull org policy automatically with their gateway credential. |
 

@@ -437,13 +437,22 @@ The endpoint returns `{ ok, format: "relay-desktop-config", version: 1, base64, 
 
 ### Applying a bundle
 
-The applier is `scripts/apply-desktop-config.mjs` (exposed as the
-`relay-apply-desktop-config` / `relay-router` bin and
-`bun run apply-desktop-config`). It uses only Node built-ins and works with
-Node or Bun:
+The applier is a single dependency-free file, `scripts/apply-desktop-config.mjs`
+(the `relay-apply-desktop-config` bin; `bun run apply-desktop-config` from a
+checkout). It uses only Node built-ins and runs under Node or Bun. You do not
+need to clone the repo — run it from npm, or download the release asset:
 
 ```bash
-# Paste the base64 bundle as an argument
+# No clone: from the npm registry (Node or Bun)
+npx relay-apply-desktop-config '<base64-bundle>'
+bunx relay-apply-desktop-config '<base64-bundle>'
+
+# Or the single-file GitHub release asset (v0.1.0 and later)
+curl -fsSL -o apply-desktop-config.mjs \
+  https://github.com/Arnost55/relay-router/releases/download/v0.1.0/apply-desktop-config.mjs
+node apply-desktop-config.mjs '<base64-bundle>'
+
+# From a checkout: paste the base64 bundle as an argument
 bun scripts/apply-desktop-config.mjs '<base64-bundle>'
 
 # Or read it from a file / stdin
@@ -452,10 +461,12 @@ cat relay-desktop-bundle.txt | bun scripts/apply-desktop-config.mjs --stdin
 
 # Validate and show target files without writing
 bun scripts/apply-desktop-config.mjs --dry-run --json '<base64-bundle>'
-
-# Published package form (after publishing/installing relay-router)
-npx relay-router apply-desktop-config '<base64-bundle>'
 ```
+
+Run a downloaded file by path (`node apply-desktop-config.mjs …`); piping the
+script itself to `node -` does not trigger the CLI entry point, so download it
+to a file first. The unscoped `relay-router` npm name is an unrelated
+third-party package — use `relay-apply-desktop-config` for this tool.
 
 Options: `--bundle <base64>`, `--from-file <path>`, `--stdin`,
 `--config-library <dir>`, `--claude-user-data-dir <dir>`, `--profile-id <id>`,

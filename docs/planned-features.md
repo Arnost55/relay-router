@@ -413,10 +413,15 @@ security, correctness, and operability work.
 
 ### Explicitly still deferred
 
-- **Publishing the applier to npm:** the local applier CLI and package `bin`
-  entries exist (`scripts/apply-desktop-config.mjs`), but the package is not
-  published to the npm registry; use the local script or `npx` from a published
-  build.
+- **Applier distribution (done):** the standalone desktop applier is published
+  to npm as
+  [`relay-apply-desktop-config`](https://www.npmjs.com/package/relay-apply-desktop-config)
+  (`npx` / `bunx relay-apply-desktop-config`) and attached as a single-file
+  `apply-desktop-config.mjs` asset to the
+  [v0.1.0 GitHub release](https://github.com/Arnost55/relay-router/releases/tag/v0.1.0);
+  from a checkout it remains `bun scripts/apply-desktop-config.mjs`. The
+  unscoped `relay-router` npm name is an unrelated third-party package — do not
+  use it for the applier or the gateway.
 - **Multi-tenant OIDC in one instance:** unchanged non-goal (one issuer per
   instance, as in §5).
 - **Shared device-flow/OAuth state across instances:** pending device

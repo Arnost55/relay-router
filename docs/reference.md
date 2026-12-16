@@ -707,7 +707,7 @@ chars). It is stored alongside the rest of the bootstrap config (the static
 
 ## Desktop setup config (base64)
 
-Relay can generate a portable, base64-encoded Claude Desktop setup bundle (a JSON document with `format: "relay-desktop-config"`, `version: 1`, `baseUrl`, `credentialKind`, and a `profile` object containing the Claude Desktop 3p managed-profile keys to merge). Apply it with `bun scripts/apply-desktop-config.mjs '<base64>'` (or `npx relay-router apply-desktop-config '<base64>'` after publishing): it validates the bundle, merges `profile` into Claude Desktop's `Claude-3p/configLibrary/<profile-id>.json` preserving unrelated keys and clearing stale Relay credential fields, updates `_meta.json` (`appliedId`/entries), and sets `deploymentMode: "3p"` in `claude_desktop_config.json`. Use `--dry-run`, `--json`, `--from-file`, `--stdin`, `--config-library`, or `--claude-user-data-dir` as needed. The encode/decode/merge helpers remain in `src/desktop-config.ts` (`encodeDesktopConfig`, `decodeDesktopConfig`, `mergeDesktopProfile`); full guide: [claude-desktop-mdm.md](./claude-desktop-mdm.md#portable-base64-setup-config-and-applier).
+Relay can generate a portable, base64-encoded Claude Desktop setup bundle (a JSON document with `format: "relay-desktop-config"`, `version: 1`, `baseUrl`, `credentialKind`, and a `profile` object containing the Claude Desktop 3p managed-profile keys to merge). Apply it with `npx relay-apply-desktop-config '<base64>'`, `bunx relay-apply-desktop-config '<base64>'`, or `bun scripts/apply-desktop-config.mjs '<base64>'` from a checkout: it validates the bundle, merges `profile` into Claude Desktop's `Claude-3p/configLibrary/<profile-id>.json` preserving unrelated keys and clearing stale Relay credential fields, updates `_meta.json` (`appliedId`/entries), and sets `deploymentMode: "3p"` in `claude_desktop_config.json`. Use `--dry-run`, `--json`, `--from-file`, `--stdin`, `--config-library`, or `--claude-user-data-dir` as needed. The encode/decode/merge helpers remain in `src/desktop-config.ts` (`encodeDesktopConfig`, `decodeDesktopConfig`, `mergeDesktopProfile`); full guide: [claude-desktop-mdm.md](./claude-desktop-mdm.md#portable-base64-setup-config-and-applier).
 
 Generate one in **Settings → Desktop setup config** (credential kind `interactive` or `static`, model scope all/visible) or via the admin API:
 
@@ -850,6 +850,17 @@ All admin data lives behind `/admin/*` and requires a local `relay_user_session`
 ## Docker
 
 Generate the keys once and reuse them; `ROUTER_MASTER_KEY` must stay stable across restarts (otherwise clients/Claude Desktop configured with the old key get 401s):
+
+Prebuilt multi-arch image (no clone or local build):
+
+```bash
+docker run -d --name relay-router -p 4000:4000 \
+  -v relay-data:/data \
+  -e ROUTER_MASTER_KEY="$ROUTER_MASTER_KEY" \
+  ghcr.io/arnost55/relay-router:latest
+```
+
+To build from source instead:
 
 ```bash
 export ROUTER_MASTER_KEY=$(openssl rand -hex 24)

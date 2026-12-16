@@ -83,7 +83,39 @@ Storage is SQLite at `DATA_DIR/router.db` by default, or PostgreSQL when `DATABA
 
 ## Quick start
 
-### Bun
+You can run Relay without cloning the repo. The gateway is Bun-native, so
+run the **server** with **Docker** (no local runtime) or **Bun >= 1.2**.
+`npx`/Node can run only the standalone desktop applier CLI, not the server —
+see [docs/claude-desktop-mdm.md](docs/claude-desktop-mdm.md).
+
+**Bunx (requires [Bun](https://bun.sh)):**
+
+```bash
+bunx @arnost55/relay-router
+```
+
+Set `ROUTER_MASTER_KEY`, `DATA_DIR`, and `PORT` as needed (defaults:
+`./data`, `4000`). Install Bun with `npm i -g bun` or from https://bun.sh.
+
+**Docker (no clone or local runtime):**
+
+```bash
+docker run -d --name relay-router -p 4000:4000 \
+  -v relay-data:/data \
+  -e ROUTER_MASTER_KEY=$(openssl rand -hex 24) \
+  ghcr.io/arnost55/relay-router:latest
+```
+
+Open **http://localhost:4000**. SQLite persists under `/data`; the image runs
+as the non-root `bun` user, health-checks `/readyz`, and supports a read-only
+root filesystem. Add `-e ROUTER_ENCRYPTION_KEY=$(openssl rand -hex 32)` to
+encrypt stored secrets, or pass `DATABASE_URL` for PostgreSQL. From a
+checkout, `docker compose up --build` builds this same image (see
+[Docker](#docker) below).
+
+The commands below run Relay from source.
+
+### From source (Bun)
 
 ```bash
 git clone https://github.com/Arnost55/relay-router.git
