@@ -97,6 +97,7 @@ import {
 import {
   destroyLocalUserSession,
   getContextLocalSession,
+  needsFirstAdminSetup,
   USER_SESSION_COOKIE_NAME,
 } from "../oidc-provider";
 import { revokeAllDeviceTokens } from "../device-flow";
@@ -167,6 +168,7 @@ admin.get("/auth-methods", (c) => {
   const local = getContextLocalSession(c);
   return c.json({
     oidc: oidc.enabled && !!oidc.clientId,
+    setup_required: needsFirstAdminSetup(),
     local: local
       ? {
           signed_in: true,

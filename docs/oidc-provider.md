@@ -412,6 +412,13 @@ cascades reset tokens, recovery codes, and 2FA challenges.
 
 ## Registration policy
 
+**First-run exception:** while the `users` table is empty, `/register` is the
+setup flow. The first account is created in the `admin` role and bypasses
+invite, waitlist, domain, and email-verification requirements. The dashboard
+shows **Set up the first administrator** (`GET /admin/auth-methods` reports
+`setup_required: true`) and the login page links to the setup form. This applies
+only once; after any account exists, the policy below governs registration.
+
 The registration policy is stored in `settings` (`registration_policy`) and
 returned/updated by `GET/POST /admin/registration-policy`. Defaults:
 
@@ -717,16 +724,14 @@ does not surface a field.
    is shown once. For a browser SPA / native app that cannot keep a secret,
    pass `"confidential": false` and use the returned `client_id` only.
 
-4. **Decide who can sign in.** The default policy is `invite_only`. Create an
-   admin or member user directly, or issue an invite:
+4. **Decide who can sign in.** On a fresh install with zero users, open
+   `/register` (or the dashboard's **Set up the first administrator** button)
+   and create the first account. It becomes the administrator with no invite,
+   waitlist, or email-verification step. After that, the default policy is
+   `invite_only`; create users from the admin API/dashboard or issue an invite:
 
    ```bash
-   # create an admin user (role_admin is the seeded admin role ID)
-   curl -X POST http://localhost:4000/admin/users \
-     -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
-     -d '{"email":"admin@example.com","password":"a-long-passphrase","role_id":"role_admin"}'
-
-   # or invite a member
+   # invite a member (only needed after the first administrator exists)
    curl -X POST http://localhost:4000/admin/invites \
      -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
      -d '{"email":"dev@example.com","role_id":"role_member","expires_in_days":7,"max_uses":1}'

@@ -492,6 +492,7 @@
     <p>Sign in with your Relay account to open the dashboard. The master key is API-only.</p>
     <div class="error-text" id="login-error" role="alert" aria-live="polite"></div>
     <div id="login-actions">
+      <a class="btn primary block hidden" id="setup-btn" href="/register?return_to=%2F" style="margin-top:10px">Set up the first administrator</a>
       <a class="btn primary block" id="local-login-btn" href="/login?return_to=%2F" style="margin-top:10px">Sign in with Relay account</a>
       <div id="oidc-login-wrap" class="hidden" style="margin-top:14px">
         <div class="muted" style="font-size:12px;text-align:center;margin-bottom:10px">or</div>
@@ -1650,13 +1651,18 @@ async function refreshAuthMethods() {
     const local = data && data.local;
     const signedIn = !!(local && local.signed_in);
     const nonAdmin = signedIn && !local.admin;
+    const setup = !!(data && data.setup_required);
     if (nonAdmin) {
       $('#login-error').textContent = 'This Relay account does not have administrator access. Sign out and use an administrator account.';
     } else if (signedIn && local.admin) {
       $('#login-error').textContent = 'Your session expired. Sign in again.';
+    } else if (setup) {
+      $('#login-error').textContent = 'No local accounts exist yet. Create the first administrator.';
     }
     $('#login-actions').classList.toggle('hidden', signedIn);
     $('#login-switch-btn').classList.toggle('hidden', !signedIn);
+    $('#setup-btn').classList.toggle('hidden', !setup || signedIn);
+    $('#local-login-btn').classList.toggle('hidden', setup || signedIn);
   } catch {}
 }
 function showLogin(message) {
@@ -1673,8 +1679,13 @@ function showLogin(message) {
   $('#login-error').textContent = message || '';
   $('#login-actions').classList.remove('hidden');
   $('#login-switch-btn').classList.add('hidden');
+  $('#setup-btn').classList.add('hidden');
+  $('#local-login-btn').classList.remove('hidden');
   void refreshAuthMethods();
-  setTimeout(() => $('#local-login-btn').focus(), 50);
+  setTimeout(() => {
+    const target = $('#setup-btn').classList.contains('hidden') ? $('#local-login-btn') : $('#setup-btn');
+    target.focus();
+  }, 50);
 }
 function showApp(me) {
   currentMe = me || null;

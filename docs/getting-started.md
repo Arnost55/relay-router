@@ -63,21 +63,16 @@ See [postgres.md](./postgres.md) for the full PostgreSQL guide, backups
 
 Open **http://localhost:4000/**. Dashboard browser login uses a local Relay
 account at `/login` (admin role required) — **not** `ROUTER_MASTER_KEY`, which
-is API/bootstrap-only. Fresh installs have no local users, so create the first
-admin with the master key over the admin API (header only) before signing in
-with a browser:
+is API/bootstrap-only. On a fresh install there are no accounts, so the
+dashboard shows **Set up the first administrator**, which opens `/register`.
+That first account is created as the administrator directly: no invite,
+waitlist, or email verification is required. Later registrations follow the
+configured registration policy (default `invite_only`).
 
-```bash
-curl -X POST http://localhost:4000/admin/users \
-  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
-  -d '{"email":"you@example.com","password":"a-long-passphrase","role_id":"role_admin"}'
-```
-
-Then visit **http://localhost:4000/login?return_to=%2F** (or `/login` and use
-the account you just created). The master key is never entered into the
-dashboard — `GET`/`POST /admin/login` returns `410 Gone` by design. If
-enterprise SSO is configured (`OIDC_ISSUER`/`OIDC_AUDIENCE` + client ID), the
-login screen also offers **Sign in with SSO**.
+If enterprise SSO is configured (`OIDC_ISSUER`/`OIDC_AUDIENCE` + client ID),
+the login screen also offers **Sign in with SSO**. The master key is never
+entered into the dashboard — `GET`/`POST /admin/login` returns `410 Gone` by
+design.
 
 Verify the process is healthy with `GET /livez` and ready to serve traffic
 with `GET /readyz` (checks the database is readable **and** writable; `503`

@@ -53,6 +53,16 @@ export const saveOidcProviderConfig = dbm.saveProviderConfig;
 export const getRegistrationPolicy = dbm.getRegistrationPolicy;
 export const saveRegistrationPolicy = dbm.saveRegistrationPolicy;
 
+/**
+ * True before any local account exists. In this state `/register` is the
+ * first-run setup flow and creates the first account in the admin role,
+ * bypassing invite/waitlist/domain restrictions and email verification (which
+ * Relay does not implement).
+ */
+export function needsFirstAdminSetup(): boolean {
+  return dbm.countUsers() === 0;
+}
+
 export function isProviderEnabled(): boolean {
   return dbm.getProviderConfig().enabled;
 }

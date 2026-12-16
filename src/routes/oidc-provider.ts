@@ -299,6 +299,7 @@ oidcProvider.get("/login", (c) => {
       returnTo,
       mode: policy.mode,
       allowPublicWaitlist: policy.allow_public_waitlist,
+      needsSetup: prov.needsFirstAdminSetup(),
     }),
   );
 });
@@ -330,6 +331,7 @@ oidcProvider.post("/login", async (c) => {
       ? providerDisabledJson(c)
       : htmlError(c, 404, "Provider unavailable", "The OpenID Connect provider is disabled.");
   }
+  const needsSetup = prov.needsFirstAdminSetup();
   const rate = takeToken(`oidc:login:${ip}`, LOGIN_LIMIT_PER_MINUTE);
   if (!rate.ok) {
     auditRateLimitedFailure(ip, "rate limited");
@@ -338,13 +340,14 @@ oidcProvider.post("/login", async (c) => {
     return json
       ? jsonError(c, 429, "rate_limited", message)
       : c.html(
-          loginPageHtml({
-            mode: policy.mode,
-            allowPublicWaitlist: policy.allow_public_waitlist,
-            error: message,
-          }),
-          429 as any,
-        );
+        loginPageHtml({
+          mode: policy.mode,
+          allowPublicWaitlist: policy.allow_public_waitlist,
+          needsSetup,
+          error: message,
+        }),
+        429 as any,
+      );
   }
   const body = await readBody(c);
   const identifier =
@@ -366,6 +369,7 @@ oidcProvider.post("/login", async (c) => {
       loginPageHtml({
         mode: policy.mode,
         allowPublicWaitlist: policy.allow_public_waitlist,
+        needsSetup,
         error: message,
         returnTo,
         email,
@@ -1177,7 +1181,8 @@ function waitlistPendingResponse(c: Context, json: boolean, message: string) {
 oidcProvider.get("/register", (c) => {
   if (!prov.isProviderEnabled()) return providerDisabledHtml(c);
   const policy = dbm.getRegistrationPolicy();
-  const inviteToken = c.req.query("invite") || "";
+  const firstRun = prov.needsFirstAdminSetup();
+  const inviteToken = firstRun ? "" : (c.req.query("invite") || "");
   const returnTo = prov.safeReturnTo(c.req.query("return_to"));
   let inviteEmail: string | null = null;
   let error: string | null = null;
@@ -1196,6 +1201,7 @@ oidcProvider.get("/register", (c) => {
       returnTo,
       inviteEmail,
       error,
+      firstRun,
     }),
   );
 });
@@ -1235,6 +1241,7 @@ oidcProvider.post("/register", async (c) => {
       : htmlError(c, 404, "Provider unavailable", "The OpenID Connect provider is disabled.");
   }
   const policy = dbm.getRegistrationPolicy();
+  const firstRun = prov.needsFirstAdminSetup();
   const body = await readBody(c);
   const email = prov.normalizeEmail(str(body, "email") || c.req.query("email"));
   const password = str(body, "password");
@@ -1261,6 +1268,7 @@ oidcProvider.post("/register", async (c) => {
         displayName: displayNameRaw,
         username: usernameRaw,
         error: message,
+        firstRun,
       }),
       status as any,
     );
@@ -1293,6 +1301,32 @@ oidcProvider.post("/register", async (c) => {
   }
 
   const origin = publicOrigin(c);
+
+  /*
+   * First run: no local accounts exist. The first registration is the
+   * administrator and bypasses invite/waitlist/domain policy (and there is no
+   * email verification in Relay). Once any account exists, normal policy
+   * applies.
+   */
+  if (firstRun) {
+    try {
+      const user = await prov.createLocalUser({
+        email,
+        password,
+        username: username.value,
+        display_name: displayName.value,
+        role_id: dbm.ROLE_ADMIN_ID,
+        group_ids: [],
+        status: "active",
+      });
+      return completeRegistration(c, json, user, returnTo, ip, "first-admin");
+    } catch (error) {
+      if (error instanceof prov.LocalUserError) {
+        return respondError(error.status, error.code, error.message);
+      }
+      throw error;
+    }
+  }
 
   /* Invite path: bypasses mode + domain restrictions, but not duplicate check. */
   if (inviteToken) {

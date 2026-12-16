@@ -928,6 +928,11 @@ export function deleteRole(id: string): boolean {
   return execRun("DELETE FROM roles WHERE id = ?", [id]) > 0;
 }
 
+export function countUsers(): number {
+  const row = queryGet<{ c: number }>("SELECT COUNT(*) AS c FROM users");
+  return Number(row?.c ?? 0);
+}
+
 export function countUsersWithRole(roleId: string): number {
   const row = queryGet<{ c: number }>(
     "SELECT COUNT(*) AS c FROM users WHERE role_id = ?",

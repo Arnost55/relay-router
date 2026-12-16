@@ -857,7 +857,71 @@ describe("Admin roles, groups and users", () => {
 /* Registration policies                                                      */
 /* -------------------------------------------------------------------------- */
 
+describe("First-run setup", () => {
+  test("first registration becomes the administrator without invite, waitlist, or email verification", async () => {
+    await setPolicy({
+      mode: "closed",
+      allowed_email_domains: ["only.example"],
+      blocked_email_domains: ["example.com"],
+      allow_public_waitlist: true,
+    });
+
+    const loginPage = await app.request("/login?return_to=%2F");
+    expect(loginPage.status).toBe(200);
+    expect(await loginPage.text()).toContain("Create the first administrator");
+
+    const registerPage = await app.request("/register");
+    expect(registerPage.status).toBe(200);
+    const registerHtml = await registerPage.text();
+    expect(registerHtml).toContain("Set up Relay");
+    expect(registerHtml).toContain("The first account becomes the administrator");
+    expect(registerHtml).not.toContain('id="waitlist"');
+
+    const res = await jsonReq("/register", "POST", {
+      email: "admin@example.com",
+      password: "password123",
+      display_name: "First Admin",
+    });
+    expect(res.status).toBe(201);
+    const body = (await res.json()) as any;
+    expect(body.user.role_slug).toBe("admin");
+    expect(body.user.admin).toBe(true);
+    expect(body.user.email).toBe("admin@example.com");
+    expect(sessionTokenFrom(res)).toBeTruthy();
+
+    // The local administrator can administer the instance immediately.
+    const users = await app.request("/admin/users", {
+      headers: cookieHeader(sessionTokenFrom(res)),
+    });
+    expect(users.status).toBe(200);
+
+    // First-run bypass only applies while no account exists. The configured
+    // closed/domain-restricted policy applies to the next registration.
+    const second = await jsonReq("/register", "POST", {
+      email: "second@example.com",
+      password: "password123",
+    });
+    expect(second.status).toBe(403);
+    expect(((await second.json()) as any).error.code).toBe("registration_closed");
+  });
+});
+
 describe("Registration policy behavior", () => {
+  async function seedExistingUser(): Promise<void> {
+    const roles = await getRoles();
+    const memberRole = roles.find((role) => role.slug === "member");
+    const res = await adminPost("/admin/users", {
+      email: "existing@example.com",
+      password: "password123",
+      role_id: memberRole.id,
+    });
+    expect(res.status).toBe(201);
+  }
+
+  beforeEach(async () => {
+    await seedExistingUser();
+  });
+
   test("open mode creates an active user, auto-logs in, rejects duplicates", async () => {
     await setPolicy({ mode: "open" });
     const res = await jsonReq("/register", "POST", {
@@ -1022,7 +1086,8 @@ describe("Registration policy behavior", () => {
     // No user created yet.
     const usersBefore = ((await (await adminGet("/admin/users")).json()) as any)
       .users;
-    expect(usersBefore.length).toBe(0);
+    expect(usersBefore.length).toBe(1);
+    expect(usersBefore.some((u: any) => u.email === "wait@example.com")).toBe(false);
 
     const entries = (
       (await (await adminGet("/admin/waitlist?status=pending")).json()) as any
@@ -2177,6 +2242,34 @@ describe("logout clears both admin and provider sessions", () => {
     appWithAdmin.route("/", oidcProvider);
     return appWithAdmin;
   }
+
+  test("auth-methods reports first-run setup until the first account exists", async () => {
+    const appWithAdmin = await fullApp();
+    const fresh = (await (
+      await appWithAdmin.request("/admin/auth-methods")
+    ).json()) as any;
+    expect(fresh.setup_required).toBe(true);
+    expect(fresh.local).toEqual({
+      signed_in: false,
+      admin: false,
+      email: null,
+    });
+
+    const register = await appWithAdmin.request("/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        email: "setup-admin@example.com",
+        password: "password123",
+      }),
+    });
+    expect(register.status).toBe(201);
+
+    const after = (await (
+      await appWithAdmin.request("/admin/auth-methods")
+    ).json()) as any;
+    expect(after.setup_required).toBe(false);
+  });
 
   test("local admin login is the dashboard login and master-key browser login is disabled", async () => {
     const appWithAdmin = await fullApp();

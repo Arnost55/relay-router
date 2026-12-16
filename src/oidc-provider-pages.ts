@@ -93,6 +93,7 @@ export interface LoginPageOptions {
   email?: string;
   error?: string | null;
   notice?: string | null;
+  needsSetup?: boolean;
 }
 
 export function loginPageHtml(options: LoginPageOptions = {}): string {
@@ -105,10 +106,12 @@ export function loginPageHtml(options: LoginPageOptions = {}): string {
   const returnTo = options.returnTo
     ? `<input type="hidden" name="return_to" value="${escapeHtml(options.returnTo)}" />`
     : "";
-  const registerLink =
-    options.mode === "closed"
+  const registerHref = `/register${options.returnTo ? `?return_to=${encodeURIComponent(options.returnTo)}` : ""}`;
+  const registerLink = options.needsSetup
+    ? `<div class="notice" style="margin-top:18px">No local accounts exist yet. <a class="link" style="margin:0" href="${escapeHtml(registerHref)}">Create the first administrator</a>.</div>`
+    : options.mode === "closed"
       ? ""
-      : `<p style="margin-top:18px">Need an account? <a class="link" style="margin:0" href="/register${options.returnTo ? `?return_to=${encodeURIComponent(options.returnTo)}` : ""}">Register</a>${
+      : `<p style="margin-top:18px">Need an account? <a class="link" style="margin:0" href="${escapeHtml(registerHref)}">Register</a>${
           options.allowPublicWaitlist
             ? ` · <a class="link" style="margin:0" href="/register#waitlist">Join waitlist</a>`
             : ""
@@ -116,7 +119,7 @@ export function loginPageHtml(options: LoginPageOptions = {}): string {
   return renderPage(
     "Sign in",
     `<h1>Sign in to Relay</h1>
-     <p>Use your Relay account to continue to your applications.</p>
+     <p>${options.needsSetup ? "Set up the first administrator account to get started." : "Use your Relay account to continue to your applications."}</p>
      ${notice}${error}
      <form method="post" action="/login" autocomplete="on">
        ${returnTo}
@@ -146,9 +149,13 @@ export interface RegisterPageOptions {
   error?: string | null;
   notice?: string | null;
   inviteEmail?: string | null;
+  firstRun?: boolean;
 }
 
 function modeNote(options: RegisterPageOptions): string {
+  if (options.firstRun) {
+    return "No local accounts exist yet. The first account becomes the administrator. There is no invite, waitlist, or email verification step.";
+  }
   if (options.inviteToken) {
     return options.inviteEmail
       ? `You were invited to join as <strong>${escapeHtml(options.inviteEmail)}</strong>.`
@@ -192,12 +199,12 @@ export function registerPageHtml(options: RegisterPageOptions): string {
       <input id="password" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="256" />
       <p class="muted" style="margin-top:8px">At least 8 characters.</p>
       <div class="row">
-        <button class="primary" type="submit">Create account</button>
+        <button class="primary" type="submit">${options.firstRun ? "Create administrator account" : "Create account"}</button>
       </div>
     </form>
     <p style="margin-top:16px"><a class="link" style="margin:0" href="/login">Already have an account? Sign in</a></p>`;
 
-  const waitlistForm = options.policy.allow_public_waitlist
+  const waitlistForm = !options.firstRun && options.policy.allow_public_waitlist
     ? `<div class="divider"></div>
        <section id="waitlist">
          <h2>Join the waitlist</h2>
@@ -217,8 +224,8 @@ export function registerPageHtml(options: RegisterPageOptions): string {
     : "";
 
   return renderPage(
-    "Create account",
-    `<h1>Create your Relay account</h1>
+    options.firstRun ? "Set up Relay" : "Create account",
+    `<h1>${options.firstRun ? "Set up Relay" : "Create your Relay account"}</h1>
      <p>${modeNote(options)}</p>
      ${notice}${error}
      ${form}

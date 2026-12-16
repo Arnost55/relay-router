@@ -99,17 +99,12 @@ bun run src/index.ts
 
 Open **http://localhost:4000**. Dashboard browser login uses a local Relay
 account at `/login` (admin role required) — the master key is **API-only** and
-is not entered into the dashboard. Fresh installs have no local users: create
-the first admin with the master key over the admin API, then sign in at
-`/login?return_to=%2F`:
+is not entered into the dashboard. On a fresh install with no accounts, the
+dashboard offers **Set up the first administrator**, which opens `/register`.
+The first account becomes the administrator with no invite, waitlist, or email
+verification step. Afterwards, normal registration policy applies.
 
-```bash
-curl -X POST http://localhost:4000/admin/users \
-  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
-  -d '{"email":"you@example.com","password":"a-long-passphrase","role_id":"role_admin"}'
-```
-
-See **[docs/getting-started.md](docs/getting-started.md)** for the full first-run bootstrap (and optional enterprise SSO).
+See **[docs/getting-started.md](docs/getting-started.md)** for the full first-run walkthrough (and optional enterprise SSO).
 
 > If `ROUTER_MASTER_KEY` is unset, Relay generates a temporary key and prints it at startup — set a stable one before connecting clients. Requires **Bun >= 1.2**.
 

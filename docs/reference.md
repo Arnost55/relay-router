@@ -75,16 +75,11 @@ bun run src/index.ts
 Open the dashboard at **http://localhost:4000/**. Browser dashboard login uses a
 local Relay account at `/login` (admin role required) — the master key is
 **API/bootstrap only** and is not a dashboard login (`GET`/`POST /admin/login`
-returns `410`). Fresh installs have no local users; create the first admin with
-the master key over the admin API (header only), then sign in:
-
-```bash
-curl -X POST http://localhost:4000/admin/users \
-  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
-  -d '{"email":"you@example.com","password":"a-long-passphrase","role_id":"role_admin"}'
-```
-
-Then visit `/login?return_to=%2F`. See [Admin authentication](#admin-authentication)
+returns `410`). Fresh installs have no local users: the dashboard offers
+**Set up the first administrator**, which opens `/register`. That first account
+is created in the `admin` role with no invite, waitlist, or email verification
+step; subsequent registrations follow the configured policy. Then sign in at
+`/login?return_to=%2F`. See [Admin authentication](#admin-authentication)
 below for the full credential model.
 
 If `ROUTER_MASTER_KEY` is not set, a temporary key is generated and printed at startup (the dashboard shows a warning so you remember to set a stable one).
@@ -506,6 +501,11 @@ endpoint are unaffected.
   only for loopback dev hosts, no path/query/fragment/credentials); TTLs above.
   `POST /admin/oidc-provider/config` does partial updates. Token minting,
   discovery, and userinfo all use the configured issuer.
+- **First-run exception:** while there are zero local users, `/register` creates
+  the first account in the seeded `admin` role and bypasses invite, waitlist,
+  domain, and email-verification requirements. The dashboard shows **Set up the
+  first administrator** (`GET /admin/auth-methods` → `setup_required: true`).
+  Once any account exists, the policy below applies.
 - **Registration policy defaults:** `mode: "invite_only"` (modes `open`,
   `invite_only`, `waitlist`, `closed`), empty `allowed_email_domains` and
   `blocked_email_domains`, `default_role_id: null` (falls back to `member`),
@@ -673,21 +673,16 @@ There are two distinct planes:
 **The master key is not a browser login.** `GET`/`POST /admin/login` is disabled:
 it returns `410` with
 `{"error":{"message":"Dashboard login uses /login with a Relay account; master-key browser login is disabled"}}`
-and creates no session or cookie. To create the first local admin without a
-browser login, use the master key over the admin API (header only):
-
-```bash
-curl -X POST http://localhost:4000/admin/users \
-  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
-  -d '{"email":"you@example.com","password":"a-long-passphrase","role_id":"role_admin"}'
-```
-
-Then sign in at `/login?return_to=%2F`.
+and creates no session or cookie. On a fresh install (zero users), open
+`/register` (or the dashboard's **Set up the first administrator** button): the
+first account is created as the administrator and bypasses invite, waitlist,
+domain, and email-verification requirements. Afterwards `/register` follows the
+registration policy. Then sign in at `/login?return_to=%2F`.
 
 | Endpoint | Behavior |
 | --- | --- |
 | `GET`/`POST /admin/login` | `410 Gone` (message above). Creates no `rc_session`/`relay_user_session` cookie. |
-| `GET /admin/auth-methods` | Public (no session needed): `{"oidc": <bool>, "local": {"signed_in": <bool>, "admin": <bool>, "email": <string\|null>}}`. `oidc` is `true` only when external-IdP dashboard SSO is configured; `local` reflects the current `relay_user_session`. |
+| `GET /admin/auth-methods` | Public (no session needed): `{"oidc": <bool>, "setup_required": <bool>, "local": {"signed_in": <bool>, "admin": <bool>, "email": <string\|null>}}`. `setup_required` is `true` while there are zero local users; `oidc` is `true` only when external-IdP dashboard SSO is configured; `local` reflects the current `relay_user_session`. |
 | `GET /admin/me` | Admin auth required. Returns `{ok, authenticated, version, masterKeyGenerated, principal}`. For a local admin session `principal` is `{email, principal: <local user id>, groups, policy: null}`; for an external-IdP SSO session it is `{email, principal, groups, policy}`; with only a master-key header `principal` is `null`. |
 | `POST /admin/logout` | Revokes the `rc_session` dashboard session and any `relay_user_session`, and clears both cookies. |
 
