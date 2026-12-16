@@ -412,6 +412,7 @@ function page(body: string): string {
     input::placeholder { color: #8b8b94; opacity: 1; }
     input:focus { border-color: #55555f; box-shadow: 0 0 0 3px rgba(139,139,148,.32); }
     .row { display: flex; gap: 8px; margin-top: 14px; }
+    .hidden { display: none !important; }
     button, a.btn { flex: 1; padding: 10px 12px; border-radius: 10px; border: 1px solid #2a2a31; background: #141417; color: #ececee; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; text-align: center; text-decoration: none; transition: background .15s, border-color .15s, opacity .15s; }
     button:hover:not(:disabled), a.btn:hover { background: #1b1b20; border-color: #35353d; }
     button:disabled { opacity: .5; cursor: not-allowed; }
@@ -471,13 +472,25 @@ function approvePage(
       <button class="danger" id="deny">Deny</button>
     </div>
     <div id="status" role="status" aria-live="polite"></div>
+    <div class="row hidden" id="close-row">
+      <button class="primary" id="close-tab" type="button">Close tab</button>
+    </div>
     <a class="link" href="/">Open dashboard</a>
     <script>
       const code = document.getElementById('code');
       const status = document.getElementById('status');
       const approveBtn = document.getElementById('approve');
       const denyBtn = document.getElementById('deny');
+      const closeRow = document.getElementById('close-row');
+      const closeBtn = document.getElementById('close-tab');
+      const buttons = document.querySelector('.row');
       let busy = false;
+      function tryCloseTab() {
+        try { window.open('', '_self'); } catch {}
+        try { window.close(); } catch {}
+        try { if (typeof self !== 'undefined') self.close(); } catch {}
+        setTimeout(() => { try { window.close(); } catch {} }, 50);
+      }
       async function decide(decision) {
         if (busy) return;
         busy = true;
@@ -497,28 +510,33 @@ function approvePage(
           const data = await res.json().catch(() => null);
           ok = res.ok;
           if (ok) {
-            status.textContent = decision === 'approve' ? 'Approved. You can close this window.' : 'Denied.';
-          } else {
-            status.setAttribute('role', 'alert');
-            status.textContent = (data && data.error_description) || (data && data.error) || 'Request failed';
+            code.disabled = true;
+            buttons.classList.add('hidden');
+            const done = decision === 'approve' ? 'Approved' : 'Denied';
+            status.textContent = done + '. Closing tab…';
+            tryCloseTab();
+            setTimeout(() => {
+              status.textContent = done + '. You can close this tab now.';
+              closeRow.classList.remove('hidden');
+              closeBtn.focus();
+            }, 300);
+            return;
           }
+          status.setAttribute('role', 'alert');
+          status.textContent = (data && data.error_description) || (data && data.error) || 'Request failed';
         } catch {
           status.setAttribute('role', 'alert');
           status.textContent = 'Request failed';
         }
         busy = false;
-        if (!ok) {
-          approveBtn.disabled = false;
-          denyBtn.disabled = false;
-          approveBtn.textContent = 'Approve';
-          denyBtn.textContent = 'Deny';
-        } else {
-          approveBtn.textContent = 'Approve';
-          denyBtn.textContent = 'Deny';
-        }
+        approveBtn.disabled = false;
+        denyBtn.disabled = false;
+        approveBtn.textContent = 'Approve';
+        denyBtn.textContent = 'Deny';
       }
       approveBtn.addEventListener('click', () => decide('approve'));
       denyBtn.addEventListener('click', () => decide('deny'));
+      closeBtn.addEventListener('click', tryCloseTab);
       code.focus();
       if (code.value.trim()) code.select();
     </script>

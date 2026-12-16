@@ -304,5 +304,11 @@ describe("OAuth device flow", () => {
     const authedHtml = await authed.text();
     expect(authedHtml).toContain("Authorize device");
     expect(authedHtml).toContain("ABCD-EFGH");
+    expect(authedHtml).toContain("tryCloseTab");
+    expect(authedHtml).toContain("window.close()");
+    expect(authedHtml).toContain("close-tab");
+    for (const match of authedHtml.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)) {
+      expect(() => new Function(match[1]!)).not.toThrow();
+    }
   });
 });
