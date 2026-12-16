@@ -178,6 +178,12 @@
     content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 2px;
     background: var(--accent); border-radius: 2px;
   }
+  .nav-label {
+    font-size: 10px; text-transform: uppercase; letter-spacing: .12em;
+    color: var(--faint); font-weight: 600; padding: 14px 12px 4px;
+    font-family: var(--font-sans);
+  }
+  .nav-label:first-child { padding-top: 0; }
   .sidebar .spacer { flex: 1; }
   .side-foot { border-top: 1px solid var(--border); padding-top: 12px; display: flex; flex-direction: column; gap: 8px; }
   .conn {
@@ -354,13 +360,39 @@
   .chain-item { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-elev); margin-bottom: 8px; }
   .chain-item .idx { color: var(--faint); font-family: var(--font-mono); font-size: 12px; width: 20px; flex: 0 0 auto; }
   .chain-item .slug { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .settings-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
-  .settings-nav a {
-    text-decoration: none; font-size: 12px; color: var(--muted); padding: 5px 10px;
-    border: 1px solid var(--border); border-radius: 999px; background: var(--panel);
-  }
-  .settings-nav a:hover { color: var(--text); border-color: var(--border-strong); }
   .error-text[role="alert"]:empty { min-height: 0; }
+
+  /* ---------------------------- Tabbed sections ---------------------------- */
+  .tabbar {
+    display: flex; align-items: center; gap: 4px; padding: 4px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+    position: sticky; top: var(--topbar-h, 0px); z-index: 9;
+    margin-bottom: 18px;
+  }
+  .tabbar::-webkit-scrollbar { display: none; }
+  .tabbar.tabbar-narrow { max-width: 720px; }
+  .tabbar [role="tab"] {
+    appearance: none; -webkit-appearance: none; background: transparent;
+    border: 1px solid transparent; color: var(--muted);
+    font-family: var(--font-sans); font-size: 13px; font-weight: 500; line-height: 1.2;
+    padding: 8px 12px; border-radius: 9px; cursor: pointer; white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto;
+    transition: background .14s, color .14s, border-color .14s;
+  }
+  .tabbar [role="tab"]:hover { color: var(--text); background: var(--panel-2); }
+  .tabbar [role="tab"][aria-selected="true"] {
+    color: var(--text); background: var(--panel-2); border-color: var(--border-strong);
+    font-weight: 600;
+  }
+  .tab-panel { display: block; }
+  .tab-panel[hidden] { display: none !important; }
+  .tab-panel > .card:first-child { margin-top: 0 !important; }
+  .tab-panel { scroll-margin-top: calc(var(--topbar-h, 84px) + 76px); }
+  @media (max-width: 700px) {
+    .tabbar { border-radius: 10px; }
+    .tabbar [role="tab"] { font-size: 12.5px; padding: 8px 10px; }
+  }
 
   /* ---------------------------- Onboarding ---------------------------- */
   .onboard-progress { font-size: 12px; color: var(--faint); margin-bottom: 8px; }
@@ -422,7 +454,7 @@
     .ent-endpoint-row input { flex: 1 1 100%; }
   }
   /* ---------------------------- Identity ---------------------------- */
-  #view-identity .card { scroll-margin-top: 90px; }
+  #view-settings .card, #view-enterprise .card, #view-identity .card { scroll-margin-top: calc(var(--topbar-h, 84px) + 76px); }
   #view-identity .identity-sub { color: var(--muted); font-size: 12.5px; margin: -6px 0 16px; }
   .member-grid {
     display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px;
@@ -713,180 +745,191 @@
       <!-- Settings -->
       <section class="view" id="view-settings">
         <div class="section-head">
-          <div><h2>Fallback chain</h2><p>If a model returns 429 or 5xx, requests retry against the next model in order.</p></div>
+          <div><h2>Gateway settings</h2><p>Fallback routing, Claude exposure, pricing, SSO and connection details.</p></div>
         </div>
-        <nav class="settings-nav" aria-label="Settings sections">
-          <a href="#settings-fallback">Fallback chain</a>
-          <a href="#settings-connection">Connection</a>
-          <a href="#settings-audit">Auth audit</a>
-          <a href="#settings-sessions">Sessions</a>
-          <a href="#settings-pricing">Pricing &amp; cache</a>
-          <a href="#settings-routing">Request routing</a>
-          <a href="#settings-model-map">Model request map</a>
-          <a href="#settings-sso">Enterprise SSO</a>
-          <a href="#settings-claude">Claude exposure</a>
-          <a href="#settings-desktop">Desktop setup</a>
-        </nav>
-        <div class="card" id="settings-fallback" style="max-width:720px">
-          <div id="chain-list"></div>
-          <div class="inline-flex" style="margin-top:12px;width:100%">
-            <input id="chain-input" type="text" placeholder="Add a model slug, e.g. glm-4.6" list="chain-suggestions" style="flex:1" aria-label="Add fallback model slug" />
-            <datalist id="chain-suggestions"></datalist>
-            <button class="btn sm" id="chain-add-btn">Add</button>
-          </div>
-          <div class="inline-flex" style="margin-top:18px;gap:10px">
-            <button class="btn sm" id="chain-save-btn">Save chain</button>
-            <span class="muted" id="chain-status" style="font-size:12px" aria-live="polite"></span>
-          </div>
+        <div class="tabbar tabbar-narrow" data-tab-group="settings" role="tablist" aria-label="Settings sections">
+          <button type="button" role="tab" id="settings-tab-routing" aria-controls="settings-panel-routing" aria-selected="true" tabindex="0">Routing</button>
+          <button type="button" role="tab" id="settings-tab-claude" aria-controls="settings-panel-claude" aria-selected="false" tabindex="-1">Claude &amp; Desktop</button>
+          <button type="button" role="tab" id="settings-tab-pricing" aria-controls="settings-panel-pricing" aria-selected="false" tabindex="-1">Pricing &amp; cache</button>
+          <button type="button" role="tab" id="settings-tab-access" aria-controls="settings-panel-access" aria-selected="false" tabindex="-1">Access &amp; SSO</button>
+          <button type="button" role="tab" id="settings-tab-connection" aria-controls="settings-panel-connection" aria-selected="false" tabindex="-1">Connection</button>
         </div>
-        <div class="card" id="settings-connection" style="max-width:720px;margin-top:18px">
-          <div class="card-title"><h3>Connection</h3></div>
-          <div id="settings-meta" class="muted" style="font-size:13px;display:flex;flex-direction:column;gap:10px"></div>
-        </div>
-        <div class="card" id="settings-audit" style="max-width:720px;margin-top:18px">
-          <div class="card-title"><h3>Auth audit</h3><span class="hint">latest sign-ins &amp; device events</span></div>
-          <div id="audit-list" class="muted" style="font-size:12px;display:flex;flex-direction:column;gap:8px"></div>
-          <div class="inline-flex" style="margin-top:10px;gap:10px">
-            <button class="btn sm danger" id="audit-clear-btn">Clear audit log</button>
-            <span class="muted" id="audit-status" style="font-size:12px" aria-live="polite"></span>
+
+        <div class="tab-panel" id="settings-panel-routing" data-tab-group="settings" role="tabpanel" aria-labelledby="settings-tab-routing" tabindex="0">
+          <div class="card" id="settings-fallback" style="max-width:720px">
+            <div class="card-title"><h3>Fallback chain</h3><span class="hint">retry order on 429 / 5xx</span></div>
+            <div id="chain-list"></div>
+            <div class="inline-flex" style="margin-top:12px;width:100%">
+              <input id="chain-input" type="text" placeholder="Add a model slug, e.g. glm-4.6" list="chain-suggestions" style="flex:1" aria-label="Add fallback model slug" />
+              <datalist id="chain-suggestions"></datalist>
+              <button class="btn sm" id="chain-add-btn">Add</button>
+            </div>
+            <div class="inline-flex" style="margin-top:18px;gap:10px">
+              <button class="btn sm" id="chain-save-btn">Save chain</button>
+              <span class="muted" id="chain-status" style="font-size:12px" aria-live="polite"></span>
+            </div>
           </div>
-        </div>
-        <div class="card" id="settings-sessions" style="max-width:720px;margin-top:18px">
-          <div class="card-title"><h3>Dashboard sessions</h3><span class="hint">per-user OIDC logins</span></div>
-          <div id="session-list" class="muted" style="font-size:12px;display:flex;flex-direction:column;gap:8px"></div>
-          <div class="inline-flex" style="margin-top:10px;gap:10px">
-            <button class="btn sm danger" id="sessions-revoke-all">Revoke all sessions</button>
-            <span class="muted" id="sessions-status" style="font-size:12px" aria-live="polite"></span>
+          <div class="card" id="settings-routing" style="max-width:720px;margin-top:18px">
+            <div class="card-title"><h3>Request-class routing</h3><span class="hint">cheap models for auxiliary traffic</span></div>
+            <div class="grid-2">
+              <div class="field"><label for="rc-auxiliary">Auxiliary model</label><input id="rc-auxiliary" type="text" placeholder="e.g. glm-4.6" list="chain-suggestions" /></div>
+              <div class="field"><label for="rc-compaction">Compaction model</label><input id="rc-compaction" type="text" placeholder="e.g. glm-4.6" list="chain-suggestions" /></div>
+            </div>
+            <div class="inline-flex" style="margin-top:8px;gap:10px">
+              <button class="btn sm" id="rc-save">Save routing</button>
+              <span class="muted" id="rc-status" style="font-size:12px" aria-live="polite"></span>
+            </div>
+            <p class="muted" style="font-size:12px;margin:10px 0 0">Requests carrying <span class="mono">x-claude-code-request-class: auxiliary</span> route to the configured model when the key is allowed to use it.</p>
           </div>
-        </div>
-        <div class="card" id="settings-pricing" style="max-width:720px;margin-top:18px">
-          <div class="card-title"><h3>Model pricing</h3><span class="hint">USD per 1M tokens · estimates</span></div>
-          <div id="price-list"></div>
-          <div class="inline-flex" style="margin-top:10px;gap:8px;flex-wrap:wrap">
-            <input id="price-model" type="text" placeholder="model or glob" style="flex:1;min-width:160px" aria-label="Price model or glob" />
-            <input id="price-in" type="number" step="0.01" min="0" placeholder="input $" style="width:100px" aria-label="Input price per million tokens" />
-            <input id="price-out" type="number" step="0.01" min="0" placeholder="output $" style="width:100px" aria-label="Output price per million tokens" />
-            <input id="price-cache-read" type="number" step="0.01" min="0" placeholder="cache read $" style="width:118px" aria-label="Cache read price per million tokens (optional; defaults to 0.1× input)" />
-            <input id="price-cache-write" type="number" step="0.01" min="0" placeholder="cache write $" style="width:118px" aria-label="Cache write price per million tokens (optional; defaults to 1.25× input)" />
-            <button class="btn sm" id="price-add">Add</button>
-          </div>
-          <div class="error-text" id="price-error" role="alert" aria-live="polite" style="margin-top:6px"></div>
-          <div class="inline-flex" style="margin-top:8px;gap:10px;flex-wrap:wrap">
-            <button class="btn sm" id="price-save">Save prices</button>
-            <button class="btn sm danger" id="cache-clear">Clear response cache</button>
-            <button class="btn sm danger" id="revoke-devices">Revoke device tokens</button>
-            <span class="muted" id="price-status" style="font-size:12px" aria-live="polite"></span>
+          <div class="card" id="settings-model-map" style="max-width:720px;margin-top:18px">
+            <div class="card-title"><h3>Model request map</h3><span class="hint">alias → target model</span></div>
+            <p class="muted" style="font-size:12px;margin:0 0 12px">Map incoming model IDs to another model (JSON object of <span class="mono">alias</span> → <span class="mono">target</span>). Exact model IDs always win over the map; the map applies before public aliases and passthrough, and still respects hidden models, key allow/deny lists, budgets and policies.</p>
+            <div class="field" style="margin-bottom:10px">
+              <label for="model-map-json">Model map (JSON object)</label>
+              <textarea id="model-map-json" rows="6" spellcheck="false" class="mono" placeholder='{"fast":"glm-4.6"}' aria-describedby="model-map-help"></textarea>
+            </div>
+            <p class="muted" id="model-map-help" style="font-size:11px;margin:0 0 10px">Values must be non-empty model ID strings. Use <span class="mono">{}</span> to clear the map.</p>
+            <div class="error-text" id="model-map-error" role="alert" aria-live="polite"></div>
+            <div class="inline-flex" style="margin-top:8px;gap:10px;flex-wrap:wrap;align-items:center">
+              <button class="btn sm" id="model-map-save">Save map</button>
+              <button class="btn sm" id="model-map-reload">Reload</button>
+              <button class="btn sm" id="model-map-reset">Reset</button>
+              <span class="muted" id="model-map-status" style="font-size:12px" aria-live="polite"></span>
+            </div>
           </div>
         </div>
-        <div class="card" id="settings-routing" style="max-width:720px;margin-top:18px">
-          <div class="card-title"><h3>Request-class routing</h3><span class="hint">cheap models for auxiliary traffic</span></div>
-          <div class="grid-2">
-            <div class="field"><label for="rc-auxiliary">Auxiliary model</label><input id="rc-auxiliary" type="text" placeholder="e.g. glm-4.6" list="chain-suggestions" /></div>
-            <div class="field"><label for="rc-compaction">Compaction model</label><input id="rc-compaction" type="text" placeholder="e.g. glm-4.6" list="chain-suggestions" /></div>
-          </div>
-          <div class="inline-flex" style="margin-top:8px;gap:10px">
-            <button class="btn sm" id="rc-save">Save routing</button>
-            <span class="muted" id="rc-status" style="font-size:12px" aria-live="polite"></span>
-          </div>
-          <p class="muted" style="font-size:12px;margin:10px 0 0">Requests carrying <span class="mono">x-claude-code-request-class: auxiliary</span> route to the configured model when the key is allowed to use it.</p>
-        </div>
-        <div class="card" id="settings-model-map" style="max-width:720px;margin-top:18px">
-          <div class="card-title"><h3>Model request map</h3><span class="hint">alias → target model</span></div>
-          <p class="muted" style="font-size:12px;margin:0 0 12px">Map incoming model IDs to another model (JSON object of <span class="mono">alias</span> → <span class="mono">target</span>). Exact model IDs always win over the map; the map applies before public aliases and passthrough, and still respects hidden models, key allow/deny lists, budgets and policies.</p>
-          <div class="field" style="margin-bottom:10px">
-            <label for="model-map-json">Model map (JSON object)</label>
-            <textarea id="model-map-json" rows="6" spellcheck="false" class="mono" placeholder='{"fast":"glm-4.6"}' aria-describedby="model-map-help"></textarea>
-          </div>
-          <p class="muted" id="model-map-help" style="font-size:11px;margin:0 0 10px">Values must be non-empty model ID strings. Use <span class="mono">{}</span> to clear the map.</p>
-          <div class="error-text" id="model-map-error" role="alert" aria-live="polite"></div>
-          <div class="inline-flex" style="margin-top:8px;gap:10px;flex-wrap:wrap;align-items:center">
-            <button class="btn sm" id="model-map-save">Save map</button>
-            <button class="btn sm" id="model-map-reload">Reload</button>
-            <button class="btn sm" id="model-map-reset">Reset</button>
-            <span class="muted" id="model-map-status" style="font-size:12px" aria-live="polite"></span>
-          </div>
-        </div>
-        <div class="card" id="settings-sso" style="max-width:720px;margin-top:18px">
-          <div class="card-title"><h3>Enterprise SSO (OIDC)</h3><span class="hint" id="oidc-state">disabled</span></div>
-          <p class="muted" style="font-size:12px;margin:0 0 12px">Validate IdP tokens sent to <span class="mono">/v1/*</span> as <span class="mono">Authorization: Bearer</span> (Claude Desktop OIDC credential kind). Access is default-deny and granted by the policies below.</p>
-          <div class="grid-2">
-            <div class="field"><label for="oidc-issuer">Issuer URL</label><input id="oidc-issuer" type="text" placeholder="https://idp.example.com" /></div>
-            <div class="field"><label for="oidc-audience">Audience (comma-separated)</label><input id="oidc-audience" type="text" placeholder="relay-api, desktop-client-id" /></div>
-            <div class="field"><label for="oidc-client-id">Client ID (dashboard login)</label><input id="oidc-client-id" type="text" placeholder="optional" /></div>
-            <div class="field"><label for="oidc-secret">Client secret (optional)</label><input id="oidc-secret" type="password" placeholder="leave blank to keep" autocomplete="new-password" /></div>
-            <div class="field"><label for="oidc-groups-claim">Groups claim</label><input id="oidc-groups-claim" type="text" placeholder="groups" /></div>
-            <div class="field"><label for="oidc-email-claim">Email claim</label><input id="oidc-email-claim" type="text" placeholder="email" /></div>
-          </div>
-          <div class="field" style="margin-top:6px">
-            <label for="oidc-policies">Group → model policies (JSON, first match wins)</label>
-            <textarea id="oidc-policies" rows="6" spellcheck="false" placeholder='[{"name":"eng","groups":["eng"],"allowed_models":["claude-*"]}]'></textarea>
-          </div>
-          <p class="muted" style="font-size:11px;margin:6px 0 0"><span class="mono">groups</span> and/or <span class="mono">email_domains</span> select a policy; <span class="mono">allowed_models</span> globs grant models; <span class="mono">deny_models</span> globs always win; <span class="mono">budget_usd</span>/<span class="mono">budget_period</span> cap spend; <span class="mono">"admin": true</span> grants admin API access. No matching policy = no models.</p>
-          <div class="inline-flex" style="margin-top:12px;gap:10px">
-            <button class="btn sm" id="oidc-save">Save SSO</button>
-            <span class="muted" id="oidc-status" style="font-size:12px" aria-live="polite"></span>
-          </div>
-        </div>
-        <div class="card" id="settings-claude" style="max-width:720px;margin-top:18px">
-          <div class="card-title"><h3>Claude Desktop models</h3><span class="hint">rename for Claude clients</span></div>
-          <div class="check-row">
-            <label class="switch"><input id="claude-mode" type="checkbox" aria-label="Expose Claude-compatible model IDs"><span class="slider"></span></label>
-            <span class="muted" style="font-size:13px">Expose Claude-compatible model IDs (rename)</span>
-          </div>
-          <div class="inline-flex" style="margin-top:12px;gap:16px;flex-wrap:wrap" role="radiogroup" aria-label="Claude exposure scope">
-            <label class="inline-flex muted" style="font-size:13px"><input type="radio" name="claude-scope" value="all"> All discovered models</label>
-            <label class="inline-flex muted" style="font-size:13px"><input type="radio" name="claude-scope" value="selected"> Only models visible in /v1/models</label>
-          </div>
-          <p class="muted" style="font-size:12px;margin:10px 0 0">When on, non-Claude models are listed as brand-free <span class="mono">claude-&lt;tier&gt;--&lt;hash&gt;</span> IDs (e.g. <span class="mono">claude-sonnet--539581ed</span>) so Claude Desktop/Code’s validator accepts them. Real Claude IDs stay unchanged; original slugs stay routable.</p>
-          <div class="field" style="margin-top:12px;max-width:260px">
-            <label for="claude-tier">Family tier for aliases</label>
-            <select id="claude-tier">
-              <option value="none">none (no tier routing)</option>
-              <option value="haiku">haiku</option>
-              <option value="sonnet">sonnet</option>
-              <option value="opus">opus</option>
-            </select>
-            <p class="muted" style="font-size:11px;margin:6px 0 0">Lets Claude sessions/sub-agents that ask for a tier resolve to a custom model. Real Claude models keep their own tier; one model per tier is marked the family default.</p>
-          </div>
-          <div class="inline-flex" style="margin-top:12px;gap:10px">
-            <button class="btn sm" id="claude-save">Save exposure</button>
-            <span class="muted" id="claude-status" style="font-size:12px" aria-live="polite"></span>
-          </div>
-        </div>
-        <div class="card" id="settings-desktop" style="max-width:720px;margin-top:18px">
-          <div class="card-title"><h3>Desktop setup config</h3><span class="hint">portable base64 bundle</span></div>
-          <p class="muted" style="font-size:12px;margin:0 0 12px">Generate a portable Claude Desktop 3p managed-profile bundle (base64 JSON) for the <span class="mono">apply-desktop-config</span> applier. It embeds this origin and the selected model IDs.</p>
-          <div class="grid-2">
-            <div class="field">
-              <label for="dc-kind">Credential</label>
-              <select id="dc-kind">
-                <option value="interactive">Interactive sign-in (recommended)</option>
-                <option value="static">Static key (creates a new client key)</option>
+
+        <div class="tab-panel" id="settings-panel-claude" data-tab-group="settings" role="tabpanel" aria-labelledby="settings-tab-claude" tabindex="0" hidden>
+          <div class="card" id="settings-claude" style="max-width:720px">
+            <div class="card-title"><h3>Claude Desktop models</h3><span class="hint">rename for Claude clients</span></div>
+            <div class="check-row">
+              <label class="switch"><input id="claude-mode" type="checkbox" aria-label="Expose Claude-compatible model IDs"><span class="slider"></span></label>
+              <span class="muted" style="font-size:13px">Expose Claude-compatible model IDs (rename)</span>
+            </div>
+            <div class="inline-flex" style="margin-top:12px;gap:16px;flex-wrap:wrap" role="radiogroup" aria-label="Claude exposure scope">
+              <label class="inline-flex muted" style="font-size:13px"><input type="radio" name="claude-scope" value="all"> All discovered models</label>
+              <label class="inline-flex muted" style="font-size:13px"><input type="radio" name="claude-scope" value="selected"> Only models visible in /v1/models</label>
+            </div>
+            <p class="muted" style="font-size:12px;margin:10px 0 0">When on, non-Claude models are listed as brand-free <span class="mono">claude-&lt;tier&gt;--&lt;hash&gt;</span> IDs (e.g. <span class="mono">claude-sonnet--539581ed</span>) so Claude Desktop/Code’s validator accepts them. Real Claude IDs stay unchanged; original slugs stay routable.</p>
+            <div class="field" style="margin-top:12px;max-width:260px">
+              <label for="claude-tier">Family tier for aliases</label>
+              <select id="claude-tier">
+                <option value="none">none (no tier routing)</option>
+                <option value="haiku">haiku</option>
+                <option value="sonnet">sonnet</option>
+                <option value="opus">opus</option>
               </select>
+              <p class="muted" style="font-size:11px;margin:6px 0 0">Lets Claude sessions/sub-agents that ask for a tier resolve to a custom model. Real Claude models keep their own tier; one model per tier is marked the family default.</p>
             </div>
-            <div class="field">
-              <label for="dc-models">Models</label>
-              <select id="dc-models">
-                <option value="all">All discovered models</option>
-                <option value="visible">Visible in /v1/models</option>
-              </select>
+            <div class="inline-flex" style="margin-top:12px;gap:10px">
+              <button class="btn sm" id="claude-save">Save exposure</button>
+              <span class="muted" id="claude-status" style="font-size:12px" aria-live="polite"></span>
             </div>
           </div>
-          <p class="muted" id="dc-hint" style="font-size:12px;margin:8px 0 0">Interactive sign-in runs Relay's device flow; no secret is embedded. Static mints a new inference-scoped client key and embeds it in the bundle.</p>
-          <div class="inline-flex" style="margin-top:12px;gap:10px;align-items:center">
-            <button class="btn primary sm" id="dc-generate">Generate config</button>
-            <span class="muted" id="dc-status" style="font-size:12px" aria-live="polite"></span>
+          <div class="card" id="settings-desktop" style="max-width:720px;margin-top:18px">
+            <div class="card-title"><h3>Desktop setup config</h3><span class="hint">portable base64 bundle</span></div>
+            <p class="muted" style="font-size:12px;margin:0 0 12px">Generate a portable Claude Desktop 3p managed-profile bundle (base64 JSON) for the <span class="mono">apply-desktop-config</span> applier. It embeds this origin and the selected model IDs.</p>
+            <div class="grid-2">
+              <div class="field">
+                <label for="dc-kind">Credential</label>
+                <select id="dc-kind">
+                  <option value="interactive">Interactive sign-in (recommended)</option>
+                  <option value="static">Static key (creates a new client key)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="dc-models">Models</label>
+                <select id="dc-models">
+                  <option value="all">All discovered models</option>
+                  <option value="visible">Visible in /v1/models</option>
+                </select>
+              </div>
+            </div>
+            <p class="muted" id="dc-hint" style="font-size:12px;margin:8px 0 0">Interactive sign-in runs Relay's device flow; no secret is embedded. Static mints a new inference-scoped client key and embeds it in the bundle.</p>
+            <div class="inline-flex" style="margin-top:12px;gap:10px;align-items:center">
+              <button class="btn primary sm" id="dc-generate">Generate config</button>
+              <span class="muted" id="dc-status" style="font-size:12px" aria-live="polite"></span>
+            </div>
+            <div id="dc-result" class="hidden" style="margin-top:12px">
+              <div class="field">
+                <label for="dc-output">Base64 config (treat as a secret)</label>
+                <textarea id="dc-output" rows="4" readonly spellcheck="false"></textarea>
+              </div>
+              <div class="inline-flex" style="margin-top:8px;gap:10px;align-items:center;flex-wrap:wrap">
+                <button class="btn sm" id="dc-copy">Copy</button>
+                <span class="muted" id="dc-key-info" style="font-size:12px" aria-live="polite"></span>
+              </div>
+              <p class="muted" style="font-size:11px;margin:8px 0 0">Apply with <span class="mono">bun scripts/apply-desktop-config.mjs '&lt;base64&gt;'</span> (or the <span class="mono">relay-apply-desktop-config</span> bin); base64 is not encryption — treat the bundle like a secret.</p>
+            </div>
           </div>
-          <div id="dc-result" class="hidden" style="margin-top:12px">
-            <div class="field">
-              <label for="dc-output">Base64 config (treat as a secret)</label>
-              <textarea id="dc-output" rows="4" readonly spellcheck="false"></textarea>
+        </div>
+
+        <div class="tab-panel" id="settings-panel-pricing" data-tab-group="settings" role="tabpanel" aria-labelledby="settings-tab-pricing" tabindex="0" hidden>
+          <div class="card" id="settings-pricing" style="max-width:720px">
+            <div class="card-title"><h3>Model pricing</h3><span class="hint">USD per 1M tokens · estimates</span></div>
+            <div id="price-list"></div>
+            <div class="inline-flex" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+              <input id="price-model" type="text" placeholder="model or glob" style="flex:1;min-width:160px" aria-label="Price model or glob" />
+              <input id="price-in" type="number" step="0.01" min="0" placeholder="input $" style="width:100px" aria-label="Input price per million tokens" />
+              <input id="price-out" type="number" step="0.01" min="0" placeholder="output $" style="width:100px" aria-label="Output price per million tokens" />
+              <input id="price-cache-read" type="number" step="0.01" min="0" placeholder="cache read $" style="width:118px" aria-label="Cache read price per million tokens (optional; defaults to 0.1× input)" />
+              <input id="price-cache-write" type="number" step="0.01" min="0" placeholder="cache write $" style="width:118px" aria-label="Cache write price per million tokens (optional; defaults to 1.25× input)" />
+              <button class="btn sm" id="price-add">Add</button>
             </div>
-            <div class="inline-flex" style="margin-top:8px;gap:10px;align-items:center;flex-wrap:wrap">
-              <button class="btn sm" id="dc-copy">Copy</button>
-              <span class="muted" id="dc-key-info" style="font-size:12px" aria-live="polite"></span>
+            <div class="error-text" id="price-error" role="alert" aria-live="polite" style="margin-top:6px"></div>
+            <div class="inline-flex" style="margin-top:8px;gap:10px;flex-wrap:wrap">
+              <button class="btn sm" id="price-save">Save prices</button>
+              <button class="btn sm danger" id="cache-clear">Clear response cache</button>
+              <button class="btn sm danger" id="revoke-devices">Revoke device tokens</button>
+              <span class="muted" id="price-status" style="font-size:12px" aria-live="polite"></span>
             </div>
-            <p class="muted" style="font-size:11px;margin:8px 0 0">Apply with <span class="mono">bun scripts/apply-desktop-config.mjs '&lt;base64&gt;'</span> (or the <span class="mono">relay-apply-desktop-config</span> bin); base64 is not encryption — treat the bundle like a secret.</p>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="settings-panel-access" data-tab-group="settings" role="tabpanel" aria-labelledby="settings-tab-access" tabindex="0" hidden>
+          <div class="card" id="settings-sso" style="max-width:720px">
+            <div class="card-title"><h3>Enterprise SSO (OIDC)</h3><span class="hint" id="oidc-state">disabled</span></div>
+            <p class="muted" style="font-size:12px;margin:0 0 12px">Validate IdP tokens sent to <span class="mono">/v1/*</span> as <span class="mono">Authorization: Bearer</span> (Claude Desktop OIDC credential kind). Access is default-deny and granted by the policies below.</p>
+            <div class="grid-2">
+              <div class="field"><label for="oidc-issuer">Issuer URL</label><input id="oidc-issuer" type="text" placeholder="https://idp.example.com" /></div>
+              <div class="field"><label for="oidc-audience">Audience (comma-separated)</label><input id="oidc-audience" type="text" placeholder="relay-api, desktop-client-id" /></div>
+              <div class="field"><label for="oidc-client-id">Client ID (dashboard login)</label><input id="oidc-client-id" type="text" placeholder="optional" /></div>
+              <div class="field"><label for="oidc-secret">Client secret (optional)</label><input id="oidc-secret" type="password" placeholder="leave blank to keep" autocomplete="new-password" /></div>
+              <div class="field"><label for="oidc-groups-claim">Groups claim</label><input id="oidc-groups-claim" type="text" placeholder="groups" /></div>
+              <div class="field"><label for="oidc-email-claim">Email claim</label><input id="oidc-email-claim" type="text" placeholder="email" /></div>
+            </div>
+            <div class="field" style="margin-top:6px">
+              <label for="oidc-policies">Group → model policies (JSON, first match wins)</label>
+              <textarea id="oidc-policies" rows="6" spellcheck="false" placeholder='[{"name":"eng","groups":["eng"],"allowed_models":["claude-*"]}]'></textarea>
+            </div>
+            <p class="muted" style="font-size:11px;margin:6px 0 0"><span class="mono">groups</span> and/or <span class="mono">email_domains</span> select a policy; <span class="mono">allowed_models</span> globs grant models; <span class="mono">deny_models</span> globs always win; <span class="mono">budget_usd</span>/<span class="mono">budget_period</span> cap spend; <span class="mono">"admin": true</span> grants admin API access. No matching policy = no models.</p>
+            <div class="inline-flex" style="margin-top:12px;gap:10px">
+              <button class="btn sm" id="oidc-save">Save SSO</button>
+              <span class="muted" id="oidc-status" style="font-size:12px" aria-live="polite"></span>
+            </div>
+          </div>
+          <div class="card" id="settings-audit" style="max-width:720px;margin-top:18px">
+            <div class="card-title"><h3>Auth audit</h3><span class="hint">latest sign-ins &amp; device events</span></div>
+            <div id="audit-list" class="muted" style="font-size:12px;display:flex;flex-direction:column;gap:8px"></div>
+            <div class="inline-flex" style="margin-top:10px;gap:10px">
+              <button class="btn sm danger" id="audit-clear-btn">Clear audit log</button>
+              <span class="muted" id="audit-status" style="font-size:12px" aria-live="polite"></span>
+            </div>
+          </div>
+          <div class="card" id="settings-sessions" style="max-width:720px;margin-top:18px">
+            <div class="card-title"><h3>Dashboard sessions</h3><span class="hint">per-user OIDC logins</span></div>
+            <div id="session-list" class="muted" style="font-size:12px;display:flex;flex-direction:column;gap:8px"></div>
+            <div class="inline-flex" style="margin-top:10px;gap:10px">
+              <button class="btn sm danger" id="sessions-revoke-all">Revoke all sessions</button>
+              <span class="muted" id="sessions-status" style="font-size:12px" aria-live="polite"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="settings-panel-connection" data-tab-group="settings" role="tabpanel" aria-labelledby="settings-tab-connection" tabindex="0" hidden>
+          <div class="card" id="settings-connection" style="max-width:720px">
+            <div class="card-title"><h3>Connection</h3></div>
+            <div id="settings-meta" class="muted" style="font-size:13px;display:flex;flex-direction:column;gap:10px"></div>
           </div>
         </div>
       </section>
@@ -911,7 +954,17 @@
           <div class="muted" style="font-size:12px;margin-top:10px" id="ent-updated">Not loaded</div>
         </div>
 
-        <div class="card" id="ent-access-card" style="margin-top:18px">
+        <div class="tabbar" data-tab-group="enterprise" role="tablist" aria-label="Enterprise sections">
+          <button type="button" role="tab" id="ent-tab-mcp" aria-controls="ent-panel-mcp" aria-selected="true" tabindex="0">MCP servers</button>
+          <button type="button" role="tab" id="ent-tab-skills" aria-controls="ent-panel-skills" aria-selected="false" tabindex="-1">Skills &amp; plugins</button>
+          <button type="button" role="tab" id="ent-tab-claude" aria-controls="ent-panel-claude" aria-selected="false" tabindex="-1">Claude settings</button>
+          <button type="button" role="tab" id="ent-tab-preview" aria-controls="ent-panel-preview" aria-selected="false" tabindex="-1">Preview</button>
+          <button type="button" role="tab" id="ent-tab-bootstrap" aria-controls="ent-panel-bootstrap" aria-selected="false" tabindex="-1">Bootstrap</button>
+          <button type="button" role="tab" id="ent-tab-access" aria-controls="ent-panel-access" aria-selected="false" tabindex="-1">Access explainer</button>
+        </div>
+
+        <div class="tab-panel" id="ent-panel-access" data-tab-group="enterprise" role="tabpanel" aria-labelledby="ent-tab-access" tabindex="0" hidden>
+        <div class="card" id="ent-access-card">
           <div class="card-title"><h3>Access explainer</h3><span class="hint">why a model is allowed or denied</span></div>
           <p class="muted" style="font-size:12.5px;margin:0 0 14px">Evaluate effective model access for a client key or an OIDC identity (email and/or groups) using the same policy resolution and model-visibility logic as request enforcement.</p>
           <div class="grid-2">
@@ -951,7 +1004,10 @@
           <div id="ax-result" class="hidden" style="margin-top:14px"></div>
         </div>
 
-        <div class="card" id="boots-card" style="margin-top:18px">
+        </div>
+
+        <div class="tab-panel" id="ent-panel-bootstrap" data-tab-group="enterprise" role="tabpanel" aria-labelledby="ent-tab-bootstrap" tabindex="0" hidden>
+        <div class="card" id="boots-card">
           <div class="card-title"><h3>Desktop bootstrap server (3P)</h3><span class="hint">central 3P config delivery</span></div>
           <p class="muted" style="font-size:12.5px;margin:0 0 14px">Devices only need the minimal local bootstrap snippet below. Claude Desktop fetches this endpoint for a flat managed config delivered with <span class="mono">bootstrapEnabled</span>, <span class="mono">bootstrapUrl</span>, <span class="mono">bootstrapHeaders</span> or <span class="mono">bootstrapOidc</span> and <span class="mono">trustBootstrapDelivery: true</span>, and applies inference, models, MCP servers, skills/plugins and Claude Code settings centrally. With <span class="mono">bootstrapOidc</span> configured, each user signs in through Relay's OIDC Provider and receives their per-user account sync (memories/instructions, connectors, skills).</p>
 
@@ -1124,6 +1180,7 @@
             <p class="muted" style="font-size:11px;margin:10px 0 0">The minimal snippet can be deployed once per device via MDM or a script. The bootstrap token value is sensitive and is only returned when generated or rotated.</p>
           </div>
         </div>
+        </div>
 
         <div id="ent-loading" class="card" style="margin-top:18px" role="status" aria-live="polite">
           <div class="muted" style="font-size:12.5px;margin-bottom:12px">Loading enterprise policy…</div>
@@ -1138,7 +1195,8 @@
         </div>
 
         <div id="ent-form" class="hidden">
-          <div class="card" style="margin-top:18px">
+          <div class="tab-panel" id="ent-panel-mcp" data-tab-group="enterprise" role="tabpanel" aria-labelledby="ent-tab-mcp" tabindex="0">
+          <div class="card">
             <div class="card-title"><h3>Managed MCP servers</h3><span class="hint">Claude Code &amp; Desktop</span></div>
             <div class="ent-toggle-list">
               <div class="check-row ent-toggle-row">
@@ -1158,8 +1216,10 @@
             <div class="error-text" id="ent-mcp-error" role="alert" aria-live="polite"></div>
             <p class="muted" style="font-size:11px;margin:4px 0 0">Tool policy values: <span class="mono">allow</span>, <span class="mono">ask</span>, <span class="mono">ask-session</span>, <span class="mono">blocked</span>. Headers and environment may contain secrets — they are never logged by the dashboard.</p>
           </div>
+          </div>
 
-          <div class="card" style="margin-top:18px">
+          <div class="tab-panel" id="ent-panel-skills" data-tab-group="enterprise" role="tabpanel" aria-labelledby="ent-tab-skills" tabindex="0" hidden>
+          <div class="card">
             <div class="card-title"><h3>Skills &amp; plugins</h3><span class="hint">availability controls</span></div>
             <div class="ent-toggle-list">
               <div class="check-row ent-toggle-row">
@@ -1185,8 +1245,10 @@
               <p class="muted" style="font-size:11px;margin:6px 0 0">Map a skill name to <span class="mono">on</span>, <span class="mono">name-only</span>, <span class="mono">user-invocable-only</span> or <span class="mono">off</span>.</p>
             </div>
           </div>
+          </div>
 
-          <div class="card" style="margin-top:18px">
+          <div class="tab-panel" id="ent-panel-claude" data-tab-group="enterprise" role="tabpanel" aria-labelledby="ent-tab-claude" tabindex="0" hidden>
+          <div class="card">
             <div class="card-title"><h3>Advanced Claude Code managed settings (JSON)</h3><span class="hint">raw policy merge</span></div>
             <div class="field" style="margin-bottom:0">
               <label for="ent-claude-settings">Claude Code settings object</label>
@@ -1203,8 +1265,10 @@
               <p class="muted" style="font-size:11px;margin:6px 0 0">Merged into the Desktop managed profile embedded in setup bundles (e.g. <span class="mono">orgPluginSettings</span>, <span class="mono">allowedPluginMarketplaces</span>). System keys such as <span class="mono">managedMcpServers</span>, <span class="mono">disableBundledSkills</span> and the toggles above are generated automatically from the controls and can be overridden here if needed.</p>
             </div>
           </div>
+          </div>
 
-          <div class="card" style="margin-top:18px">
+          <div class="tab-panel" id="ent-panel-preview" data-tab-group="enterprise" role="tabpanel" aria-labelledby="ent-tab-preview" tabindex="0" hidden>
+          <div class="card">
             <div class="card-title"><h3>Derived managed settings preview</h3><span class="hint">read-only · last load/save</span></div>
             <details class="ent-preview-details" open>
               <summary>Show derived JSON</summary>
@@ -1217,6 +1281,7 @@
                 <pre id="ent-preview-desktop" class="ent-preview mono"></pre>
               </div>
             </details>
+          </div>
           </div>
 
           <div class="card ent-action-bar" id="ent-action-bar">
@@ -1233,17 +1298,16 @@
           <div><h2>Identity &amp; OIDC provider</h2><p>Local users, groups, roles, invites, waitlist and OIDC clients served by Relay.</p></div>
           <button class="btn sm" id="identity-reload-btn" type="button">Reload</button>
         </div>
-        <nav class="settings-nav" id="identity-nav" aria-label="Identity sections">
-          <a href="#identity-provider">Provider</a>
-          <a href="#identity-registration">Registration</a>
-          <a href="#identity-users">Users</a>
-          <a href="#identity-groups">Groups</a>
-          <a href="#identity-roles">Roles</a>
-          <a href="#identity-invites">Invites</a>
-          <a href="#identity-waitlist">Waitlist</a>
-          <a href="#identity-clients">OIDC clients</a>
-        </nav>
+        <div class="tabbar" id="identity-nav" data-tab-group="identity" role="tablist" aria-label="Identity sections">
+          <button type="button" role="tab" id="identity-tab-provider" aria-controls="identity-panel-provider" aria-selected="true" tabindex="0">Provider</button>
+          <button type="button" role="tab" id="identity-tab-registration" aria-controls="identity-panel-registration" aria-selected="false" tabindex="-1">Registration</button>
+          <button type="button" role="tab" id="identity-tab-users" aria-controls="identity-panel-users" aria-selected="false" tabindex="-1">Users</button>
+          <button type="button" role="tab" id="identity-tab-groups" aria-controls="identity-panel-groups" aria-selected="false" tabindex="-1">Groups &amp; roles</button>
+          <button type="button" role="tab" id="identity-tab-invites" aria-controls="identity-panel-invites" aria-selected="false" tabindex="-1">Invites &amp; waitlist</button>
+          <button type="button" role="tab" id="identity-tab-clients" aria-controls="identity-panel-clients" aria-selected="false" tabindex="-1">OIDC clients</button>
+        </div>
 
+        <div class="tab-panel" id="identity-panel-provider" data-tab-group="identity" role="tabpanel" aria-labelledby="identity-tab-provider" tabindex="0">
         <div class="card" id="identity-provider">
           <div class="card-title">
             <div><h3>OIDC Provider</h3><span class="hint">Relay as an OpenID Connect provider</span></div>
@@ -1333,7 +1397,10 @@
           </form>
         </div>
 
-        <div class="card" id="identity-registration" style="margin-top:18px">
+        </div>
+
+        <div class="tab-panel" id="identity-panel-registration" data-tab-group="identity" role="tabpanel" aria-labelledby="identity-tab-registration" tabindex="0" hidden>
+        <div class="card" id="identity-registration">
           <div class="card-title"><h3>Registration restrictions</h3><span class="hint">GET/POST /admin/registration-policy</span></div>
           <p class="identity-sub">Controls who can self-register and which defaults apply to new accounts and approved waitlist entries.</p>
           <form id="rp-form" novalidate>
@@ -1376,7 +1443,10 @@
           </form>
         </div>
 
-        <div class="card" id="identity-users" style="margin-top:18px">
+        </div>
+
+        <div class="tab-panel" id="identity-panel-users" data-tab-group="identity" role="tabpanel" aria-labelledby="identity-tab-users" tabindex="0" hidden>
+        <div class="card" id="identity-users">
           <div class="card-title">
             <div><h3>Users</h3><span class="hint">local accounts, roles and groups</span></div>
             <div class="filters">
@@ -1392,7 +1462,10 @@
           </table></div>
         </div>
 
-        <div class="card" id="identity-groups" style="margin-top:18px">
+        </div>
+
+        <div class="tab-panel" id="identity-panel-groups" data-tab-group="identity" role="tabpanel" aria-labelledby="identity-tab-groups" tabindex="0" hidden>
+        <div class="card" id="identity-groups">
           <div class="card-title">
             <div><h3>Groups</h3><span class="hint">group membership</span></div>
             <div class="filters">
@@ -1422,7 +1495,10 @@
           </table></div>
         </div>
 
-        <div class="card" id="identity-invites" style="margin-top:18px">
+        </div>
+
+        <div class="tab-panel" id="identity-panel-invites" data-tab-group="identity" role="tabpanel" aria-labelledby="identity-tab-invites" tabindex="0" hidden>
+        <div class="card" id="identity-invites">
           <div class="card-title">
             <div><h3>Invites</h3><span class="hint">invite tokens are shown once</span></div>
             <div class="filters">
@@ -1485,7 +1561,10 @@
           </table></div>
         </div>
 
-        <div class="card" id="identity-clients" style="margin-top:18px">
+        </div>
+
+        <div class="tab-panel" id="identity-panel-clients" data-tab-group="identity" role="tabpanel" aria-labelledby="identity-tab-clients" tabindex="0" hidden>
+        <div class="card" id="identity-clients">
           <div class="card-title">
             <div><h3>OIDC clients</h3><span class="hint">applications signing in with Relay</span></div>
             <div class="filters">
@@ -1509,6 +1588,7 @@
             <thead><tr><th scope="col">Name</th><th scope="col">Client ID</th><th scope="col">Type</th><th scope="col">Redirect URIs</th><th scope="col">Scopes</th><th scope="col">Enabled</th><th scope="col"><span class="hidden">Actions</span></th></tr></thead>
             <tbody id="identity-clients-body"><tr><td colspan="7"><div class="skeleton" style="width:55%"></div></td></tr></tbody>
           </table></div>
+        </div>
         </div>
       </section>
     </main>
@@ -1551,15 +1631,15 @@ function svg(name, size = 18) {
 }
 
 const NAV = [
-  { id: 'overview', label: 'Overview', icon: 'dashboard', title: 'Overview', sub: 'Gateway health and recent traffic' },
-  { id: 'providers', label: 'Providers', icon: 'server', title: 'Providers', sub: 'Upstream endpoints and API keys' },
-  { id: 'clients', label: 'Clients', icon: 'key', title: 'Client keys', sub: 'Per-client API keys, scopes and access' },
-  { id: 'catalog', label: 'Catalog', icon: 'boxes', title: 'Model catalog', sub: 'Discovered models and visibility' },
-  { id: 'logs', label: 'Logs', icon: 'scroll', title: 'Request logs', sub: 'Live traffic stream' },
-  { id: 'analytics', label: 'Analytics', icon: 'activity', title: 'Analytics', sub: 'Requests, errors and latency over time' },
-  { id: 'enterprise', label: 'Enterprise', icon: 'building', title: 'Enterprise', sub: 'Managed MCP servers, skills and Claude settings' },
-  { id: 'identity', label: 'Identity', icon: 'users', title: 'Identity', sub: 'Users, groups, roles, invites, waitlist and OIDC provider' },
-  { id: 'settings', label: 'Settings', icon: 'settings', title: 'Settings', sub: 'Fallbacks and connection' },
+  { id: 'overview', label: 'Overview', icon: 'dashboard', group: 'Monitor', title: 'Overview', sub: 'Gateway health and recent traffic' },
+  { id: 'logs', label: 'Logs', icon: 'scroll', group: 'Monitor', title: 'Request logs', sub: 'Live traffic stream' },
+  { id: 'analytics', label: 'Analytics', icon: 'activity', group: 'Monitor', title: 'Analytics', sub: 'Requests, errors and latency over time' },
+  { id: 'providers', label: 'Providers', icon: 'server', group: 'Gateway', title: 'Providers', sub: 'Upstream endpoints and API keys' },
+  { id: 'clients', label: 'Clients', icon: 'key', group: 'Gateway', title: 'Client keys', sub: 'Per-client API keys, scopes and access' },
+  { id: 'catalog', label: 'Catalog', icon: 'boxes', group: 'Gateway', title: 'Model catalog', sub: 'Discovered models and visibility' },
+  { id: 'enterprise', label: 'Enterprise', icon: 'building', group: 'Administration', title: 'Enterprise', sub: 'Managed MCP servers, skills and Claude settings' },
+  { id: 'identity', label: 'Identity', icon: 'users', group: 'Administration', title: 'Identity', sub: 'Users, groups, roles, invites, waitlist and OIDC provider' },
+  { id: 'settings', label: 'Settings', icon: 'settings', group: 'Administration', title: 'Settings', sub: 'Fallbacks, access, Claude exposure and pricing' },
 ];
 
 /* =========================================================================
@@ -1711,6 +1791,8 @@ function showApp(me) {
   $('#conn-text').textContent = principalEmail ? principalEmail : (generated ? 'Temp key active' : 'Authenticated');
   $('#conn-dot').className = 'dot ' + (generated ? 'bad' : 'ok');
   syncSidebarMode();
+  syncTopbarHeight();
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(syncTopbarHeight);
 }
 
 $('#login-switch-btn').addEventListener('click', () => withBusy($('#login-switch-btn'), async () => {
@@ -1731,15 +1813,39 @@ let catalogCache = null;
 
 function buildNav() {
   const nav = $('#nav');
-  nav.innerHTML = NAV.map((item) =>
-    '<button data-view="' + item.id + '"' + (item.id === currentView ? ' class="active"' : '') + '>' + svg(item.icon) + '<span>' + item.label + '</span></button>'
-  ).join('');
+  let lastGroup = null;
+  const parts = [];
+  NAV.forEach((item) => {
+    if (item.group && item.group !== lastGroup) {
+      lastGroup = item.group;
+      parts.push('<div class="nav-label" role="presentation">' + esc(item.group) + '</div>');
+    }
+    parts.push('<button type="button" data-view="' + esc(item.id) + '"' + (item.id === currentView ? ' class="active"' : '') + '>' + svg(item.icon) + '<span>' + esc(item.label) + '</span></button>');
+  });
+  nav.innerHTML = parts.join('');
   nav.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-view]');
     if (!btn) return;
-    setView(btn.dataset.view);
+    goToView(btn.dataset.view);
     setDrawer(false, true);
   });
+}
+
+function goToView(id) {
+  const changed = id !== currentView;
+  setView(id);
+  if (changed) {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    clearSectionHash();
+  }
+}
+
+function clearSectionHash() {
+  try {
+    if (location.hash && window.history && history.replaceState) {
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+  } catch {}
 }
 
 function setView(id) {
@@ -1749,6 +1855,7 @@ function setView(id) {
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + id));
   $('#view-title').textContent = item.title;
   $('#view-sub').textContent = item.sub;
+  syncTopbarHeight();
   if (id !== 'logs') closeLogStream();
   if (id === 'overview') loadOverview();
   if (id === 'providers') loadProviders();
@@ -1759,6 +1866,126 @@ function setView(id) {
   if (id === 'enterprise') loadEnterprisePolicy();
   if (id === 'identity') loadIdentity();
   if (id === 'settings') loadSettings();
+}
+
+/* =========================================================================
+   Topbar offset (keeps sticky tab bars below the sticky topbar)
+   ========================================================================= */
+function syncTopbarHeight() {
+  const bar = $('.topbar');
+  if (!bar) return;
+  const h = Math.round(bar.getBoundingClientRect().height);
+  if (h > 0) document.documentElement.style.setProperty('--topbar-h', h + 'px');
+}
+function topbarOffset() {
+  const bar = $('.topbar');
+  return bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+}
+if (typeof ResizeObserver === 'function') {
+  const bar = $('.topbar');
+  if (bar) new ResizeObserver(() => syncTopbarHeight()).observe(bar);
+}
+window.addEventListener('resize', syncTopbarHeight);
+
+/* =========================================================================
+   Tabbed sections (role=tablist/tab/tabpanel, roving tabindex)
+   ========================================================================= */
+function initTabGroups() {
+  $$('[data-tab-group][role="tablist"]').forEach((list) => {
+    if (list.__tabsReady) return;
+    const group = list.dataset.tabGroup || '';
+    if (!/^[a-z0-9-]+$/.test(group)) return;
+    const tabs = Array.from(list.querySelectorAll('[role="tab"]')).filter((t) => t.getAttribute('aria-controls'));
+    if (!tabs.length) return;
+    const panels = new Map();
+    tabs.forEach((tab) => {
+      const panel = document.getElementById(tab.getAttribute('aria-controls'));
+      if (panel) panels.set(tab, panel);
+    });
+
+    function activate(tab, opts) {
+      const options = opts || {};
+      if (!tab || tabs.indexOf(tab) < 0) return;
+      tabs.forEach((t) => {
+        const on = t === tab;
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+        t.tabIndex = on ? 0 : -1;
+        const panel = panels.get(t);
+        if (panel) {
+          if (on) panel.removeAttribute('hidden');
+          else panel.setAttribute('hidden', '');
+        }
+      });
+      if (options.focus) {
+        try { tab.focus({ preventScroll: true }); } catch { tab.focus(); }
+      }
+      if (options.scroll !== false) {
+        try { tab.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch {}
+      }
+      if (options.scrollPanel) {
+        const panel = panels.get(tab);
+        if (panel) {
+          const offset = topbarOffset() + Math.round(list.getBoundingClientRect().height) + 16;
+          if (panel.getBoundingClientRect().top < offset) {
+            try { panel.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch { panel.scrollIntoView(); }
+          }
+        }
+      }
+      if (options.updateHash) {
+        const panel = panels.get(tab);
+        try {
+          if (panel && panel.id && window.history && history.replaceState) {
+            history.replaceState(null, '', '#' + panel.id);
+          }
+        } catch {}
+      }
+    }
+
+    list.__activateTab = activate;
+    list.addEventListener('click', (e) => {
+      const tab = e.target.closest('[role="tab"]');
+      if (!tab || tabs.indexOf(tab) < 0) return;
+      if (tab.getAttribute('aria-selected') === 'true') return;
+      activate(tab, { scrollPanel: true, updateHash: true });
+    });
+    list.addEventListener('keydown', (e) => {
+      const current = tabs.indexOf(document.activeElement);
+      if (current < 0) return;
+      let next = -1;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (current + 1) % tabs.length;
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (current - 1 + tabs.length) % tabs.length;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = tabs.length - 1;
+      else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        activate(tabs[current], { scrollPanel: true, updateHash: true });
+        return;
+      } else return;
+      if (next >= 0) {
+        e.preventDefault();
+        activate(tabs[next], { focus: true, scrollPanel: true, updateHash: true });
+      }
+    });
+    const initial = tabs.find((t) => t.getAttribute('aria-selected') === 'true') || tabs[0];
+    activate(initial, { scroll: false });
+    list.__tabsReady = true;
+  });
+}
+
+/* Select the tab that hosts a given element (used by hash/onboarding links). */
+function revealTabForElement(el) {
+  if (!el) return;
+  const panel = el.closest('[role="tabpanel"][data-tab-group]');
+  if (!panel) return;
+  const group = panel.dataset.tabGroup || '';
+  if (!/^[a-z0-9-]+$/.test(group)) return;
+  const list = document.querySelector('[data-tab-group="' + group + '"][role="tablist"]');
+  if (!list || typeof list.__activateTab !== 'function') return;
+  const labelledBy = panel.getAttribute('aria-labelledby');
+  const tab = labelledBy ? document.getElementById(labelledBy) : null;
+  if (tab && tab.getAttribute('role') === 'tab' && tab.getAttribute('aria-selected') !== 'true') {
+    list.__activateTab(tab, { scroll: false });
+  }
 }
 
 $('#logout-btn').innerHTML = svg('logout') + '<span>Sign out</span>';
@@ -1950,13 +2177,30 @@ function navigateToTarget(target) {
       return;
     }
   }
-  if (hash.indexOf('settings-') === 0 && currentView !== 'settings') setView('settings');
   const el = document.getElementById(hash);
   if (!el) return;
+  // Reveal the owning view and tab section before scrolling to the target.
+  const viewEl = el.closest('.view');
+  if (viewEl && viewEl.id.indexOf('view-') === 0) {
+    const viewId = viewEl.id.slice(5);
+    if (viewId !== currentView && NAV.some((n) => n.id === viewId)) setView(viewId);
+  }
+  revealTabForElement(el);
   el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
   try { el.focus({ preventScroll: true }); } catch {}
 }
+
+/* In-page hash links (e.g. cross-references between views/tabs) route through
+   navigateToTarget so the target view and tab section are revealed first. */
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[href^="#"]');
+  if (!a || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+  const href = a.getAttribute('href') || '';
+  if (href.length < 2) return;
+  e.preventDefault();
+  navigateToTarget(href);
+});
 
 /* =========================================================================
    Onboarding readiness checklist
@@ -6118,14 +6362,6 @@ function bindIdentityActions() {
   const waitFilter = document.getElementById('identity-waitlist-filter');
   if (waitFilter) waitFilter.addEventListener('change', () => loadIdentityWaitlist());
 
-  const nav = document.getElementById('identity-nav');
-  if (nav) nav.addEventListener('click', (e) => {
-    const a = e.target.closest('a[href^="#"]');
-    if (!a) return;
-    e.preventDefault();
-    navigateToTarget(a.getAttribute('href'));
-  });
-
   const dismiss = (calloutId, btnId, inputIds) => {
     const btn = document.getElementById(btnId);
     if (!btn) return;
@@ -6565,7 +6801,12 @@ function boot() {
   if (booted) { setView(currentView); return; }
   booted = true;
   buildNav();
+  initTabGroups();
   setView('overview');
+  if (location.hash && location.hash.length > 1) {
+    const target = location.hash;
+    setTimeout(() => navigateToTarget(target), 0);
+  }
 }
 
 (async function init() {
