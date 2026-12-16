@@ -112,11 +112,12 @@ Claude filters to IDs containing `claude`/`anthropic` and reads:
 **Implemented:** [docs/claude-desktop-mdm.md](./claude-desktop-mdm.md) covers static key, helper-script, OIDC, and interactive profiles, base-URL rules, `deploymentMode: "3p"`, the central 3P bootstrap config server (`/desktop/bootstrap` + minimal per-device snippet), session/model settings, IdP/policy setup, MCP/tools boundaries, a rollout checklist, and Relay's provider “Test connection” probe behavior.
 
 ### E9 — Portable base64 desktop setup config
-**Status:** Done (npx applier package intentionally later) · **Complexity:** small/medium
+**Status:** Done (bundle generation, validation, and local applier CLI) · **Complexity:** small/medium
 
 - Generate a portable base64 bundle from **Settings → Desktop setup config** or `POST /admin/desktop-config`; `POST /admin/desktop-config/decode` validates one.
 - Supports credential kinds `static` (existing inference client key or `create_key` minting), `helper-script`, `interactive`, and `external-idp`; `models` selection (`all`/`visible`/list); optional base URL override; model entries built from `/v1/models` with Claude-safe IDs, `behavesAs` tier mapping, and `supports1m`.
-- Bundle format `relay-desktop-config` v1 contains `baseUrl`, `credentialKind`, `modelCount`, and a strictly whitelisted `profile` for Claude Desktop's 3p managed profile. `src/desktop-config.ts` exports `encodeDesktopConfig`, `decodeDesktopConfig`, and `mergeDesktopProfile` (preserves unrelated keys, clears stale credential fields) for the future `npx` CLI applier. Base64 is not encryption; bundles with keys are secrets.
+- Bundle format `relay-desktop-config` v1 contains `baseUrl`, `credentialKind`, `modelCount`, and a strictly whitelisted `profile` for Claude Desktop's 3p managed profile. `src/desktop-config.ts` exports `encodeDesktopConfig`, `decodeDesktopConfig`, and `mergeDesktopProfile` (preserves unrelated keys, clears stale credential fields).
+- **Applier CLI:** `scripts/apply-desktop-config.mjs` (exposed as `relay-apply-desktop-config`/`relay-router` bin and `bun run apply-desktop-config`) decodes and validates a bundle, resolves Claude Desktop's `Claude-3p` user-data/configLibrary path (with `CLAUDE_USER_DATA_DIR`/explicit overrides), merges the profile into `configLibrary/<profile-id>.json` preserving unrelated keys, updates `_meta.json` (`appliedId` + entries), and sets `deploymentMode: "3p"` in `claude_desktop_config.json`. Supports `--from-file`, `--stdin`, `--dry-run`, `--json`, `--name`; writes atomically with owner-only permissions and never prints the bundle or secrets. Base64 is not encryption; bundles with keys are secrets.
 
 ### E8 — Managed settings / MCP / skills delivery
 **Status:** Done via supported 3P gateway surfaces · **Complexity:** large
@@ -409,9 +410,10 @@ security, correctness, and operability work.
 
 ### Explicitly still deferred
 
-- **`npx` applier package** for the base64 desktop setup bundle (E9): the
-  encode/decode/merge helpers and validation exist in `src/desktop-config.ts`;
-  the published CLI that applies a bundle to an endpoint is still not built.
+- **Publishing the applier to npm:** the local applier CLI and package `bin`
+  entries exist (`scripts/apply-desktop-config.mjs`), but the package is not
+  published to the npm registry; use the local script or `npx` from a published
+  build.
 - **Multi-tenant OIDC in one instance:** unchanged non-goal (one issuer per
   instance, as in §5).
 - **Shared device-flow/OAuth state across instances:** pending device

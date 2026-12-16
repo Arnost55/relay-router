@@ -4,9 +4,14 @@
   "description": "Lightweight LLM router & gateway with an Anthropic-compatible API and a dark monochrome dashboard.",
   "type": "module",
   "module": "src/index.ts",
+  "bin": {
+    "relay-router": "scripts/apply-desktop-config.mjs",
+    "relay-apply-desktop-config": "scripts/apply-desktop-config.mjs"
+  },
   "scripts": {
     "dev": "bun --watch src/index.ts",
     "start": "bun run src/index.ts",
+    "apply-desktop-config": "bun scripts/apply-desktop-config.mjs",
     "typecheck": "tsc --noEmit",
     "test": "bun test --parallel=1"
   },

@@ -96,7 +96,7 @@ export class DesktopConfigError extends Error {
 }
 
 /** Relay-owned credential/inference keys (cleared on credential-kind switches). */
-const RELAY_OWNED_PROFILE_KEYS = new Set([
+export const RELAY_OWNED_PROFILE_KEYS = new Set([
   "inferenceProvider",
   "inferenceGatewayBaseUrl",
   "inferenceGatewayAuthScheme",

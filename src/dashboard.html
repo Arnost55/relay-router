@@ -855,7 +855,7 @@
         </div>
         <div class="card" id="settings-desktop" style="max-width:720px;margin-top:18px">
           <div class="card-title"><h3>Desktop setup config</h3><span class="hint">portable base64 bundle</span></div>
-          <p class="muted" style="font-size:12px;margin:0 0 12px">Generate a portable Claude Desktop 3p managed-profile bundle (base64 JSON) for the future <span class="mono">npx</span> applier. It embeds this origin and the selected model IDs.</p>
+          <p class="muted" style="font-size:12px;margin:0 0 12px">Generate a portable Claude Desktop 3p managed-profile bundle (base64 JSON) for the <span class="mono">apply-desktop-config</span> applier. It embeds this origin and the selected model IDs.</p>
           <div class="grid-2">
             <div class="field">
               <label for="dc-kind">Credential</label>
@@ -886,7 +886,7 @@
               <button class="btn sm" id="dc-copy">Copy</button>
               <span class="muted" id="dc-key-info" style="font-size:12px" aria-live="polite"></span>
             </div>
-            <p class="muted" style="font-size:11px;margin:8px 0 0">Paste this into the future <span class="mono">npx</span> applier; base64 is not encryption — treat the bundle like a secret.</p>
+            <p class="muted" style="font-size:11px;margin:8px 0 0">Apply with <span class="mono">bun scripts/apply-desktop-config.mjs '&lt;base64&gt;'</span> (or the <span class="mono">relay-apply-desktop-config</span> bin); base64 is not encryption — treat the bundle like a secret.</p>
           </div>
         </div>
       </section>

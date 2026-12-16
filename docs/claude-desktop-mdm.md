@@ -413,9 +413,9 @@ there, with or without `config_delivery`.
 
 **Security:** policy values may contain secrets in MCP `headers`/`env` or `claudeCodeSettings.env`; that is why config delivery is opt-in per key. `/managed/*` requires an allowed credential (401 unauthenticated, 403 without the capability) and admin endpoints require admin auth. Treat generated bundles as secrets.
 
-## Portable base64 setup config (future npx applier)
+## Portable base64 setup config and applier
 
-Relay can emit a single base64 string describing a Claude Desktop setup so a future `npx` CLI/applier can apply it to an endpoint without hand-editing JSON. Generate it from **Settings → Desktop setup config** or `POST /admin/desktop-config` (admin auth):
+Relay can emit a single base64 string describing a Claude Desktop setup, and a cross-platform applier CLI applies it locally without hand-editing JSON. Generate it from **Settings → Desktop setup config** or `POST /admin/desktop-config` (admin auth):
 
 ```json
 {
@@ -432,7 +432,61 @@ Relay can emit a single base64 string describing a Claude Desktop setup so a fut
 
 The endpoint returns `{ ok, format: "relay-desktop-config", version: 1, base64, config, modelCount, key?, note }`. The decoded JSON has `createdAt`, `baseUrl`, `credentialKind`, `modelCount`, and a `profile` object containing the Claude Desktop 3p managed-profile keys (`inferenceProvider: "gateway"`, `inferenceGatewayBaseUrl`, credential fields, `inferenceModels` entries with `name`/`labelOverride`/`behavesAs`/`maxEffort`/optional `supports1m`, `deploymentMode: "3p"`, `disableDeploymentModeChooser: true`, discovery flags, optional session/stream timeouts). `POST /admin/desktop-config/decode` validates a base64 bundle.
 
-Future `npx` applier contract: decode the base64 as UTF-8 JSON, validate `format`/`version` and the whitelisted `profile` keys (the `decodeDesktopConfig` + `mergeDesktopProfile` helpers in `src/desktop-config.ts` define the exact schema and merge behavior), then merge `profile` into Claude Desktop's 3p config profile while preserving unrelated keys (`managedMcpServers`, `preferences`, …) and removing stale credential fields from a previous credential kind.
+### Applying a bundle
+
+The applier is `scripts/apply-desktop-config.mjs` (exposed as the
+`relay-apply-desktop-config` / `relay-router` bin and
+`bun run apply-desktop-config`). It uses only Node built-ins and works with
+Node or Bun:
+
+```bash
+# Paste the base64 bundle as an argument
+bun scripts/apply-desktop-config.mjs '<base64-bundle>'
+
+# Or read it from a file / stdin
+bun scripts/apply-desktop-config.mjs --from-file relay-desktop-bundle.txt
+cat relay-desktop-bundle.txt | bun scripts/apply-desktop-config.mjs --stdin
+
+# Validate and show target files without writing
+bun scripts/apply-desktop-config.mjs --dry-run --json '<base64-bundle>'
+
+# Published package form (after publishing/installing relay-router)
+npx relay-router apply-desktop-config '<base64-bundle>'
+```
+
+Options: `--bundle <base64>`, `--from-file <path>`, `--stdin`,
+`--config-library <dir>`, `--claude-user-data-dir <dir>`, `--profile-id <id>`,
+`--name <name>`, `--dry-run`, `--json`, `--help`.
+
+What it does:
+
+1. Decodes and strictly validates the bundle (`format: "relay-desktop-config"`,
+   `version: 1`, allowed root fields, whitelisted `profile` keys, valid URLs
+   and credential-kind fields). Rejects malformed base64, unknown keys, and
+   invalid credentials before touching any file.
+2. Resolves the Claude Desktop 3P application-data directory:
+   - `--config-library <dir>` uses that directory directly.
+   - `CLAUDE_USER_DATA_DIR` (or `--claude-user-data-dir`) uses that directory
+     directly (no `-3p` suffix).
+   - macOS: `~/Library/Application Support/Claude-3p`
+   - Windows: `%LOCALAPPDATA%\Claude-3p`
+   - Linux: `$XDG_CONFIG_HOME/Claude-3p` (default `~/.config/Claude-3p`)
+3. Merges `profile` into `configLibrary/<profile-id>.json` (default Relay profile
+   id `00000000-0000-4000-8000-00000000e1a0`), preserving unrelated keys
+   (`managedMcpServers`, `preferences`, …) and removing stale Relay-owned
+   credential fields from a previous credential kind.
+4. Updates `configLibrary/_meta.json` with the Relay entry (`--name`, default
+   `Relay`) and sets `appliedId` to the Relay profile, preserving other saved
+   entries and unrelated metadata.
+5. Sets `deploymentMode: "3p"` in `<app-data>/claude_desktop_config.json`,
+   preserving unrelated keys.
+6. Writes atomically with owner-only permissions and never prints the bundle,
+   API key, or helper credentials in output (including `--json`).
+
+Fully quit and reopen Claude Desktop after applying. The applier writes local
+configuration; a managed MDM/profile policy still takes precedence over local
+files, and if `CLAUDE_USER_DATA_DIR` is used the app must be launched with the
+same value.
 
 **Security:** base64 is encoding, not encryption. Bundles containing `create_key`/`api_key` hold a live client key — handle like a secret, avoid logging the string, and revoke the key in **Clients** if it leaks.
 

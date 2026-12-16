@@ -36,7 +36,7 @@ Requirements: **Bun >= 1.2** (Docker image uses `oven/bun:1.4-slim`; local dev v
 | `src/routes/admin*.ts` | Admin APIs: providers/models/keys/logs/settings + auth metadata (`admin.ts`: `/admin/login` → `410`, `/admin/auth-methods`, `/admin/me`), model map/access explainer (`admin-access.ts`), onboarding/breakdown (`admin-insights.ts`), backups (`admin-ops.ts`), identity (`admin-oidc.ts`). |
 | `src/routes/managed.ts` · `src/desktop-config.ts` · `src/desktop-bootstrap.ts` · `src/enterprise-policy.ts` | Claude Code `/managed/settings`, Desktop profile, 3P bootstrap config server, base64 setup bundles, enterprise policy. |
 | `src/routes/dashboard.ts` · `src/dashboard.html` | Single-file dashboard SPA (vanilla JS/CSS, inline, no build). |
-| `scripts/backup.ts` · `scripts/load-test.ts` · `scripts/credential-helper.*` | Backup CLI, load tester, Desktop helper-script wrappers. |
+| `scripts/backup.ts` · `scripts/load-test.ts` · `scripts/credential-helper.*` · `scripts/apply-desktop-config.mjs` | Backup CLI, load tester, Desktop helper-script wrappers, Claude Desktop 3P setup bundle applier (configLibrary merge + `_meta.json` + `deploymentMode: "3p"`). |
 | `test/` | Bun tests with mock upstream servers; `test/setup.ts` preloads isolated test config. |
 
 Human docs: [README](README.md), [getting started](docs/getting-started.md), [Claude Desktop MDM](docs/claude-desktop-mdm.md), [OIDC Provider](docs/oidc-provider.md), [account sync](docs/account-sync.md), [PostgreSQL](docs/postgres.md), [troubleshooting](docs/troubleshooting.md), [full reference](docs/reference.md), [roadmap](docs/planned-features.md).

@@ -194,7 +194,7 @@ exclusive.
 | Delivery | Endpoint / UI | Use it when |
 | --- | --- | --- |
 | **Static managed profile** | MDM JSON (see [claude-desktop-mdm.md](./claude-desktop-mdm.md)) | You want a one-shot per-device config and a shared key. |
-| **Portable setup bundle** | `POST /admin/desktop-config` — **Settings → Desktop setup config** | You want a base64 bundle to paste into a profile or a future `npx` applier. |
+| **Portable setup bundle** | `POST /admin/desktop-config` — **Settings → Desktop setup config** | You want a base64 bundle applied with `bun scripts/apply-desktop-config.mjs` / `npx relay-router apply-desktop-config`. |
 | **Desktop 3P bootstrap server** | `GET /desktop/bootstrap` — **Enterprise → Desktop bootstrap server (3P)** | You want devices to hold only a tiny local snippet and re-fetch config, models, and enterprise policy centrally. |
 | **Claude Code / Code managed settings** | `GET /managed/settings` (+ `GET /managed/desktop-profile`) | You want Claude Code sessions to pull org policy automatically with their gateway credential. |
 
