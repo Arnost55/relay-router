@@ -42,7 +42,7 @@ Claude Desktop ──▶ /v1/messages ──▶ resolve slug ──┬─▶ ant
 - **Access explainer** — `POST /admin/access/explain` answers "why is this model allowed/denied" for a client key or OIDC email/groups, with per-model verdicts, reasons, and matched policy/default-deny.
 - **Backups & readiness** — online `VACUUM INTO` snapshots via `GET/POST/DELETE /admin/backups` and `scripts/backup.ts` (integrity-checked, retention via `BACKUP_RETENTION_COUNT`), manual restore guidance, and a `/readyz` probe that verifies DB writability. Snapshots are SQLite-only; on PostgreSQL use `pg_dump`/managed backups/PITR (see [postgres.md](./postgres.md)).
 - **PostgreSQL datastore (optional)** — setting `DATABASE_URL` selects PostgreSQL instead of `DATA_DIR/router.db`; schema, column migrations, and indexes are applied automatically on startup, using Bun's built-in SQL client through a synchronous worker bridge (`src/pg-sync-bridge.ts`, `src/pg-worker.ts`, `src/sql-dialect.ts`) so existing synchronous data code is unchanged and no new package dependency is added. `docker-compose.postgres.yml` runs PostgreSQL 16 plus a hardened Relay container. See [postgres.md](./postgres.md).
-- **Built-in OIDC Provider & local accounts** — Relay can act as an OpenID Connect Provider for local accounts (users, roles, groups, invites, waitlist, registration policy, OIDC clients): discovery at `/.well-known/openid-configuration`, JWKS at `/oauth/jwks` and `/.well-known/jwks.json`, authorization-code + mandatory PKCE S256 at `/oauth/authorize` (+ consent decision), shared `/oauth/token`, `/oauth/userinfo`, `/login`/`/logout`/`/register`/`/waitlist`/`/account`, ES256 signing keys, rotating refresh tokens with reuse detection, and admin APIs under `/admin/users|groups|roles|invites|waitlist|oidc-clients|registration-policy|oidc-provider/config`. Separate from the external-IdP relying-party feature. See [oidc-provider.md](./oidc-provider.md).
+- **Built-in OIDC Provider & local accounts** — Relay can act as an OpenID Connect Provider for local accounts (users, roles, groups, invites, waitlist, registration policy, OIDC clients): discovery at `/.well-known/openid-configuration`, JWKS at `/oauth/jwks` and `/.well-known/jwks.json`, authorization-code + mandatory PKCE S256 at `/oauth/authorize` (+ consent decision), shared `/oauth/token`, `/oauth/userinfo`, `/login`/`/logout`/`/register`/`/waitlist`/`/account`, ES256 signing keys, rotating refresh tokens with reuse detection, optional TOTP two-factor with one-time recovery codes, SMTP password reset (`/forgot-password` + `/reset-password`), and admin APIs under `/admin/users|groups|roles|invites|waitlist|oidc-clients|registration-policy|oidc-provider/config` (including `DELETE /admin/users/:id/2fa`). Separate from the external-IdP relying-party feature. See [oidc-provider.md](./oidc-provider.md).
 - **Resilience** — per-attempt retries with exponential backoff + jitter, per-provider circuit breakers with cooldowns, and an optional global in-flight cap.
 - **Provider key pools** — multiple keys per provider, round-robin selection, automatic quarantine of a key that returns 401/403/429.
 - **OpenAI-compatible ingress** — `POST /v1/chat/completions` (stream + non-stream) for Cursor and other OpenAI clients.
@@ -136,7 +136,16 @@ For the full first-run walkthrough (provider → catalog → model exposure → 
 | `OIDC_GROUPS_CLAIM` | `groups` | Token claim holding group names (array or comma-separated string). |
 | `OIDC_EMAIL_CLAIM` | `email` | Token claim holding the user's email. |
 | `OIDC_SCOPES` | `openid profile email` | Scopes requested by the dashboard SSO login redirect. |
-| `PUBLIC_URL` | derived from request | Public origin (e.g. `https://relay.example.com`) used for the OIDC `redirect_uri`, device-flow verification links, discovery metadata, and the built-in OIDC Provider's default issuer/accept URLs. Required for OIDC dashboard login on non-loopback origins. |
+| `PUBLIC_URL` | derived from request | Public origin (e.g. `https://relay.example.com`) used for the OIDC `redirect_uri`, device-flow verification links, discovery metadata, password-reset links, and the built-in OIDC Provider's default issuer/accept URLs. Required for OIDC dashboard login on non-loopback origins. |
+| `SMTP_HOST` | — | SMTP hostname that enables the built-in OIDC Provider's password-reset email. Unset → `/forgot-password` renders a warning and `POST` returns `503 email_not_configured`; nothing else changes. Read at call time. |
+| `SMTP_PORT` | `587` (`starttls`/`none`) or `465` (`tls`) | SMTP port (1–65535; invalid values fall back to the default). |
+| `SMTP_TLS` | `starttls` | `starttls` (default, upgrades with STARTTLS), `tls` (implicit TLS), or `none` (plaintext; dev/test only). |
+| `SMTP_SECURE` | — | Legacy alias: `true`/`1` implies `SMTP_TLS=tls` when `SMTP_TLS` is unset. |
+| `SMTP_USER` / `SMTP_PASS` | — | Optional SMTP AUTH credentials (AUTH PLAIN or AUTH LOGIN). Credentials are never logged or put in error messages. |
+| `SMTP_FROM` | `Relay <no-reply@localhost>` | From address/header for reset mail. Use a real, deliverable mailbox in production. |
+| `SMTP_REPLY_TO` | — | Optional Reply-To mailbox (header-injection validated). |
+| `SMTP_TIMEOUT_MS` | `15000` | SMTP connect/STARTTLS/socket timeout, clamped to 1000–120000 ms. |
+| `SMTP_REJECT_UNAUTHORIZED` | `true` | TLS certificate verification for SMTP. Set `false` only for a self-signed dev server. |
 
 Built-in OIDC Provider settings are **not** environment variables: provider
 config (`enabled`, `issuer`, token/code/session TTLs), registration policy,
@@ -147,7 +156,9 @@ and are managed through the **Identity** view or `/admin/oidc-provider/config`,
 provider enabled with `issuer: null` (falls back to `PUBLIC_URL`/request
 origin), ID/access tokens 3600 s, refresh token and family 2592000 s (30 d),
 authorization code 600 s, local session 28800 s; registration mode
-`invite_only`. See [oidc-provider.md](./oidc-provider.md).
+`invite_only`. The exception is password-reset email: it is configured only by
+the `SMTP_*` environment variables above (there is no dashboard field for SMTP).
+See [oidc-provider.md](./oidc-provider.md).
 
 ## Connect Claude Desktop
 
@@ -388,11 +399,17 @@ configuration, storage, admin API, and security rules covered by the code.
 | `/oauth/token` | `POST` | Shared with device flow (120/min per IP). Provider grants: `authorization_code` (client auth, code bound to client + `redirect_uri` + PKCE, single-use atomic consumption, 10-min TTL) and `refresh_token` (rotation in a family, replay revokes the family). Device `device_code` and device refresh grants continue to work. Returns `access_token`, `token_type`, `expires_in`, `id_token`, `refresh_token`, `scope`. |
 | `/oauth/revoke` | `POST` | In addition to device-flow tokens, revokes a provider refresh token's whole family. |
 | `/oauth/userinfo` | `GET`/`POST` | Bearer access token (or form/JSON `access_token` on `POST`) → `sub`, `email`, `email_verified: false`, `name`, `preferred_username`, `groups`, `roles`. Validates signature/exp/issuer/`token_use=access` and an active user. |
-| `/login` | `GET`/`POST` | Local login page/handler; accepts `email`, `username`, or `identifier` + `password`; JSON or form; sets HttpOnly `relay_user_session` cookie; redirects to `return_to` (same-origin relative paths only) or `/account`. 30/min per IP. |
+| `/login` | `GET`/`POST` | Local login page/handler; accepts `email`, `username`, or `identifier` + `password`; JSON or form; sets HttpOnly `relay_user_session` cookie; redirects to `return_to` (same-origin relative paths only) or `/account`. 30/min per IP. With 2FA enabled, returns `2fa_required`/redirects to `/login/2fa` instead of issuing a session. |
+| `/login/2fa` | `GET`/`POST` | Second-factor page/handler bound to the short-lived `relay_2fa_challenge` cookie (300 s, 5 attempts); accepts a 6-digit TOTP or a recovery code, then creates the session. `401 invalid_code`/`challenge_expired`, `429 rate_limited` (30/min per IP). |
+| `/forgot-password` | `GET`/`POST` | Password-reset request page/handler; 5/min per IP; `400 invalid_email`, `503 email_not_configured` when SMTP is unset, otherwise a generic `202` for unknown/disabled/existing accounts. |
+| `/reset-password` | `GET`/`POST` | Reset-link page/handler; 30-minute single-use hashed token; password 8–256 with optional confirmation; invalid/expired/used token `400 invalid_token`; success revokes sessions + OIDC grants, clears reset tokens, and keeps 2FA. 10/min per IP. |
 | `/logout` | `POST` | Destroys the local session, clears the cookie, redirects to `/login` (or JSON). |
 | `/register` | `GET`/`POST` | Registration page/handler; optional `invite` query/`invite_token`; enforces registration mode, domain lists, invite rules; rate-limited 10/min per IP. |
 | `/waitlist` | `POST` | Public waitlist request (`email`, optional `name`, `reason`); only when `allow_public_waitlist`; rejects `blocked_email_domains` (`403 domain_blocked`); 30/min per IP; returns `202` pending (or `201` with an invite if auto-approved and the domain is allowed/allowlist is empty). |
-| `/account` | `GET` | Account page (or JSON `{ok:true,user}`), requires a local session. |
+| `/account` | `GET` | Account page (or JSON `{ok:true,user}`), requires a local session. JSON exposes only `two_factor_enabled`; the HTML page hosts 2FA setup/disable/regenerate actions. |
+| `/account/2fa/setup` | `GET`/`POST` | `GET` starts enrollment (encrypted pending secret + base32 key + `otpauth://` URI); `POST {code}` enables 2FA and returns ten recovery codes once. `409 already_enabled`, `400 setup_expired`/`invalid_code`. |
+| `/account/2fa/disable` | `POST` | Disable 2FA; requires `password` (clears secret, recovery codes, challenges). |
+| `/account/2fa/recovery-codes` | `POST` | Regenerate the ten recovery codes (shown once; old codes invalidated); requires `password` and enabled 2FA. |
 
 When the provider is disabled (`POST /admin/oidc-provider/config
 {"enabled":false}`), discovery/JWKS return `404` with `provider_disabled`,
@@ -429,17 +446,34 @@ endpoint are unaffected.
 
 - **Tables:** `users` (unique lowercase email, optional username/display name,
   Argon2id password hash via `Bun.password`, `role_id`, `status`
-  `active|disabled`, `last_login_at`), `roles` (unique `slug`, `name`,
-  `description`, `admin` flag, `permissions[]`; seeded `admin` with
-  `permissions: ["*"]` and `member`), `groups` and `user_groups` (group names
-  emitted in the `groups` claim), `invites`, `waitlist_entries`,
-  `oidc_clients`, `oidc_authorization_requests`, `oidc_authorization_codes`,
-  `oidc_refresh_tokens`, `user_sessions`, `oidc_provider_keys`. Provider config
-  and registration policy are stored in `settings` (`oidc_provider_config`,
-  `registration_policy`). Tables are created automatically on both SQLite and
-  PostgreSQL.
-- **Passwords:** 8–256 characters, Argon2id. **No email verification or email
-  delivery**; `email_verified` is always `false`.
+  `active|disabled`, `last_login_at`, TOTP columns `totp_secret`,
+  `totp_pending_secret`, `totp_enabled`, `totp_last_used_step`,
+  `totp_enabled_at`), `roles` (unique `slug`, `name`, `description`, `admin`
+  flag, `permissions[]`; seeded `admin` with `permissions: ["*"]` and `member`),
+  `groups` and `user_groups` (group names emitted in the `groups` claim),
+  `invites`, `waitlist_entries`, `oidc_clients`, `oidc_authorization_requests`,
+  `oidc_authorization_codes`, `oidc_refresh_tokens`, `user_sessions`,
+  `oidc_provider_keys`, `password_reset_tokens`, `user_recovery_codes`,
+  `two_factor_challenges`. Provider config and registration policy are stored in
+  `settings` (`oidc_provider_config`, `registration_policy`). Tables and the TOTP
+  column migration are created automatically on both SQLite and PostgreSQL.
+- **Passwords:** 8–256 characters, Argon2id. **No email verification**;
+  `email_verified` is always `false`. The only email Relay sends is the opt-in
+  SMTP password-reset link.
+- **Two-factor (TOTP):** optional per user; enrollment from `/account/2fa/setup`
+  (pending secret encrypted via `encryptSecret`), 6-digit confirmation, ten
+  recovery codes shown once (SHA-256 hashes stored). Login challenges use a
+  hashed `two_factor_challenges` row plus the `relay_2fa_challenge` cookie
+  (300 s, 5 attempts); TOTP is ±1 step with replay prevention via the monotonic
+  `totp_last_used_step`, recovery codes are single-use, and `/account` user
+  views expose only `two_factor_enabled`. Disable/regenerate require the
+  password; admin reset is `DELETE /admin/users/:id/2fa`.
+- **Password reset:** `password_reset_tokens` stores `relay-reset-…` tokens as
+  SHA-256 hashes (`token_hash`) with `expires_at` (30 min), `used_at`, and IP.
+  A successful reset atomically consumes the token, updates the password hash,
+  deletes the user's sessions, revokes OIDC refresh tokens/codes/requests,
+  clears remaining reset tokens, and **keeps 2FA enabled**. Admin password
+  change/disable clears reset tokens; user deletion cascades them.
 - **Sessions:** hashed opaque token in `relay_user_session` (HttpOnly,
   SameSite=Lax, path `/`, `Secure` when `COOKIE_SECURE`/trusted proxy HTTPS),
   TTL `session_ttl_sec`; changing a password or disabling a user deletes the
@@ -478,7 +512,8 @@ endpoint are unaffected.
   (optional `role_id`/`group_ids` override); rejection is final; only pending
   entries can be deleted.
 - **Rate limits (fixed window per IP per minute, in-process):** `POST /login`
-  30, `POST /register` 10, `POST /waitlist` 30, `POST /oauth/token` 120
+  30, `POST /login/2fa` 30, `POST /forgot-password` 5, `POST /reset-password` 10,
+  `POST /register` 10, `POST /waitlist` 30, `POST /oauth/token` 120
   (shared with device flow), `POST /oauth/device_authorization` 30.
 
 ### Admin API (identity/provider)
@@ -491,7 +526,8 @@ All under `/admin`, requiring admin auth; responses `{ok:true,…}` or
 | `GET/POST /admin/oidc-provider/config` | Read/partial-update `{config}`: `enabled`, `issuer` (`null` or http(s) URL), `id_token_ttl_sec`, `access_token_ttl_sec`, `refresh_token_ttl_sec`, `refresh_family_lifetime_sec`, `auth_code_ttl_sec`, `session_ttl_sec`. `400 invalid_config` on validation errors. |
 | `GET/POST /admin/registration-policy` | Read/partial-update `{policy}`: `mode`, `allowed_email_domains`, `blocked_email_domains`, `default_role_id`, `default_group_ids`, `allow_public_waitlist`, `auto_approve_waitlist`. `400 invalid_policy`. |
 | `GET /admin/users` · `POST /admin/users` | List `{users}` or create (`email`, `password`, optional `username`, `display_name`, `role_id`, `group_ids`, `status`); `201 {user}`. Errors `invalid_*`, `email_taken` (409). |
-| `GET/PATCH/DELETE /admin/users/:id` | Read `{user}`, partial update (`email`, `username`, `display_name`, `role_id`, `status`, `password`, `group_ids`), or delete. Last active admin protected (`409 last_admin`). Hash never returned. |
+| `GET/PATCH/DELETE /admin/users/:id` | Read `{user}`, partial update (`email`, `username`, `display_name`, `role_id`, `status`, `password`, `group_ids`), or delete. Password/status changes also revoke grants and clear reset tokens; deletion cascades sessions, grants, reset tokens, recovery codes, and 2FA challenges. Last active admin protected (`409 last_admin`). Hash/secrets never returned. |
+| `DELETE /admin/users/:id/2fa` | Reset a user's TOTP 2FA, recovery codes, and challenges (audit `oidc.user.2fa_reset`); returns `{ok:true, user}` with `two_factor_enabled: false`. |
 | `GET/POST /admin/roles` · `PATCH/DELETE /admin/roles/:id` | List/create (`slug`, `name`, `description`, `admin`, `permissions`) and update/delete. Slug immutable (`400 slug_immutable`), seeded `admin`/`member` protected (`409 system_role`), `409 role_in_use`, last-admin protection (`409 last_admin`), `409 role_exists`. |
 | `GET/POST /admin/groups` · `PATCH/DELETE /admin/groups/:id` | List/create (`name`, `description`) and update/delete; `PATCH` accepts `member_ids` array of existing user IDs; `409 group_exists`. |
 | `GET/POST /admin/invites` · `DELETE /admin/invites/:id` | List `{invites}` (no token/hash), create (`email?`, `role_id?`, `group_ids?`, `expires_in_days?`, `max_uses?`) → `201 {invite, token, accept_url, invite_url}` token shown once, revoke (`{invite}`). |
@@ -505,8 +541,14 @@ All under `/admin`, requiring admin auth; responses `{ok:true,…}` or
   (`409 last_admin`); seeded `admin`/`member` roles cannot be deleted and the
   admin role cannot lose `admin`.
 - Invite tokens, client secrets, authorization codes, refresh tokens, local
-  session tokens, and device codes are stored hashed; plaintext is returned
-  only once at issuance. Provider JWKS exposes public JWKs only.
+  session tokens, device codes, password-reset tokens, recovery codes, and 2FA
+  challenge tokens are stored hashed; plaintext is returned only once at
+  issuance. Provider JWKS exposes public JWKs only; user views expose only
+  `two_factor_enabled`, never TOTP secrets or recovery codes.
+- Password reset is generic by design (no account enumeration), rate-limited
+  (5/min request, 10/min submit), single-use and 30-minute, and revokes sessions
+  and OIDC grants while preserving 2FA. SMTP is env-only; failures are logged
+  sanitized, and reset tokens/URLs never reach logs or audit rows.
 - Redirect URIs are exact-match and must be http(s) with a hostname, no
   credentials, no fragment; unknown clients/unregistered redirects never
   redirect. `return_to` only allows same-origin relative paths.
@@ -514,8 +556,10 @@ All under `/admin`, requiring admin auth; responses `{ok:true,…}` or
   session; codes are single-use and bound to client + redirect URI + PKCE;
   refresh replay revokes the family.
 - Run behind HTTPS with `PUBLIC_URL`, `COOKIE_SECURE`/`TRUST_PROXY`, and
-  `ROUTER_ENCRYPTION_KEY`. There is **no email verification**; invites,
-  waitlist approvals, and admin-created users are the trust boundary.
+  `ROUTER_ENCRYPTION_KEY`. There is **no email verification**; the only email is
+  the opt-in SMTP password-reset link (`503 email_not_configured` without
+  `SMTP_HOST`). Invites, waitlist approvals, and admin-created users are the
+  trust boundary.
 - Global security headers (CSP, `X-Frame-Options: DENY`, `nosniff`,
   `Referrer-Policy: no-referrer`, `Permissions-Policy`) and CORS middleware
   apply to provider pages too; provider pages have no third-party scripts or
@@ -783,7 +827,9 @@ src/
   oidc-provider.ts  built-in OIDC Provider core (keys, JWTs, sessions, grants)
   oidc-provider-db.ts   provider schema, config, users/groups/roles/clients/invites/waitlist
   oidc-provider-crypto.ts  base64url, Argon2id passwords, ES256 JWT sign/verify
-  oidc-provider-pages.ts   login/register/consent/account/error pages
+  oidc-provider-2fa.ts     TOTP (RFC 6238) verification, base32, recovery codes, challenge constants
+  oidc-provider-pages.ts   login/2FA/forgot/reset/register/consent/account/error pages
+  smtp.ts           dependency-free SMTP client for password-reset email
   breaker.ts        per-provider circuit breakers
   concurrency.ts    global in-flight semaphore
   state.ts          optional Valkey/Redis shared state
@@ -843,7 +889,7 @@ src/
 - **Performance and caches:** settings, provider list, pricing, and request-class maps are cached in-process (set them via the dashboard/API so the cache invalidates). Client-key resolution is cached by secret prefix for 30 s and invalidated locally on every key create/update/revoke/rotate; budget spend is cached for 5 s and updated incrementally as requests are logged. Response-cache entries are capped by count and bytes, metrics cardinality is capped, and SQLite uses a bounded page cache with selective indexes only. Rollups (`log_rollups`, `key_usage_rollups`) are maintained incrementally by inserts and pruning, so stats/timeseries queries stay cheap.
 - **Graceful shutdown:** `SIGTERM`/`SIGINT` stop accepting connections, drain in-flight requests, checkpoint the SQLite WAL (skipped on PostgreSQL), close the database/bridge, then exit (10s force cap). Bun is PID 1 under Docker, so this works with `docker stop`.
 - Provider API keys are stored in the local SQLite database (or PostgreSQL when `DATABASE_URL` is set). Treat `data/` / database dumps as sensitive and mount a private volume in Docker. Client API keys are stored only as SHA-256 hashes plus a prefix.
-- **Built-in OIDC Provider storage and secrets:** local accounts (Argon2id password hashes), roles, groups, invites (token hashes), waitlist, OIDC clients (secret hashes), authorization requests/codes, refresh-token families, local sessions (token hashes), and ES256 signing keys are stored in the same database (`roles`, `users`, `groups`, `user_groups`, `invites`, `waitlist_entries`, `oidc_clients`, `oidc_authorization_requests`, `oidc_authorization_codes`, `oidc_refresh_tokens`, `user_sessions`, `oidc_provider_keys`). Provider config and registration policy are in `settings`. There is no email delivery/verification (`email_verified` is always `false`), and invite/waitlist tokens are shown once. See [oidc-provider.md](./oidc-provider.md).
+- **Built-in OIDC Provider storage and secrets:** local accounts (Argon2id password hashes, encrypted TOTP secrets), roles, groups, invites (token hashes), waitlist, OIDC clients (secret hashes), authorization requests/codes, refresh-token families, local sessions (token hashes), ES256 signing keys, password-reset tokens (hashes), recovery codes (hashes), and 2FA login challenges (token hashes) are stored in the same database (`roles`, `users`, `groups`, `user_groups`, `invites`, `waitlist_entries`, `oidc_clients`, `oidc_authorization_requests`, `oidc_authorization_codes`, `oidc_refresh_tokens`, `user_sessions`, `oidc_provider_keys`, `password_reset_tokens`, `user_recovery_codes`, `two_factor_challenges`). Provider config and registration policy are in `settings`. There is no email verification (`email_verified` is always `false`); password-reset email is the only mail Relay sends, and invite/waitlist/reset tokens are shown once. See [oidc-provider.md](./oidc-provider.md).
 - Streaming fallback applies only to the initial upstream response (429/5xx before the stream starts); once bytes are flowing a stream cannot be retried mid-flight.
 
 ## Tests
@@ -861,6 +907,8 @@ Tests run with `--parallel=1` because the suites share one SQLite database
 scripts.
 
 Tests use `bunfig.toml` to preload `test/setup.ts`, which isolates each run to a temp `DATA_DIR` and forces test credentials, so they never touch your real `data/` or `.env`. CI (`.github/workflows/ci.yml`) runs typecheck, the tests/scripts typecheck, `bun test --parallel=1`, a Docker image build, and a container smoke test that waits for `/readyz` and verifies a graceful `docker stop` (exit code 0) under the hardened runtime flags.
+
+Password reset and 2FA are covered by `test/password-reset-2fa.test.ts`: TOTP/recovery helpers, SMTP transport against a **fake in-process SMTP server** (AUTH PLAIN/LOGIN, header-injection rejection, unconfigured behavior), the full forgot → email → single-use reset flow (including audit rows never containing the token), generic responses for unknown/disabled accounts, expired/invalid tokens, rate limits, admin password change clearing reset tokens, encrypted-secret enrollment, login replay/attempt lockout, recovery-code consumption, password-gated disable/regenerate, and admin 2FA reset. These tests do not contact a real SMTP provider.
 
 **PostgreSQL tests are gated.** `test/postgres-dialect.test.ts` covers the SQL
 translator and schema DDL without a database, and `test/pg-sync-bridge.test.ts`

@@ -345,7 +345,7 @@
   .filters input:not([type="checkbox"]):not([type="radio"]), .filters select { width: auto; min-width: 150px; padding: 8px 12px; }
   .filters select { padding-right: 34px; }
   .filters input[type="checkbox"], .filters input[type="radio"] { width: auto; min-width: 0; padding: 0; accent-color: #ececee; }
-  .row-actions { display: flex; gap: 6px; justify-content: flex-end; }
+  .row-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
   .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
   .section-head h2 { font-size: 16px; }
   .section-head p { color: var(--muted); font-size: 12.5px; margin: 2px 0 0; }
@@ -1285,8 +1285,10 @@
           <div class="inline-flex" style="gap:10px;flex-wrap:wrap;margin-bottom:4px">
             <a class="btn sm" id="idp-login-link" href="/login" target="_blank" rel="noopener">Open /login</a>
             <a class="btn sm" id="idp-register-link" href="/register" target="_blank" rel="noopener">Open /register</a>
+            <a class="btn sm" id="idp-forgot-link" href="/forgot-password" target="_blank" rel="noopener">Open /forgot-password</a>
             <a class="btn sm" id="idp-discovery-link" href="/.well-known/openid-configuration" target="_blank" rel="noopener">Open discovery</a>
           </div>
+          <p class="muted" id="idp-email-note" style="font-size:11.5px;margin:0 0 4px">Password-reset and account emails are sent with the server's <span class="mono">SMTP_*</span> environment configuration. When SMTP is not configured, the reset request fails with a notice instead of sending mail; no mail settings are editable from the dashboard.</p>
           <form id="idp-config-form" novalidate style="border-top:1px solid var(--border);padding-top:16px;margin-top:14px">
             <div class="card-title" style="margin-bottom:12px"><h3>Provider settings</h3><span class="hint">GET/POST /admin/oidc-provider/config</span></div>
             <div class="grid-2">
@@ -1373,8 +1375,8 @@
           </div>
           <div class="error-text" id="identity-users-error" role="alert" aria-live="polite"></div>
           <div class="table-wrap"><table aria-label="Users">
-            <thead><tr><th scope="col">User</th><th scope="col">Role</th><th scope="col">Groups</th><th scope="col">Status</th><th scope="col">Last login</th><th scope="col"><span class="hidden">Actions</span></th></tr></thead>
-            <tbody id="identity-users-body"><tr><td colspan="6"><div class="skeleton" style="width:55%"></div></td></tr></tbody>
+            <thead><tr><th scope="col">User</th><th scope="col">Role</th><th scope="col">Groups</th><th scope="col">Status</th><th scope="col">2FA</th><th scope="col">Last login</th><th scope="col"><span class="hidden">Actions</span></th></tr></thead>
+            <tbody id="identity-users-body"><tr><td colspan="7"><div class="skeleton" style="width:55%"></div></td></tr></tbody>
           </table></div>
         </div>
 
@@ -5153,6 +5155,7 @@ function renderProviderOverview() {
   const setHref = (id, href) => { const el = document.getElementById(id); if (el) el.href = href; };
   setHref('idp-login-link', origin + '/login');
   setHref('idp-register-link', origin + '/register');
+  setHref('idp-forgot-link', origin + '/forgot-password');
   setHref('idp-discovery-link', origin + '/.well-known/openid-configuration');
 }
 function fillProviderConfigForm(cfg) {
@@ -5385,26 +5388,33 @@ function renderUsersTable() {
     return hay.includes(q);
   });
   if (!users.length) {
-    body.innerHTML = '<tr><td colspan="6"><div class="empty">' + (all.length ? 'No users match your search.' : 'No users yet. Create one to let someone sign in.') + '</div></td></tr>';
+    body.innerHTML = '<tr><td colspan="7"><div class="empty">' + (all.length ? 'No users match your search.' : 'No users yet. Create one to let someone sign in.') + '</div></td></tr>';
     return;
   }
-  body.innerHTML = users.map((u) =>
-    '<tr>' +
+  body.innerHTML = users.map((u) => {
+    const twoFactor = !!u.two_factor_enabled;
+    return '<tr>' +
       '<td><div style="font-weight:500">' + esc(u.display_name || u.username || u.email) + '</div>' +
         '<div class="faint mono" style="font-size:11.5px">' + esc(u.email) + (u.username ? ' · @' + esc(u.username) : '') + '</div></td>' +
       '<td>' + esc(u.role_name || u.role_slug || u.role_id || '—') + (u.admin ? ' <span class="badge live">admin</span>' : '') + '</td>' +
       '<td>' + ((u.groups || []).length ? esc((u.groups || []).join(', ')) : '<span class="faint">none</span>') + '</td>' +
       '<td>' + identityBadge(u.status) + '</td>' +
+      '<td>' + (twoFactor
+        ? '<span class="badge live" title="Two-factor authentication is enabled for this user">2FA on</span>'
+        : '<span class="badge" title="Two-factor authentication is not set up for this user">2FA off</span>') + '</td>' +
       '<td class="mono" style="font-size:11.5px">' + (u.last_login_at ? esc(new Date(u.last_login_at).toLocaleString()) : '<span class="faint">never</span>') + '</td>' +
       '<td><div class="row-actions">' +
         '<button class="btn sm" type="button" data-user-edit="' + esc(u.id) + '" aria-label="Edit user ' + esc(u.email) + '">Edit</button>' +
+        (twoFactor
+          ? '<button class="btn sm" type="button" data-user-reset-2fa="' + esc(u.id) + '" aria-label="Reset two-factor authentication for ' + esc(u.email) + '">Reset 2FA</button>'
+          : '') +
         (u.status === 'active'
           ? '<button class="btn sm" type="button" data-user-status="disabled" data-user-id="' + esc(u.id) + '" aria-label="Disable user ' + esc(u.email) + '">Disable</button>'
           : '<button class="btn sm" type="button" data-user-status="active" data-user-id="' + esc(u.id) + '" aria-label="Enable user ' + esc(u.email) + '">Enable</button>') +
         '<button class="btn sm danger" type="button" data-user-delete="' + esc(u.id) + '" aria-label="Delete user ' + esc(u.email) + '">Delete</button>' +
       '</div></td>' +
-    '</tr>'
-  ).join('');
+    '</tr>';
+  }).join('');
 }
 function renderGroupsTable() {
   identityErr('identity-groups-error', identityState.errors.groups || '');
@@ -5643,6 +5653,13 @@ function openUserModal(user) {
         '<option value="disabled"' + (isEdit && user.status === 'disabled' ? ' selected' : '') + '>disabled</option>' +
       '</select></div>' +
     '</div>' +
+    (isEdit
+      ? '<div class="field"><label>Two-factor authentication</label><div class="muted" id="if-2fa-status" style="font-size:12.5px">' +
+          (user.two_factor_enabled
+            ? 'Enabled — the user signs in with an authenticator code or a recovery code. Use "Reset 2FA" in the users table if they lost access.'
+            : 'Not enabled — the user can turn it on from their account page.') +
+        '</div></div>'
+      : '') +
     '<div class="field"><label for="if-password">' + (isEdit ? 'New password (optional)' : 'Password') + '</label>' +
       '<input id="if-password" type="password" autocomplete="new-password" placeholder="' + (isEdit ? 'leave blank to keep current password' : 'at least 8 characters') + '" /></div>' +
     '<div class="field"><label>Groups</label><div class="member-grid" id="if-groups">' +
@@ -6092,6 +6109,30 @@ function bindIdentityActions() {
           identitySetError('users', 'identity-users-error', '');
           await api('/admin/users/' + encodeURIComponent(id), { method: 'PATCH', body: { status: nextStatus } });
           toast(nextStatus === 'active' ? 'User enabled' : 'User disabled');
+          await refreshIdentityData();
+        } catch (ex) {
+          await identityHandleError('users', 'identity-users-error', ex);
+        }
+      });
+      return;
+    }
+    const userReset2faBtn = e.target.closest('[data-user-reset-2fa]');
+    if (userReset2faBtn) {
+      const id = userReset2faBtn.dataset.userReset2fa;
+      const u = identityFindUser(id);
+      if (!u) return;
+      withBusy(userReset2faBtn, async () => {
+        const ok = await confirmDialog({
+          title: 'Reset two-factor authentication?',
+          body: 'Reset 2FA for ' + u.email + '? Their authenticator and recovery codes stop working and they can set up 2FA again.',
+          confirmLabel: 'Reset 2FA',
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          identitySetError('users', 'identity-users-error', '');
+          await api('/admin/users/' + encodeURIComponent(id) + '/2fa', { method: 'DELETE' });
+          toast('Two-factor authentication reset');
           await refreshIdentityData();
         } catch (ex) {
           await identityHandleError('users', 'identity-users-error', ex);

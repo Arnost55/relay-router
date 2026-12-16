@@ -34,8 +34,19 @@ public endpoints.
   and persisted in `oidc_provider_keys` with the private JWK encrypted at rest
   when `ROUTER_ENCRYPTION_KEY` is set.
 - **Local accounts:** users authenticate with email (or username) and an
-  Argon2id-hashed password via `Bun.password`. No email is sent and there is
-  **no email verification**; `email_verified` is always `false`.
+  Argon2id-hashed password via `Bun.password`. Relay performs **no email
+  verification** (`email_verified` is always `false`) and sends no general
+  email; the one mail it does send is a password-reset link over your SMTP
+  server when `SMTP_HOST` is configured.
+- **Two-factor authentication (optional, TOTP):** users enroll an authenticator
+  app from `/account` (manual base32 secret + `otpauth://` URI — no QR asset),
+  confirm a 6-digit code, and receive ten one-time recovery codes. The TOTP
+  secret is encrypted at rest, recovery codes are stored hashed and single-use,
+  and password login issues a session only after the code challenge succeeds.
+- **Password reset (optional, SMTP):** `/forgot-password` emails a
+  `relay-reset-…` link valid for 30 minutes and usable once. The response is
+  intentionally generic so it cannot be used to enumerate accounts, and a
+  successful reset revokes sessions and OIDC grants but keeps 2FA enabled.
 - **Authorization model:** seeded system roles `admin` and `member`; users may
   belong to groups (emitted in tokens/userinfo). A user whose role has
   `admin: true` and `status: active` can use the admin API/dashboard via the
@@ -46,8 +57,12 @@ public endpoints.
 - **New tables (auto-created for SQLite and PostgreSQL):** `roles`, `users`,
   `groups`, `user_groups`, `invites`, `waitlist_entries`, `oidc_clients`,
   `oidc_authorization_requests`, `oidc_authorization_codes`,
-  `oidc_refresh_tokens`, `user_sessions`, `oidc_provider_keys`. Provider
-  config and registration policy live in the `settings` table under
+  `oidc_refresh_tokens`, `user_sessions`, `oidc_provider_keys`,
+  `password_reset_tokens`, `user_recovery_codes`, `two_factor_challenges`.
+  Existing databases add TOTP columns to `users` (`totp_secret`,
+  `totp_pending_secret`, `totp_enabled`, `totp_last_used_step`,
+  `totp_enabled_at`) through an idempotent migration. Provider config and
+  registration policy live in the `settings` table under
   `oidc_provider_config` and `registration_policy`.
 
 ## Public endpoints
@@ -64,11 +79,17 @@ and the shared token endpoint in `src/routes/oauth.ts`).
 | `/oauth/token` | `POST` | Shared token endpoint. Handles `authorization_code` and provider `refresh_token` grants, and also the existing device-flow `device_code` and device refresh grants. |
 | `/oauth/revoke` | `POST` | RFC 7009-style revocation; in addition to device-flow tokens it revokes a provider refresh token's whole family (always returns `200`). |
 | `/oauth/userinfo` | `GET` / `POST` | Returns claims for a valid provider access token (`Authorization: Bearer`, or form/JSON `access_token` on `POST`). |
-| `/login` | `GET` / `POST` | Local login page / handler (`email`, `username`, or `identifier` plus `password`; JSON when requested with JSON `Content-Type`/`Accept`, otherwise form + redirect). |
+| `/login` | `GET` / `POST` | Local login page / handler (`email`, `username`, or `identifier` plus `password`; JSON when requested with JSON `Content-Type`/`Accept`, otherwise form + redirect). When the account has 2FA enabled, a correct password returns `{"status":"2fa_required"}` (JSON) or redirects to `/login/2fa` without issuing a session. |
+| `/login/2fa` | `GET` / `POST` | Second-factor page / handler. Requires the short-lived `relay_2fa_challenge` cookie; accepts `code`, `totp`, or `recovery_code`. A valid TOTP (or unused recovery code) creates the session and redirects to the stored `return_to`/`/account`; invalid codes return `401 invalid_code`, an expired/consumed challenge `401 challenge_expired`, and rate limiting `429`. The fifth failed attempt deletes the challenge and cookie. |
+| `/forgot-password` | `GET` / `POST` | Password-reset request page / handler. Rate-limited 5/min per IP. `400 invalid_email`; `503 email_not_configured` when `SMTP_HOST` is unset; otherwise always a generic `202` ("If an account exists…") whether the account is unknown, disabled, or exists. |
+| `/reset-password` | `GET` / `POST` | Reset-link page / handler. `GET` validates the `token` query and shows the form (`password` 8–256, `confirm_password`); an invalid/expired/used token renders `400`. `POST` re-validates, rejects a mismatched confirmation (`400 password_mismatch`), atomically consumes the token, updates the password, revokes sessions and OIDC grants, and preserves 2FA. Rate-limited 10/min per IP. |
 | `/logout` | `POST` | Destroys the local session and clears `relay_user_session`; redirects to `/login` (or JSON `{ok:true}`). |
 | `/register` | `GET` / `POST` | Registration page / handler with optional invite token (`invite` query or `invite_token`). |
 | `/waitlist` | `POST` | Public waitlist request (`email`, optional `name`/`reason`); available only when `allow_public_waitlist` is true. |
-| `/account` | `GET` | Account page (or JSON `{ok:true,user}`); requires a local session. |
+| `/account` | `GET` | Account page (or JSON `{ok:true,user}`); requires a local session. Shows 2FA status with enable/disable/regenerate actions; JSON `user` exposes only `two_factor_enabled`. |
+| `/account/2fa/setup` | `GET` / `POST` | Enroll 2FA. `GET` generates a pending TOTP secret (stored encrypted) and renders the manual key + `otpauth://` URI; `POST` verifies the `code` (6 digits) and enables 2FA, returning the ten recovery codes once. `409 already_enabled` if already on; `400 setup_expired` when the pending secret is gone. |
+| `/account/2fa/disable` | `POST` | Disable 2FA. Requires `password`; clears the TOTP secret, recovery codes, and pending challenges. `400 invalid_password` on a wrong password. |
+| `/account/2fa/recovery-codes` | `POST` | Regenerate the ten recovery codes (shown once, previous codes invalidated). Requires `password` and enabled 2FA (`400 two_factor_disabled` otherwise). |
 
 Provider pages are server-rendered standalone pages. When the provider is
 disabled, discovery/JWKS return `404` with
@@ -283,11 +304,107 @@ Manage clients under **Identity → OIDC clients** or `/admin/oidc-clients`.
   `/account`. `return_to` is restricted to same-origin relative paths
   (leading `/`, not `//`, no backslash/control characters) by
   `safeReturnTo` to prevent open redirects.
-- **No email verification:** Relay does not send email and does not verify
-  addresses. `email_verified` is always `false` in tokens/userinfo. Treat
+- **No email verification:** Relay does not verify addresses and sends no
+  general email. `email_verified` is always `false` in tokens/userinfo. The one
+  exception is the opt-in password-reset email described below. Treat
   invitation issuance and admin user creation as the trust boundary: do not
   enable `open` registration on a public Relay unless you intend anyone with
   an email address to have an account (with the default role/group settings).
+
+### Two-factor authentication (TOTP)
+
+Enrollment is self-service from `/account` (users can also call the JSON
+endpoints):
+
+1. `GET /account/2fa/setup` generates a fresh 160-bit secret, stores it
+   encrypted (`totp_pending_secret`) and returns/renders the base32 key plus an
+   `otpauth://totp/Relay:<email>?secret=…&issuer=Relay&algorithm=SHA1&digits=6&period=30`
+   URI. There is no QR image asset — users paste the key or URI into their
+   authenticator app.
+2. `POST /account/2fa/setup` with the 6-digit `code` verifies it, promotes the
+   pending secret to `totp_secret` (encrypted via `encryptSecret`), sets
+   `totp_enabled = 1` and `totp_last_used_step`, and returns ten recovery codes
+   (`XXXX-XXXX-XXXX-XXXX`) **once**. Only their SHA-256 hashes are stored in
+   `user_recovery_codes`.
+3. `POST /account/2fa/disable` requires the account password, then clears the
+   TOTP secret, recovery codes, and outstanding challenges.
+4. `POST /account/2fa/recovery-codes` requires the account password and enabled
+   2FA, and replaces the ten recovery codes (old ones stop working immediately).
+
+Login with 2FA enabled: the password check creates a `two_factor_challenges`
+row (hashed token, `return_to`, IP/user-agent, 300 s TTL, `attempts` counter)
+and sets the HttpOnly, `SameSite=Lax`, `path=/` cookie `relay_2fa_challenge`
+with a 300 s `Max-Age`; no session cookie is issued yet. `POST /login/2fa`
+accepts a 6-digit TOTP within ±1 30-second step or a recovery code. A TOTP code
+is accepted at most once: the matching counter step must be greater than
+`users.totp_last_used_step`, updated atomically (this rejects replayed codes). A
+recovery code is consumed atomically and is single-use. After success the
+challenge row and cookie are deleted, a normal session is created, and the
+login is audited as `oidc.login` with detail `2fa`. Failures increment
+`attempts`; the fifth failure deletes the challenge and cookie, and
+`/login/2fa` is additionally limited to 30 requests/min per IP. Challenges also
+expire after 300 s.
+
+Admins can reset a user's 2FA with `DELETE /admin/users/:id/2fa` (clears the
+secret, recovery codes, and challenges; audit `oidc.user.2fa_reset`). This is
+the recovery path when both the device and the recovery codes are lost —
+password reset deliberately does not bypass 2FA.
+
+### Password reset via SMTP
+
+Email delivery is disabled unless `SMTP_HOST` is set. Configuration is
+environment-only (never in the dashboard):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SMTP_HOST` | — | SMTP server hostname. Setting it enables password-reset email; unset makes `/forgot-password` return `503 email_not_configured`. |
+| `SMTP_PORT` | `587` (`starttls`/`none`) or `465` (`tls`) | SMTP port (1–65535; invalid values fall back to the default). |
+| `SMTP_TLS` | `starttls` | `starttls` (upgrade with STARTTLS), `tls` (implicit TLS), or `none` (plaintext — dev/test only). |
+| `SMTP_SECURE` | — | Legacy alias: `true`/`1` implies `SMTP_TLS=tls` when `SMTP_TLS` is unset. |
+| `SMTP_USER` / `SMTP_PASS` | — | Optional AUTH credentials. When `SMTP_USER` is set, the client requires AUTH PLAIN or LOGIN from the server's EHLO advertisement. |
+| `SMTP_FROM` | `Relay <no-reply@localhost>` | Envelope/header From address (name + address allowed). Use a real, deliverable address in production. |
+| `SMTP_REPLY_TO` | — | Optional Reply-To mailbox (validated for header injection). |
+| `SMTP_TIMEOUT_MS` | `15000` | Connect/STARTTLS/socket timeout (clamped 1 s–120 s). |
+| `SMTP_REJECT_UNAUTHORIZED` | `true` | TLS certificate verification. Set `false` only for a self-signed dev server. |
+
+The client is built into Relay (`src/smtp.ts`, `node:net`/`node:tls`) — no new
+package dependency. It supports AUTH PLAIN and AUTH LOGIN, STARTTLS or implicit
+TLS, validates mailbox/header values against injection, sends `text/plain`
+base64 bodies, and never logs or returns credentials. **Use TLS and a real
+`SMTP_FROM` address in production**; `SMTP_TLS=none` and
+`SMTP_REJECT_UNAUTHORIZED=false` are for local testing only.
+
+Flow:
+
+1. `GET /forgot-password` renders the request form (or a warning when SMTP is
+   unconfigured).
+2. `POST /forgot-password` (`email`) is rate-limited 5/min per IP. Invalid
+   syntax → `400 invalid_email`; SMTP unset → `503 email_not_configured`. For a
+   valid address it always returns the same generic `202` message ("If an
+   account exists for that email, a password reset link has been sent"), whether
+   the account is unknown, disabled, or active — this avoids account
+   enumeration. Only active accounts get a token and an email.
+3. The token is `relay-reset-<random>` (shown only in the email), stored as a
+   SHA-256 hash in `password_reset_tokens`, valid for 30 minutes, and any older
+   unused token for the user is deleted first.
+4. The link is `<PUBLIC_URL or request origin>/reset-password?token=…`. `GET`
+   rejects invalid/expired/used tokens with `400`. `POST` accepts `token`,
+   `password` (8–256), and optional `confirm_password`/`confirm` (when sent, a
+   mismatch is `400 password_mismatch`). The token is consumed atomically
+   *before* the password is written, so a race cannot apply half a reset.
+5. Success updates the password hash, deletes the user's sessions, revokes all
+   OIDC refresh tokens / authorization codes / pending authorization requests,
+   deletes the remaining reset tokens, and audits
+   `oidc.password_reset.complete`. **2FA stays enabled** — the next login still
+   requires the second factor.
+6. SMTP failures are audited as `oidc.password_reset.request` with detail
+   `delivery_failed`, the user's outstanding token is deleted, and only a
+   sanitized warning ("check SMTP configuration") is logged. Responses stay
+   generic.
+
+Admin-initiated password changes (`PATCH /admin/users/:id {"password":…}`) and
+disabling a user delete that user's password-reset tokens; deleting a user
+cascades reset tokens, recovery codes, and 2FA challenges.
 
 ## Registration policy
 
@@ -381,6 +498,9 @@ makes the IP come from forwarded headers when behind a proxy):
 | Route | Limit per IP per minute |
 | --- | --- |
 | `POST /login` | 30 |
+| `POST /login/2fa` | 30 |
+| `POST /forgot-password` | 5 |
+| `POST /reset-password` | 10 |
 | `POST /register` | 10 |
 | `POST /waitlist` | 30 |
 | `POST /oauth/token` (shared with device flow) | 120 |
@@ -437,13 +557,14 @@ mutations are audit-logged (`oidc.*` events).
 | `GET /admin/users` | `{ok:true, users: UserView[]}`. |
 | `POST /admin/users` | Create local user. Body: `email`, `password`, optional `username`, `display_name`, `role_id` (defaults to member), `group_ids`, `status` (`active` default). Returns `201 {ok:true, user}`. Errors include `invalid_email`, `invalid_password`, `invalid_username`, `invalid_display_name`, `email_taken` (409), `invalid_role`, `invalid_group`, `invalid_status`. |
 | `GET /admin/users/:id` | `{ok:true, user}` or `404 not_found`. |
-| `PATCH /admin/users/:id` | Partial update of `email`, `username`, `display_name`, `role_id`, `status`, `password`, `group_ids`. Changing password or setting `status != active` deletes the user's sessions. Removing/disabling the last active admin returns `409 last_admin`. Duplicate email returns `409 email_taken`. |
-| `DELETE /admin/users/:id` | Delete the user and memberships/sessions; `409 last_admin` when it is the last active admin. |
+| `PATCH /admin/users/:id` | Partial update of `email`, `username`, `display_name`, `role_id`, `status`, `password`, `group_ids`. Changing password or setting `status != active` deletes the user's sessions, revokes OIDC grants, and clears password-reset tokens. Removing/disabling the last active admin returns `409 last_admin`. Duplicate email returns `409 email_taken`. |
+| `DELETE /admin/users/:id/2fa` | Reset a user's two-factor authentication: clears the TOTP secret, recovery codes, and outstanding login challenges (audit `oidc.user.2fa_reset`). Returns `{ok:true, user}` with `two_factor_enabled: false`; `404 not_found` for an unknown user. |
+| `DELETE /admin/users/:id` | Delete the user and cascade memberships, sessions, OIDC grants, password-reset tokens, recovery codes, and 2FA challenges; `409 last_admin` when it is the last active admin. |
 
 `UserView`: `id`, `email`, `username`, `display_name`, `role_id`,
 `role_slug`, `role_name`, `admin`, `status`, `created_at`, `updated_at`,
-`last_login_at`, `group_ids`, `groups` (group names). Password hashes are
-never returned.
+`last_login_at`, `group_ids`, `groups` (group names), `two_factor_enabled`.
+Password hashes, TOTP secrets, and recovery codes are never returned.
 
 ### Roles
 
@@ -515,9 +636,11 @@ never returned.
 - **System roles:** seeded `admin` and `member` roles cannot be deleted; the
   seeded `admin` role cannot be demoted via `PATCH`.
 - **Secrets are one-time and hashed:** invite tokens, OIDC client secrets,
-  authorization codes, refresh tokens, local session tokens, and device-flow
-  codes are stored as SHA-256 hashes and plaintext values are returned only at
-  issuance. Client views expose `has_secret`, never the hash.
+  authorization codes, refresh tokens, local session tokens, device-flow codes,
+  password-reset tokens, one-time recovery codes, and 2FA challenge tokens are
+  stored as SHA-256 hashes and plaintext values are returned only at issuance.
+  Client views expose `has_secret`, never the hash; user views expose only
+  `two_factor_enabled`.
 - **Validation:** emails normalized/validated, passwords 8–256 chars,
   usernames `[A-Za-z0-9._-]`, role slugs/bounds, group membership references,
   redirect URIs (http/https, hostname, no credentials/fragment, ≤2048 chars),
@@ -528,18 +651,38 @@ never returned.
 
 The dashboard exposes the local account system and provider under **Identity**.
 The view includes cards for **OIDC Provider** (enable/issuer/TTLs + discovery
-links), **Registration restrictions**, **Users**, **Groups**, **Roles**,
+links, a link to the public `/forgot-password` page, and a note that password-reset
+email requires `SMTP_HOST` in the environment), **Registration restrictions**,
+**Users** (2FA status per user plus a **Reset 2FA** action), **Groups**, **Roles**,
 **Invites**, **Waitlist**, and **OIDC clients**, plus links to the public
-`/login`, `/register`, `/waitlist`, and `/account` pages. All cards call the
-admin endpoints above; the admin API is the contract if a card does not
-surface a field.
+`/login`, `/register`, `/waitlist`, `/forgot-password`, and `/account` pages. All
+cards call the admin endpoints above; the admin API is the contract if a card
+does not surface a field.
 
 ## Setup walkthrough
 
 1. **Set the public origin and secrets.** Set `PUBLIC_URL` to the HTTPS origin
-   clients will use, set `ROUTER_ENCRYPTION_KEY` so the provider signing key
-   and other secrets are encrypted at rest, and behind a proxy set
+   clients will use, set `ROUTER_ENCRYPTION_KEY` so the provider signing key,
+   TOTP secrets, and other secrets are encrypted at rest, and behind a proxy set
    `TRUST_PROXY=1` (and `COOKIE_SECURE=1` when serving HTTPS). Restart Relay.
+
+   To enable password-reset email, also set the SMTP variables (env only — there
+   is nothing to configure in the dashboard):
+
+   ```bash
+   export SMTP_HOST=smtp.example.com
+   export SMTP_PORT=587
+   export SMTP_TLS=starttls          # or tls (implicit, usually 465) / none (dev only)
+   export SMTP_USER=relay
+   export SMTP_PASS=…                 # AUTH PLAIN or LOGIN; omit for an open relay
+   export SMTP_FROM='Relay <no-reply@example.com>'
+   # export SMTP_REPLY_TO=support@example.com
+   ```
+
+   Use a real, deliverable `SMTP_FROM` address and keep TLS verification on
+   (`SMTP_REJECT_UNAUTHORIZED` defaults to `true`). Without `SMTP_HOST`,
+   `/forgot-password` shows a warning and returns `503 email_not_configured`;
+   every other provider feature keeps working.
 2. **Confirm discovery.** The provider is enabled by default:
 
    ```bash
@@ -585,8 +728,9 @@ surface a field.
      -d '{"email":"dev@example.com","role_id":"role_member","expires_in_days":7,"max_uses":1}'
    ```
 
-   Send the returned `accept_url` to the user out of band (Relay does not send
-   email). To change modes/domains/default role/groups:
+   Send the returned `accept_url` to the user out of band — Relay does not email
+   invitations (password-reset mail is the only email it sends). To change
+   modes/domains/default role/groups:
 
    ```bash
    curl -X POST http://localhost:4000/admin/registration-policy \
@@ -601,6 +745,15 @@ surface a field.
      -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
      -d '{"decision":"approve"}'
    ```
+
+   **Optional — add a second factor.** Sign in as the user at `/login`, open
+   `/account`, choose **Set up two-factor authentication**, add the displayed
+   key/URI to an authenticator app, and enter the 6-digit code. Relay shows ten
+   recovery codes once; store them. Test the reset path from `/forgot-password`
+   (watch for the email) and, if you enabled 2FA, confirm login now redirects to
+   `/login/2fa`. If a user loses both the device and the codes, an admin resets
+   2FA with `DELETE /admin/users/<user-id>/2fa` (**Identity → Users → Reset
+   2FA**).
 
 5. **Test the authorization-code + PKCE flow.** Generate a verifier/challenge,
    open the authorize URL in a browser, sign in with the local user, and
@@ -643,21 +796,47 @@ surface a field.
   path/query/fragment/credentials.
 - **Session and credential revocation.** Admin logout clears both the dashboard
   session and the local `relay_user_session` cookie; provider `/logout` also
-  revokes a dashboard session. Changing a user's password, disabling them, or
-  deleting them deletes their local sessions and revokes outstanding OIDC
-  refresh tokens, authorization codes, and pending authorization requests.
+  revokes a dashboard session. Changing a user's password (including via
+  `/reset-password`), disabling them, or deleting them deletes their local
+  sessions and revokes outstanding OIDC refresh tokens, authorization codes, and
+  pending authorization requests; admin password change/disable also clears
+  password-reset tokens, and deletion cascades reset tokens, recovery codes, and
+  2FA challenges.
 - **Encryption key.** Set `ROUTER_ENCRYPTION_KEY` so the provider signing key
-  (private JWK) is encrypted at rest. Changing it makes old private JWKs
-  unreadable and causes a new signing key to be generated; JWKS keeps the old
-  public keys so previously issued tokens still validate, but clients should
-  refresh JWKS. Client secrets/invite tokens/codes are stored hashed regardless.
-- **No email verification or delivery.** Relay never sends email and never
-  verifies addresses (`email_verified: false`). Invites, waitlist approvals,
-  and admin-created users are the trust boundary; the `open` registration mode
-  and public waitlist allow anyone with an email address to self-register (or
-  request access) according to policy. If you need verified external identity
-  or enterprise SSO, use an external IdP with the relying-party feature
-  instead of local accounts.
+  (private JWK) and TOTP secrets are encrypted at rest. Changing it makes old
+  private JWKs unreadable and causes a new signing key to be generated; JWKS
+  keeps the old public keys so previously issued tokens still validate, but
+  clients should refresh JWKS. An encrypted TOTP secret that can no longer be
+  decrypted cannot be verified — affected users must re-enroll (or an admin
+  resets their 2FA). Client secrets/invite tokens/reset tokens/recovery codes
+  are stored hashed regardless.
+- **No email verification; password-reset mail only.** Relay never verifies
+  addresses (`email_verified: false`) and sends no general email. The only
+  outbound mail is the opt-in password-reset link over SMTP; without
+  `SMTP_HOST` the endpoint returns `503 email_not_configured`. Invites, waitlist
+  approvals, and admin-created users are the trust boundary; the `open`
+  registration mode and public waitlist allow anyone with an email address to
+  self-register (or request access) according to policy. If you need verified
+  external identity or enterprise SSO, use an external IdP with the
+  relying-party feature instead of local accounts.
+- **Password-reset safety.** `/forgot-password` always returns the same generic
+  `202` message for unknown, disabled, and existing accounts (no enumeration),
+  and is rate-limited 5/min per IP; `/reset-password` is limited to 10/min per
+  IP. Reset tokens are 30-minute, single-use, stored only as hashes, and are
+  consumed atomically before the password is written. Reset links/tokens and
+  SMTP credentials are never written to logs or audit rows; SMTP failures log a
+  sanitized warning. A reset revokes sessions and OIDC grants and **does not
+  disable 2FA**. Reset links use `PUBLIC_URL` (or the request origin) — set it
+  behind a proxy so the link points at the public hostname.
+- **Two-factor safety.** TOTP is RFC 6238 (SHA-1, 6 digits, 30-second period)
+  with a ±1-step window, and the monotonic `totp_last_used_step` update rejects
+  replayed codes. Recovery codes are hashed, single-use, and replaced as a set
+  when regenerated. The login challenge is a hashed DB row plus a short-lived
+  HttpOnly cookie (300 s, 5 attempts); no session exists until the second factor
+  succeeds. Disable and regenerate require the account password. Admins can
+  reset a user's 2FA; password reset cannot, so a lost device plus lost recovery
+  codes requires the admin reset. `/account` and all user views expose only
+  `two_factor_enabled`, never secrets or codes.
 - **Redirect safety.** Authorization requests require an exact registered
   `redirect_uri`; invalid client/redirect pairs never redirect (hard 400).
   Error redirects only go to the registered URI. Post-login/logout `return_to`

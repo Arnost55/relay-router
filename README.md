@@ -33,7 +33,7 @@ It ships with a dark monochrome dashboard at `/` (vanilla JS, no build step), pe
 - **Anthropic-native where it matters.** Claude Desktop and Claude Code get streaming, thinking blocks, beta headers, `count_tokens`, Claude-safe model aliases, and managed-settings delivery without a shim layer.
 - **Multi-provider with real fallbacks.** Route across providers with retries, circuit breakers, key pools, model aliases, request-class routing, and optional response caching.
 - **Team-ready access control.** Scoped client keys, model allow/deny globs, expiry, RPM, budgets, OIDC group policies, and an access explainer that answers “why is this model denied?”.
-- **Your own identity provider, built in.** An optional **OIDC Provider** with local accounts (users, roles, groups), registration policy, invites, waitlist, and OIDC clients — ES256 discovery/JWKS, mandatory PKCE, rotated refresh tokens, and a dashboard **Identity** view. Separate from external-IdP SSO.
+- **Your own identity provider, built in.** An optional **OIDC Provider** with local accounts (users, roles, groups), registration policy, invites, waitlist, and OIDC clients — ES256 discovery/JWKS, mandatory PKCE, rotated refresh tokens, TOTP two-factor with recovery codes, SMTP password reset, and a dashboard **Identity** view. Separate from external-IdP SSO.
 - **Central Claude Desktop configuration.** A built-in **3P bootstrap config server** serves gateway settings, models, MCP servers, skills/plugins, and Claude Code settings from one URL — devices only need a minimal bootstrap snippet.
 - **SQLite or PostgreSQL.** Runs on `bun:sqlite` by default; setting `DATABASE_URL` switches to PostgreSQL with an auto-created schema and no new dependency. The same synchronous data code and admin API work on both.
 - **Operational by default.** Encryption at rest, durable spend ledger, online SQLite snapshots (or `pg_dump`/managed backups on PostgreSQL), write-aware readiness, graceful shutdown, Prometheus metrics, OTLP traces, and hardened Docker/CI.
@@ -72,7 +72,7 @@ Storage is SQLite at `DATA_DIR/router.db` by default, or PostgreSQL when `DATABA
 | **Routing** | Live model discovery, ordered fallback chain, retries with jitter, circuit breakers, per-key/model allow-deny, admin model request map, request-class routing (auxiliary/compaction → cheaper model). |
 | **Claude Desktop 3P** | Static key, helper-script, external OIDC (`external-idp`), and interactive device-flow credentials. Base64 setup bundle, managed-profile endpoint, and central `/desktop/bootstrap` config server. |
 | **Claude Code** | `GET /managed/settings` delivers enterprise managed MCP servers, skills, plugins, permissions, env, and hooks with ETag/304. |
-| **Identity** | Built-in OIDC Provider with local accounts (users, roles, groups, invites, waitlist, registration policy, OIDC clients); external-IdP OIDC API auth (JWKS, `iss`/`aud` verification, group/email policies), OIDC dashboard login (PKCE), RFC 8628 device flow (8-char user codes, refresh families, reuse detection), hashed client keys. |
+| **Identity** | Built-in OIDC Provider with local accounts (users, roles, groups, invites, waitlist, registration policy, OIDC clients), TOTP two-factor with single-use recovery codes, and SMTP password reset (`/forgot-password` → emailed 30-minute single-use link); external-IdP OIDC API auth (JWKS, `iss`/`aud` verification, group/email policies), OIDC dashboard login (PKCE), RFC 8628 device flow (8-char user codes, refresh families, reuse detection), hashed client keys. |
 | **Policy** | Key model allow/deny globs, expiry, per-key RPM, daily/monthly/total budgets backed by a durable spend ledger, OIDC policies (default-deny), enterprise MCP/skills/plugins policy, access explainer. |
 | **Operations** | AES-256-GCM encryption at rest, online `VACUUM INTO` SQLite backups with integrity checks and retention (use `pg_dump`/managed backups on PostgreSQL), `/readyz` DB writability check, chunked retention/rollups, graceful SIGTERM drain. |
 | **Datastore** | `bun:sqlite` at `DATA_DIR/router.db` by default; optional PostgreSQL via `DATABASE_URL` (schema/migrations auto-applied, synchronous bridge over Bun's built-in SQL client, `docker-compose.postgres.yml`). |
@@ -158,7 +158,7 @@ See **[docs/claude-desktop-mdm.md](docs/claude-desktop-mdm.md)** for all credent
 | `GET /managed/settings` · `/managed/desktop-profile` | Enterprise policy delivery for Claude Code / Desktop appliers (requires `config_delivery` or admin). |
 | `GET /desktop/bootstrap` | Claude Desktop 3P central config server (token or admin credential). |
 | `/oauth/*` · `/.well-known/oauth-authorization-server` · `/device` | Interactive device-flow sign-in for Claude Desktop. |
-| Built-in OIDC Provider | `/.well-known/openid-configuration` · `/oauth/jwks` · `/oauth/authorize` · `/oauth/authorize/decision` · `/oauth/userinfo` · shared `/oauth/token` · `/login` · `/logout` · `/register` · `/waitlist` · `/account`. |
+| Built-in OIDC Provider | `/.well-known/openid-configuration` · `/oauth/jwks` · `/oauth/authorize` · `/oauth/authorize/decision` · `/oauth/userinfo` · shared `/oauth/token` · `/login` · `/login/2fa` · `/logout` · `/register` · `/waitlist` · `/account` · `/forgot-password` · `/reset-password` · `/account/2fa/*`. |
 | `GET /health` · `/livez` · `/readyz` · `/metrics` | Liveness, write-aware readiness, Prometheus exposition. |
 | `/admin/*` | Dashboard API: providers, models, keys, logs, analytics, policy, bootstrap, backups, plus identity/provider management (`/admin/users`, `/admin/groups`, `/admin/roles`, `/admin/invites`, `/admin/waitlist`, `/admin/oidc-clients`, `/admin/registration-policy`, `/admin/oidc-provider/config`). |
 
@@ -174,7 +174,10 @@ The complete endpoint table is in **[docs/reference.md → Admin API](docs/refer
 | `PORT` / `HOST` | `4000` / `0.0.0.0` | Listen address. |
 | `DATA_DIR` | `./data` | SQLite data directory (`router.db`). In PostgreSQL mode it holds no database, but startup still requires it to be creatable. |
 | `DATABASE_URL` | — (SQLite) | Optional PostgreSQL URL (`postgres://user:pass@host:5432/relay`, optional `?sslmode=require`). Unset keeps `DATA_DIR/router.db`; schema/migrations are applied automatically on startup. See [docs/postgres.md](docs/postgres.md). |
-| `PUBLIC_URL` | request origin | Public origin for OIDC redirects, device-flow links, bootstrap endpoints. |
+| `PUBLIC_URL` | request origin | Public origin for OIDC redirects, device-flow links, bootstrap endpoints, and password-reset links. |
+| `SMTP_HOST` | — | Set to enable the built-in OIDC Provider's password-reset email (`/forgot-password`). Unset → the page shows a warning and the endpoint returns `503 email_not_configured`. |
+| `SMTP_PORT` · `SMTP_TLS` | `587` · `starttls` | SMTP port and TLS mode (`starttls` default, `tls` implicit/usually 465, `none` for dev/test). `SMTP_SECURE=true` is a legacy alias for `SMTP_TLS=tls`. |
+| `SMTP_USER` · `SMTP_PASS` · `SMTP_FROM` | — · — · `Relay <no-reply@localhost>` | Optional SMTP AUTH credentials and the envelope/header From address. Also `SMTP_REPLY_TO`, `SMTP_TIMEOUT_MS` (`15000`), `SMTP_REJECT_UNAUTHORIZED` (`true`). |
 | `RATE_LIMIT_RPM` | `0` | Global per-key RPM (`0` = unlimited); a key’s own `rpm` wins. |
 | `STREAM_IDLE_TIMEOUT_MS` | `120000` | Abort stalled upstream streams (`0` disables). |
 | `MAX_SSE_BUFFER_BYTES` | `16777216` | Maximum residual SSE buffer (16 MiB). |
@@ -185,7 +188,7 @@ The complete endpoint table is in **[docs/reference.md → Admin API](docs/refer
 | `WEB_SEARCH_PROVIDER` | `auto` | `auto`, `builtin` (DuckDuckGo), `searxng`, `brave`, `tavily`, `custom`, `none`. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Enable OTLP/HTTP trace export. |
 
-Built-in OIDC Provider settings (issuer, TTLs, registration policy, clients) are stored in the database and managed from the **Identity** view or the admin API — no extra environment variable is required beyond `PUBLIC_URL`, `ROUTER_ENCRYPTION_KEY`, and the proxy/cookie settings. See **[docs/oidc-provider.md](docs/oidc-provider.md)**.
+Built-in OIDC Provider settings (issuer, TTLs, registration policy, clients) are stored in the database and managed from the **Identity** view or the admin API — no extra environment variable is required beyond `PUBLIC_URL`, `ROUTER_ENCRYPTION_KEY`, and the proxy/cookie settings. The one exception is password-reset email: set `SMTP_HOST` (plus `SMTP_TLS`/`SMTP_FROM` and credentials as needed) and Relay sends reset links over SMTP with its built-in dependency-free client; leave it unset and only `/forgot-password` is disabled. See **[docs/oidc-provider.md](docs/oidc-provider.md)**.
 
 See **[docs/reference.md → Environment](docs/reference.md#environment)** for every variable, including OIDC, retries, breakers, web search, metrics auth, Redis, proxy/cookie settings, and `PG_BRIDGE_TIMEOUT_MS`.
 
@@ -194,7 +197,7 @@ See **[docs/reference.md → Environment](docs/reference.md#environment)** for e
 - **Readiness:** `GET /readyz` checks the database answers `SELECT 1` **and** a non-destructive write probe (`BEGIN IMMEDIATE`/`ROLLBACK` + `DATA_DIR` writability on SQLite; `BEGIN`/`ROLLBACK` on PostgreSQL). Docker health checks poll it.
 - **Backups:** `POST /admin/backups` or `bun run scripts/backup.ts --label before-upgrade` creates an integrity-checked online SQLite snapshot with retention. On PostgreSQL, `/admin/backups` POST returns an unsupported error with guidance to use `pg_dump`, managed backups, or PITR. Restore steps are documented in the reference and [docs/postgres.md](docs/postgres.md).
 - **Metrics & traces:** `/metrics` exposes request/attempt, inflight, stream-error, duration, cache, and breaker series. Setting `OTEL_EXPORTER_OTLP_ENDPOINT` exports streaming-aware request and upstream-attempt spans.
-- **Security & limits:** client keys are stored hashed and shown once; secrets are encrypted at rest; managed config requires `config_delivery` (or admin), while `/desktop/bootstrap` is token-or-admin only; outbound provider and OIDC fetches reject redirects. Local accounts use Argon2id passwords (no email verification); invites and admin-created users are the trust boundary.
+- **Security & limits:** client keys are stored hashed and shown once; secrets are encrypted at rest; managed config requires `config_delivery` (or admin), while `/desktop/bootstrap` is token-or-admin only; outbound provider and OIDC fetches reject redirects. Local accounts use Argon2id passwords and support optional TOTP 2FA (encrypted secret, hashed single-use recovery codes) plus SMTP password reset; there is still no email verification. Invites and admin-created users are the trust boundary.
 - **Graceful shutdown:** `SIGTERM`/`SIGINT` drains in-flight requests, closes log streams, checkpoints the SQLite WAL (skipped on PostgreSQL), closes the bridge/connection, and exits within a 10s cap.
 
 ## Dashboard
@@ -208,7 +211,7 @@ A single dependency-free dashboard at `/` includes:
 - **Logs & Analytics** — resumable live SSE, search/filter/CSV export, volume/latency charts, spend & blocked breakdown by key/policy/model.
 - **Settings** — fallback chain, pricing (including cache rates), cache controls, request-class routing, model request map, SSO, sessions, desktop setup bundle.
 - **Enterprise** — managed MCP servers, local-MCP restrictions, skills/plugins, Claude Code settings, access explainer, 3P bootstrap server with **Test as device**.
-- **Identity** — local users, groups, roles, invites, waitlist, registration policy, OIDC provider settings, and OIDC clients, with links to the public login/register/waitlist/account pages. See **[docs/oidc-provider.md](docs/oidc-provider.md)**.
+- **Identity** — local users, groups, roles, invites, waitlist, registration policy, OIDC provider settings, and OIDC clients, with links to the public login/register/waitlist/forgot-password/account pages and 2FA status/reset actions on the Users card. See **[docs/oidc-provider.md](docs/oidc-provider.md)**.
 
 ## Documentation
 
@@ -216,9 +219,9 @@ A single dependency-free dashboard at `/` includes:
 | --- | --- |
 | [docs/getting-started.md](docs/getting-started.md) | Fresh install → provider → catalog → exposure → client key → delivery → first request, with optional PostgreSQL and OIDC Provider pointers. |
 | [docs/claude-desktop-mdm.md](docs/claude-desktop-mdm.md) | Claude Desktop 3P credential kinds, managed profiles, bootstrap server, enterprise policy, Test connection, rollout checklist. |
-| [docs/oidc-provider.md](docs/oidc-provider.md) | Built-in OIDC Provider: discovery/JWKS, local accounts/roles/groups, registration policy, invites, waitlist, admin API, clients, setup walkthrough, security. |
+| [docs/oidc-provider.md](docs/oidc-provider.md) | Built-in OIDC Provider: discovery/JWKS, local accounts/roles/groups, registration policy, invites, waitlist, TOTP 2FA and recovery codes, SMTP password reset, admin API, clients, setup walkthrough, security. |
 | [docs/postgres.md](docs/postgres.md) | PostgreSQL datastore: `DATABASE_URL`, Compose, synchronous bridge, backups with `pg_dump`, readiness, caveats, tests, troubleshooting. |
-| [docs/troubleshooting.md](docs/troubleshooting.md) | Symptom → cause → fix for 401/403/404/402, bootstrap, streams, readiness, backups, OAuth limits, PostgreSQL, and the OIDC Provider. |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Symptom → cause → fix for 401/403/404/402, bootstrap, streams, readiness, backups, OAuth limits, PostgreSQL, the OIDC Provider, SMTP password reset, and 2FA. |
 | [docs/reference.md](docs/reference.md) | Full API, environment, admin endpoints, OIDC provider, PostgreSQL, Docker, backups, notes, and test instructions. |
 | [docs/planned-features.md](docs/planned-features.md) | Implemented roadmap, design decisions, and explicit non-goals. |
 | [AGENTS.md](AGENTS.md) · [CLAUDE.md](CLAUDE.md) · [llms.txt](llms.txt) | AI/agent guide, repo invariants, verification commands, and LLM-friendly docs index. |
@@ -250,7 +253,7 @@ TEST_DATABASE_URL='postgres://relay:relay@localhost:5432/relay_test' bun test te
 - Treat `DATA_DIR` and generated Desktop setup bundles as sensitive — they can contain live provider or client credentials.
 - **Hiding a model is not authorization.** Enforce access with key `allowed_models`/`denied_models` and OIDC policies.
 - `config_delivery` is a separate capability: only enable it on keys allowed to read managed policy documents, which may contain MCP secrets.
-- The built-in **OIDC Provider** stores local accounts with Argon2id passwords and has **no email verification or email delivery** (`email_verified` is always `false`). Default registration is invite-only; invitations, waitlist approvals, and admin-created users are the trust boundary. Run it behind HTTPS with `PUBLIC_URL`, `COOKIE_SECURE`/`TRUST_PROXY`, and `ROUTER_ENCRYPTION_KEY` (encrypts the signing key). See [docs/oidc-provider.md → Security notes](docs/oidc-provider.md#security-notes).
+- The built-in **OIDC Provider** stores local accounts with Argon2id passwords and has **no email verification** (`email_verified` is always `false`). It sends email only for password resets — via your SMTP server when `SMTP_HOST` is configured (unset disables `/forgot-password` with `503 email_not_configured`). Local users can enable TOTP two-factor authentication with one-time recovery codes; a password reset does **not** disable 2FA. Default registration is invite-only; invitations, waitlist approvals, and admin-created users are the trust boundary. Run it behind HTTPS with `PUBLIC_URL`, `COOKIE_SECURE`/`TRUST_PROXY`, and `ROUTER_ENCRYPTION_KEY` (encrypts the signing key and TOTP secrets). See [docs/oidc-provider.md → Security notes](docs/oidc-provider.md#security-notes).
 - On PostgreSQL, the built-in online backup API is unavailable (SQLite-only); use `pg_dump`, managed backups, or PITR, and treat the database credentials in `DATABASE_URL` as sensitive (logs redact the password).
 
 ## Project layout
@@ -264,7 +267,8 @@ src/
   sql-dialect.ts      SQLite→PostgreSQL SQL translation + PostgreSQL DDL
   pg-sync-bridge.ts / pg-worker.ts  synchronous bridge to Bun.SQL in a worker
   keys.ts / auth.ts   client keys, scopes, budgets; OIDC/device authentication
-  oidc-provider*.ts   built-in OIDC Provider (core, DB, crypto, pages)
+  oidc-provider*.ts   built-in OIDC Provider (core, DB, crypto, TOTP/2FA, pages)
+  smtp.ts             dependency-free SMTP client for password-reset email
   routes/             v1, openai, admin*, managed, oauth, oidc-provider, dashboard
   dashboard.html      dark monochrome dashboard
 docs/                 getting started, MDM, OIDC provider, PostgreSQL, troubleshooting, reference, roadmap

@@ -9,21 +9,39 @@
 
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { deleteCookie, getCookie } from "hono/cookie";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import * as dbm from "../oidc-provider-db";
 import * as prov from "../oidc-provider";
 import { hashPassword, hashToken, randomToken, verifyPassword } from "../oidc-provider-crypto";
+import { decryptSecret, encryptSecret } from "../secrets";
+import {
+  TWO_FACTOR_CHALLENGE_TTL_SEC,
+  TWO_FACTOR_COOKIE_NAME,
+  TWO_FACTOR_MAX_ATTEMPTS,
+  buildTotpUri,
+  generateRecoveryCodes,
+  generateTotpSecret,
+  hashRecoveryCode,
+  normalizeRecoveryCode,
+  verifyTotpCode,
+} from "../oidc-provider-2fa";
+import { isSmtpConfigured, sendPasswordResetEmail } from "../smtp";
 import { SESSION_COOKIE_NAME } from "../auth";
 import {
   accountPageHtml,
   consentPageHtml,
   errorHtml,
+  forgotPasswordPageHtml,
   loginPageHtml,
   noticePageHtml,
+  recoveryCodesPageHtml,
   registerPageHtml,
+  resetPasswordPageHtml,
+  twoFactorPageHtml,
+  twoFactorSetupPageHtml,
 } from "../oidc-provider-pages";
 import { publicOrigin } from "../oidc-login";
-import { clientIp } from "../middleware";
+import { clientIp, isSecureCookieEnabled } from "../middleware";
 import { takeToken } from "../limits";
 import {
   insertAudit,
@@ -36,6 +54,11 @@ const LOGIN_LIMIT_PER_MINUTE = 30;
 const REGISTER_LIMIT_PER_MINUTE = 10;
 const WAITLIST_LIMIT_PER_MINUTE = 30;
 const CONSENT_TTL_MS = 10 * 60 * 1000;
+const PASSWORD_RESET_REQUEST_LIMIT_PER_MINUTE = 5;
+const PASSWORD_RESET_SUBMIT_LIMIT_PER_MINUTE = 10;
+const LOGIN_2FA_LIMIT_PER_MINUTE = 30;
+const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000;
+const PASSWORD_RESET_TTL_MINUTES = 30;
 
 /* -------------------------------------------------------------------------- */
 /* Request helpers                                                            */
@@ -125,6 +148,93 @@ function auditRateLimitedFailure(ip: string, detail: string, email?: string) {
     detail,
     ip,
   });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Password reset helpers                                                     */
+/* -------------------------------------------------------------------------- */
+
+function isUsablePasswordResetToken(
+  row: dbm.PasswordResetTokenRow | null,
+  nowIso = new Date().toISOString(),
+): row is dbm.PasswordResetTokenRow {
+  return !!row && !row.used_at && row.expires_at > nowIso;
+}
+
+/**
+ * Resolve a reset token to its user only when the token is unused/unexpired
+ * and the account is active. Callers that must distinguish an inactive user
+ * should look the row up directly.
+ */
+function getUsablePasswordResetToken(
+  token: string,
+): { row: dbm.PasswordResetTokenRow; user: dbm.UserRow } | null {
+  if (!token || token.length < 20 || token.length > 512) return null;
+  const row = dbm.getPasswordResetTokenRowByHash(hashToken(token));
+  if (!isUsablePasswordResetToken(row)) return null;
+  const user = dbm.getUserRowById(row.user_id);
+  if (!user || user.status !== "active") return null;
+  return { row, user };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Two-factor login helpers                                                   */
+/* -------------------------------------------------------------------------- */
+
+function setTwoFactorChallengeCookie(
+  c: Context,
+  token: string,
+  maxAgeSec: number,
+): void {
+  setCookie(c, TWO_FACTOR_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: "Lax",
+    path: "/",
+    maxAge: maxAgeSec,
+    secure: isSecureCookieEnabled(c),
+  });
+}
+
+function clearTwoFactorChallengeCookie(c: Context): void {
+  deleteCookie(c, TWO_FACTOR_COOKIE_NAME, { path: "/" });
+}
+
+function getUsableTwoFactorChallenge(
+  token: string,
+): { challenge: dbm.TwoFactorChallengeRow; user: dbm.UserRow } | null {
+  if (!token || token.length < 20 || token.length > 512) return null;
+  const challenge = dbm.getTwoFactorChallengeRowByTokenHash(hashToken(token));
+  if (!challenge) return null;
+  const nowIso = new Date().toISOString();
+  if (challenge.expires_at <= nowIso) {
+    dbm.deleteTwoFactorChallengeRowByTokenHash(challenge.token_hash);
+    return null;
+  }
+  if (Number(challenge.attempts) >= TWO_FACTOR_MAX_ATTEMPTS) {
+    dbm.deleteTwoFactorChallengeRowByTokenHash(challenge.token_hash);
+    return null;
+  }
+  const user = dbm.getUserRowById(challenge.user_id);
+  if (!user || user.status !== "active") return null;
+  return { challenge, user };
+}
+
+function accountPageOptions(
+  view: dbm.UserView,
+  extras: { notice?: string | null; error?: string | null } = {},
+): Parameters<typeof accountPageHtml>[0] {
+  return {
+    email: view.email,
+    displayName: view.display_name,
+    username: view.username,
+    roleName: view.role_name || "Member",
+    roleSlug: view.role_slug || "member",
+    groups: view.groups,
+    admin: view.admin,
+    twoFactorEnabled: view.two_factor_enabled,
+    notice: extras.notice ?? null,
+    error: extras.error ?? null,
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -287,6 +397,39 @@ oidcProvider.post("/login", async (c) => {
   if (user.status !== "active") {
     return fail(403, "account_disabled", "This account is disabled", user.email);
   }
+  if (user.totp_enabled) {
+    // Do not issue a session until the second factor succeeds. The challenge
+    // token is stored hashed and carries the original post-login destination.
+    const challengeToken = randomToken(32);
+    dbm.insertTwoFactorChallengeRow({
+      user_id: user.id,
+      token_hash: hashToken(challengeToken),
+      return_to: returnTo,
+      expires_at: new Date(
+        Date.now() + TWO_FACTOR_CHALLENGE_TTL_SEC * 1000,
+      ).toISOString(),
+      ip,
+      user_agent: c.req.header("user-agent") ?? null,
+    });
+    if (getCookie(c, prov.USER_SESSION_COOKIE_NAME)) {
+      prov.clearLocalSessionCookie(c);
+    }
+    setTwoFactorChallengeCookie(
+      c,
+      challengeToken,
+      TWO_FACTOR_CHALLENGE_TTL_SEC,
+    );
+    c.header("cache-control", "no-store");
+    if (json) {
+      return c.json({
+        ok: true,
+        status: "2fa_required",
+        requires_2fa: true,
+        message: "Enter your authentication code.",
+      });
+    }
+    return c.redirect("/login/2fa", 302);
+  }
   dbm.touchLastLogin(user.id);
   const session = prov.createLocalUserSession(user.id, {
     ip,
@@ -304,6 +447,125 @@ oidcProvider.post("/login", async (c) => {
   });
   if (json) return c.json({ ok: true, user: view });
   return c.redirect(returnTo || "/account", 302);
+});
+
+oidcProvider.get("/login/2fa", (c) => {
+  const json = isJsonRequest(c);
+  if (!prov.isProviderEnabled()) {
+    return json ? providerDisabledJson(c) : providerDisabledHtml(c);
+  }
+  const token = getCookie(c, TWO_FACTOR_COOKIE_NAME) || "";
+  const challenge = getUsableTwoFactorChallenge(token);
+  if (!challenge) {
+    if (token) clearTwoFactorChallengeCookie(c);
+    if (json) {
+      return jsonError(
+        c,
+        401,
+        "challenge_expired",
+        "Your sign-in session has expired. Sign in again.",
+      );
+    }
+    return c.redirect("/login", 302);
+  }
+  return c.html(
+    twoFactorPageHtml({ email: challenge.user.email }),
+  );
+});
+
+oidcProvider.post("/login/2fa", async (c) => {
+  const json = isJsonRequest(c);
+  const ip = clientIp(c);
+  if (!prov.isProviderEnabled()) {
+    return json ? providerDisabledJson(c) : providerDisabledHtml(c);
+  }
+  const rate = takeToken(`oidc:login2fa:${ip}`, LOGIN_2FA_LIMIT_PER_MINUTE);
+  if (!rate.ok) {
+    auditRateLimitedFailure(ip, "2fa rate limited");
+    c.header("retry-after", String(rate.retryAfter ?? 60));
+    const message = "Too many verification attempts. Try again shortly.";
+    return json
+      ? jsonError(c, 429, "rate_limited", message)
+      : c.html(twoFactorPageHtml({ error: message }), 429 as any);
+  }
+  const body = await readBody(c);
+  const token =
+    getCookie(c, TWO_FACTOR_COOKIE_NAME) || str(body, "challenge_token");
+  const challenge = getUsableTwoFactorChallenge(token);
+  if (!challenge) {
+    if (token) clearTwoFactorChallengeCookie(c);
+    const message = "Your sign-in session has expired. Sign in again.";
+    if (json) return jsonError(c, 401, "challenge_expired", message);
+    return c.redirect("/login", 302);
+  }
+  const { user } = challenge;
+  const code = (str(body, "code") || str(body, "totp") || str(body, "recovery_code")).trim();
+  if (!code) {
+    const message = "Enter your authentication code.";
+    if (json) return jsonError(c, 400, "invalid_request", message);
+    return c.html(
+      twoFactorPageHtml({ email: user.email, error: message }),
+      400 as any,
+    );
+  }
+
+  let accepted = false;
+  const compact = code.replace(/\s+/g, "");
+  if (/^\d{6}$/.test(compact) && user.totp_secret) {
+    const secret = decryptSecret(user.totp_secret);
+    if (secret) {
+      const verified = verifyTotpCode(secret, compact);
+      if (verified.ok) {
+        // Atomic monotonic step check rejects replayed codes.
+        accepted = dbm.updateUserTotpLastUsedStep(user.id, verified.step);
+      }
+    }
+  }
+  if (!accepted) {
+    const normalized = normalizeRecoveryCode(code);
+    if (normalized) {
+      accepted = dbm.consumeUserRecoveryCode(user.id, hashRecoveryCode(normalized));
+    }
+  }
+
+  if (!accepted) {
+    const attempts = dbm.incrementTwoFactorChallengeAttempts(challenge.challenge.id);
+    auditRateLimitedFailure(ip, "2fa_invalid", user.email);
+    if (attempts >= TWO_FACTOR_MAX_ATTEMPTS) {
+      dbm.deleteTwoFactorChallengeRowByTokenHash(challenge.challenge.token_hash);
+      clearTwoFactorChallengeCookie(c);
+    }
+    const message = "Invalid authentication code.";
+    if (json) return jsonError(c, 401, "invalid_code", message);
+    return c.html(
+      twoFactorPageHtml({ email: user.email, error: message }),
+      401 as any,
+    );
+  }
+
+  dbm.deleteTwoFactorChallengeRowByTokenHash(challenge.challenge.token_hash);
+  clearTwoFactorChallengeCookie(c);
+  dbm.touchLastLogin(user.id);
+  const session = prov.createLocalUserSession(user.id, {
+    ip,
+    userAgent: c.req.header("user-agent") ?? null,
+  });
+  prov.setLocalSessionCookie(c, session.token, session.maxAgeSec);
+  const view = dbm.getUserViewById(user.id)!;
+  insertAudit({
+    event: "oidc.login",
+    outcome: "success",
+    principal: user.id,
+    email: user.email,
+    groups: view.groups,
+    detail: "2fa",
+    ip,
+  });
+  if (json) return c.json({ ok: true, user: view });
+  return c.redirect(
+    prov.safeReturnTo(challenge.challenge.return_to) || "/account",
+    302,
+  );
 });
 
 oidcProvider.post("/logout", (c) => {
@@ -342,16 +604,498 @@ oidcProvider.get("/account", (c) => {
     );
   }
   if (json) return c.json({ ok: true, user: session.view });
+  const notice = (c.req.query("notice") || "").trim() || null;
+  const error = (c.req.query("error") || "").trim() || null;
   return c.html(
-    accountPageHtml({
-      email: session.view.email,
-      displayName: session.view.display_name,
-      username: session.view.username,
-      roleName: session.view.role_name || "Member",
-      roleSlug: session.view.role_slug || "member",
-      groups: session.view.groups,
-      admin: session.view.admin,
+    accountPageHtml(accountPageOptions(session.view, { notice, error })),
+  );
+});
+
+/* -------------------------------------------------------------------------- */
+/* Password reset (forgot / reset)                                            */
+/* -------------------------------------------------------------------------- */
+
+oidcProvider.get("/forgot-password", (c) => {
+  if (!prov.isProviderEnabled()) return providerDisabledHtml(c);
+  const returnTo = prov.safeReturnTo(c.req.query("return_to"));
+  return c.html(
+    forgotPasswordPageHtml({
+      returnTo,
+      smtpConfigured: isSmtpConfigured(),
     }),
+  );
+});
+
+oidcProvider.post("/forgot-password", async (c) => {
+  const json = isJsonRequest(c);
+  const ip = clientIp(c);
+  if (!prov.isProviderEnabled()) {
+    return json ? providerDisabledJson(c) : providerDisabledHtml(c);
+  }
+  const rate = takeToken(
+    `oidc:password_reset:${ip}`,
+    PASSWORD_RESET_REQUEST_LIMIT_PER_MINUTE,
+  );
+  if (!rate.ok) {
+    c.header("retry-after", String(rate.retryAfter ?? 60));
+    const message = "Too many password reset requests. Try again shortly.";
+    if (json) return jsonError(c, 429, "rate_limited", message);
+    return c.html(
+      forgotPasswordPageHtml({
+        smtpConfigured: isSmtpConfigured(),
+        error: message,
+      }),
+      429 as any,
+    );
+  }
+  const body = await readBody(c);
+  const email = prov.normalizeEmail(str(body, "email"));
+  const returnTo = prov.safeReturnTo(
+    str(body, "return_to") || c.req.query("return_to"),
+  );
+  if (!prov.isValidEmail(email)) {
+    const message = "Enter a valid email address.";
+    if (json) return jsonError(c, 400, "invalid_email", message);
+    return c.html(
+      forgotPasswordPageHtml({
+        returnTo,
+        email,
+        smtpConfigured: isSmtpConfigured(),
+        error: message,
+      }),
+      400 as any,
+    );
+  }
+  if (!isSmtpConfigured()) {
+    const message = "Password reset email is not configured (SMTP).";
+    if (json) return jsonError(c, 503, "email_not_configured", message);
+    return c.html(
+      forgotPasswordPageHtml({
+        returnTo,
+        email,
+        smtpConfigured: false,
+        error: message,
+      }),
+      503 as any,
+    );
+  }
+
+  const user = dbm.getUserRowByEmail(email);
+  if (user && user.status === "active") {
+    const token = `relay-reset-${randomToken(32)}`;
+    const expiresAt = new Date(
+      Date.now() + PASSWORD_RESET_TTL_MS,
+    ).toISOString();
+    dbm.insertPasswordResetTokenRow({
+      user_id: user.id,
+      token_hash: hashToken(token),
+      expires_at: expiresAt,
+      ip,
+    });
+    const resetUrl = `${publicOrigin(c)}/reset-password?token=${encodeURIComponent(token)}`;
+    try {
+      await sendPasswordResetEmail({
+        to: user.email,
+        resetUrl,
+        expiresMinutes: PASSWORD_RESET_TTL_MINUTES,
+        displayName: user.display_name || user.username || null,
+      });
+      insertAudit({
+        event: "oidc.password_reset.request",
+        outcome: "success",
+        principal: user.id,
+        email: user.email,
+        detail: "sent",
+        ip,
+      });
+    } catch {
+      dbm.deletePasswordResetTokensByUser(user.id);
+      console.warn(
+        "[router] password reset email delivery failed; check SMTP configuration",
+      );
+      insertAudit({
+        event: "oidc.password_reset.request",
+        outcome: "failure",
+        principal: user.id,
+        email: user.email,
+        detail: "delivery_failed",
+        ip,
+      });
+    }
+  }
+
+  const message =
+    "If an account exists for that email, a password reset link has been sent.";
+  if (json) {
+    return c.json(
+      { ok: true, status: "accepted", message },
+      202,
+    );
+  }
+  return c.html(
+    noticePageHtml({
+      title: "Check your email",
+      message,
+      linkHref: "/login",
+      linkLabel: "Back to sign in",
+    }),
+    202 as any,
+  );
+});
+
+oidcProvider.get("/reset-password", (c) => {
+  if (!prov.isProviderEnabled()) return providerDisabledHtml(c);
+  const token = (c.req.query("token") || "").trim();
+  const resolved = getUsablePasswordResetToken(token);
+  if (!resolved) {
+    return c.html(
+      resetPasswordPageHtml({
+        invalid: true,
+        error: "This reset link is invalid or has expired.",
+      }),
+      400 as any,
+    );
+  }
+  return c.html(
+    resetPasswordPageHtml({ token, email: resolved.user.email }),
+  );
+});
+
+oidcProvider.post("/reset-password", async (c) => {
+  const json = isJsonRequest(c);
+  const ip = clientIp(c);
+  if (!prov.isProviderEnabled()) {
+    return json ? providerDisabledJson(c) : providerDisabledHtml(c);
+  }
+  const rate = takeToken(
+    `oidc:password_reset:submit:${ip}`,
+    PASSWORD_RESET_SUBMIT_LIMIT_PER_MINUTE,
+  );
+  if (!rate.ok) {
+    c.header("retry-after", String(rate.retryAfter ?? 60));
+    const message = "Too many password reset attempts. Try again shortly.";
+    if (json) return jsonError(c, 429, "rate_limited", message);
+    return c.html(
+      resetPasswordPageHtml({ invalid: true, error: message }),
+      429 as any,
+    );
+  }
+  const body = await readBody(c);
+  const token = str(body, "token").trim();
+  const password = str(body, "password");
+  const confirm = str(body, "confirm_password") || str(body, "confirm");
+
+  const failReset = (
+    status: number,
+    code: string,
+    message: string,
+    invalidToken = false,
+  ) => {
+    if (json) return jsonError(c, status, code, message);
+    if (invalidToken || !token) {
+      return c.html(
+        resetPasswordPageHtml({ invalid: true, error: message }),
+        status as any,
+      );
+    }
+    return c.html(
+      resetPasswordPageHtml({ token, error: message }),
+      status as any,
+    );
+  };
+
+  if (!token) {
+    return failReset(
+      400,
+      "invalid_token",
+      "This reset link is invalid or has expired.",
+      true,
+    );
+  }
+  const pwdError = prov.passwordError(password);
+  if (pwdError) {
+    return failReset(400, "invalid_password", pwdError);
+  }
+  if (confirm && confirm !== password) {
+    return failReset(400, "password_mismatch", "Passwords do not match.");
+  }
+  const tokenHash = hashToken(token);
+  const row = dbm.getPasswordResetTokenRowByHash(tokenHash);
+  if (!isUsablePasswordResetToken(row)) {
+    return failReset(
+      400,
+      "invalid_token",
+      "This reset link is invalid or has expired.",
+      true,
+    );
+  }
+  const user = dbm.getUserRowById(row.user_id);
+  if (!user || user.status !== "active") {
+    dbm.deletePasswordResetTokensByUser(row.user_id);
+    return failReset(
+      400,
+      "invalid_token",
+      "This reset link is invalid or has expired.",
+      true,
+    );
+  }
+  // Hash before the atomic consume so a concurrent/late failure cannot leave
+  // a half-applied password change.
+  const passwordHash = await hashPassword(password);
+  if (!dbm.consumePasswordResetTokenRow(tokenHash)) {
+    return failReset(
+      400,
+      "invalid_token",
+      "This reset link is invalid or has expired.",
+      true,
+    );
+  }
+  dbm.updateUserRow(user.id, { password_hash: passwordHash });
+  dbm.deleteUserSessionsByUser(user.id);
+  dbm.revokeUserOidcGrants(user.id);
+  dbm.deletePasswordResetTokensByUser(user.id);
+  insertAudit({
+    event: "oidc.password_reset.complete",
+    outcome: "success",
+    principal: user.id,
+    email: user.email,
+    ip,
+  });
+  const message = "Password updated. Sign in with your new password.";
+  if (json) return c.json({ ok: true, message });
+  return c.html(
+    noticePageHtml({
+      title: "Password updated",
+      message,
+      linkHref: "/login",
+      linkLabel: "Sign in",
+    }),
+  );
+});
+
+/* -------------------------------------------------------------------------- */
+/* Account two-factor self-service                                            */
+/* -------------------------------------------------------------------------- */
+
+oidcProvider.get("/account/2fa/setup", (c) => {
+  const json = isJsonRequest(c);
+  if (!prov.isProviderEnabled()) {
+    return json ? providerDisabledJson(c) : providerDisabledHtml(c);
+  }
+  const session = prov.getContextLocalSession(c);
+  if (!session) {
+    if (json) return jsonError(c, 401, "unauthorized", "Sign in required");
+    return c.redirect(
+      `/login?return_to=${encodeURIComponent("/account/2fa/setup")}`,
+      302,
+    );
+  }
+  const user = dbm.getUserRowById(session.user.id);
+  if (!user) {
+    if (json) return jsonError(c, 401, "unauthorized", "Sign in required");
+    return c.redirect("/login", 302);
+  }
+  if (user.totp_enabled) {
+    if (json) {
+      return jsonError(
+        c,
+        409,
+        "already_enabled",
+        "Two-factor authentication is already enabled.",
+      );
+    }
+    return c.redirect("/account", 302);
+  }
+  const secret = generateTotpSecret();
+  dbm.setUserPendingTotpSecret(user.id, encryptSecret(secret));
+  const otpauthUri = buildTotpUri({ secret, email: user.email });
+  if (json) {
+    return c.json({
+      ok: true,
+      email: user.email,
+      secret,
+      otpauth_uri: otpauthUri,
+    });
+  }
+  return c.html(
+    twoFactorSetupPageHtml({
+      secret,
+      otpauthUri,
+      email: user.email,
+    }),
+  );
+});
+
+oidcProvider.post("/account/2fa/setup", async (c) => {
+  const json = isJsonRequest(c);
+  const ip = clientIp(c);
+  if (!prov.isProviderEnabled()) {
+    return json ? providerDisabledJson(c) : providerDisabledHtml(c);
+  }
+  const session = prov.getContextLocalSession(c);
+  if (!session) {
+    if (json) return jsonError(c, 401, "unauthorized", "Sign in required");
+    return c.redirect(
+      `/login?return_to=${encodeURIComponent("/account/2fa/setup")}`,
+      302,
+    );
+  }
+  const user = dbm.getUserRowById(session.user.id);
+  if (!user) {
+    if (json) return jsonError(c, 401, "unauthorized", "Sign in required");
+    return c.redirect("/login", 302);
+  }
+  if (user.totp_enabled) {
+    if (json) {
+      return jsonError(
+        c,
+        409,
+        "already_enabled",
+        "Two-factor authentication is already enabled.",
+      );
+    }
+    return c.redirect("/account", 302);
+  }
+  const body = await readBody(c);
+  const code = str(body, "code").trim();
+  const pendingEncrypted = user.totp_pending_secret;
+  const secret = pendingEncrypted ? decryptSecret(pendingEncrypted) : "";
+  if (!secret) {
+    const message =
+      "Your two-factor setup expired. Start setup again to get a new key.";
+    if (json) return jsonError(c, 400, "setup_expired", message);
+    return c.html(
+      errorHtml("Setup expired", message),
+      400 as any,
+    );
+  }
+  const otpauthUri = buildTotpUri({ secret, email: user.email });
+  const invalid = (message: string) => {
+    if (json) return jsonError(c, 400, "invalid_code", message);
+    return c.html(
+      twoFactorSetupPageHtml({
+        secret,
+        otpauthUri,
+        email: user.email,
+        error: message,
+      }),
+      400 as any,
+    );
+  };
+  if (!code) {
+    return invalid("Enter the 6-digit code from your authenticator app.");
+  }
+  const verified = verifyTotpCode(secret, code);
+  if (!verified.ok) {
+    return invalid("Invalid authentication code.");
+  }
+  dbm.enableUserTotp(user.id, encryptSecret(secret), verified.step);
+  const recoveryCodes = generateRecoveryCodes(10);
+  dbm.replaceUserRecoveryCodes(
+    user.id,
+    recoveryCodes.map((recoveryCode) => hashRecoveryCode(recoveryCode)),
+  );
+  insertAudit({
+    event: "oidc.2fa.enable",
+    outcome: "success",
+    principal: user.id,
+    email: user.email,
+    ip,
+  });
+  if (json) {
+    return c.json({
+      ok: true,
+      two_factor_enabled: true,
+      recovery_codes: recoveryCodes,
+    });
+  }
+  return c.html(
+    recoveryCodesPageHtml({ codes: recoveryCodes, email: user.email }),
+  );
+});
+
+oidcProvider.post("/account/2fa/disable", async (c) => {
+  const json = isJsonRequest(c);
+  const ip = clientIp(c);
+  if (!prov.isProviderEnabled()) {
+    return json ? providerDisabledJson(c) : providerDisabledHtml(c);
+  }
+  const session = prov.getContextLocalSession(c);
+  if (!session) {
+    if (json) return jsonError(c, 401, "unauthorized", "Sign in required");
+    return c.redirect(`/login?return_to=${encodeURIComponent("/account")}`, 302);
+  }
+  const user = dbm.getUserRowById(session.user.id);
+  if (!user) {
+    if (json) return jsonError(c, 401, "unauthorized", "Sign in required");
+    return c.redirect("/login", 302);
+  }
+  const body = await readBody(c);
+  const password = str(body, "password");
+  const valid = password ? await prov.verifyUserPassword(user, password) : false;
+  if (!valid) {
+    const message = "Password is incorrect.";
+    if (json) return jsonError(c, 400, "invalid_password", message);
+    return c.html(errorHtml("Invalid password", message), 400 as any);
+  }
+  dbm.disableUserTotp(user.id);
+  insertAudit({
+    event: "oidc.2fa.disable",
+    outcome: "success",
+    principal: user.id,
+    email: user.email,
+    ip,
+  });
+  if (json) return c.json({ ok: true, two_factor_enabled: false });
+  return c.redirect("/account", 302);
+});
+
+oidcProvider.post("/account/2fa/recovery-codes", async (c) => {
+  const json = isJsonRequest(c);
+  const ip = clientIp(c);
+  if (!prov.isProviderEnabled()) {
+    return json ? providerDisabledJson(c) : providerDisabledHtml(c);
+  }
+  const session = prov.getContextLocalSession(c);
+  if (!session) {
+    if (json) return jsonError(c, 401, "unauthorized", "Sign in required");
+    return c.redirect(`/login?return_to=${encodeURIComponent("/account")}`, 302);
+  }
+  const user = dbm.getUserRowById(session.user.id);
+  if (!user) {
+    if (json) return jsonError(c, 401, "unauthorized", "Sign in required");
+    return c.redirect("/login", 302);
+  }
+  if (!user.totp_enabled) {
+    const message = "Two-factor authentication is not enabled.";
+    if (json) return jsonError(c, 400, "two_factor_disabled", message);
+    return c.html(errorHtml("Two-factor disabled", message), 400 as any);
+  }
+  const body = await readBody(c);
+  const password = str(body, "password");
+  const valid = password ? await prov.verifyUserPassword(user, password) : false;
+  if (!valid) {
+    const message = "Password is incorrect.";
+    if (json) return jsonError(c, 400, "invalid_password", message);
+    return c.html(errorHtml("Invalid password", message), 400 as any);
+  }
+  const recoveryCodes = generateRecoveryCodes(10);
+  dbm.replaceUserRecoveryCodes(
+    user.id,
+    recoveryCodes.map((recoveryCode) => hashRecoveryCode(recoveryCode)),
+  );
+  insertAudit({
+    event: "oidc.2fa.recovery_codes",
+    outcome: "success",
+    principal: user.id,
+    email: user.email,
+    ip,
+  });
+  if (json) {
+    return c.json({ ok: true, recovery_codes: recoveryCodes });
+  }
+  return c.html(
+    recoveryCodesPageHtml({ codes: recoveryCodes, email: user.email }),
   );
 });
 

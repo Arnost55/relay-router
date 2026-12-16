@@ -68,7 +68,12 @@ CREATE TABLE IF NOT EXISTS users (
   status TEXT NOT NULL DEFAULT 'active',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  last_login_at TEXT
+  last_login_at TEXT,
+  totp_secret TEXT,
+  totp_pending_secret TEXT,
+  totp_enabled INTEGER NOT NULL DEFAULT 0,
+  totp_last_used_step INTEGER NOT NULL DEFAULT 0,
+  totp_enabled_at TEXT
 );
 CREATE TABLE IF NOT EXISTS groups (
   id TEXT PRIMARY KEY,
@@ -171,12 +176,45 @@ CREATE TABLE IF NOT EXISTS oidc_provider_keys (
   private_jwk_encrypted TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL,
+  ip TEXT
+);
+CREATE TABLE IF NOT EXISTS user_recovery_codes (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (user_id, code_hash)
+);
+CREATE TABLE IF NOT EXISTS two_factor_challenges (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL,
+  return_to TEXT,
+  expires_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  ip TEXT,
+  user_agent TEXT
+);
 CREATE INDEX IF NOT EXISTS idx_oidc_users_role ON users(role_id);
 CREATE INDEX IF NOT EXISTS idx_oidc_usergroups_group ON user_groups(group_id);
 CREATE INDEX IF NOT EXISTS idx_oidc_auth_req_expires ON oidc_authorization_requests(expires_at);
 CREATE INDEX IF NOT EXISTS idx_oidc_auth_codes_client ON oidc_authorization_codes(client_id);
 CREATE INDEX IF NOT EXISTS idx_oidc_refresh_family ON oidc_refresh_tokens(family_id);
 CREATE INDEX IF NOT EXISTS idx_oidc_sessions_user ON user_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_oidc_reset_tokens_user ON password_reset_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_oidc_reset_tokens_expires ON password_reset_tokens(expires_at);
+CREATE INDEX IF NOT EXISTS idx_oidc_recovery_user ON user_recovery_codes(user_id);
+CREATE INDEX IF NOT EXISTS idx_oidc_2fa_challenge_user ON two_factor_challenges(user_id);
+CREATE INDEX IF NOT EXISTS idx_oidc_2fa_challenge_expires ON two_factor_challenges(expires_at);
 `;
 
 // PostgreSQL DDL: identical portable types (TEXT / INTEGER flags, no
@@ -202,7 +240,12 @@ CREATE TABLE IF NOT EXISTS users (
   status TEXT NOT NULL DEFAULT 'active',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  last_login_at TEXT
+  last_login_at TEXT,
+  totp_secret TEXT,
+  totp_pending_secret TEXT,
+  totp_enabled INTEGER NOT NULL DEFAULT 0,
+  totp_last_used_step INTEGER NOT NULL DEFAULT 0,
+  totp_enabled_at TEXT
 );
 CREATE TABLE IF NOT EXISTS groups (
   id TEXT PRIMARY KEY,
@@ -305,12 +348,45 @@ CREATE TABLE IF NOT EXISTS oidc_provider_keys (
   private_jwk_encrypted TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL,
+  ip TEXT
+);
+CREATE TABLE IF NOT EXISTS user_recovery_codes (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  used_at TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (user_id, code_hash)
+);
+CREATE TABLE IF NOT EXISTS two_factor_challenges (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  user_id TEXT NOT NULL,
+  return_to TEXT,
+  expires_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  ip TEXT,
+  user_agent TEXT
+);
 CREATE INDEX IF NOT EXISTS idx_oidc_users_role ON users(role_id);
 CREATE INDEX IF NOT EXISTS idx_oidc_usergroups_group ON user_groups(group_id);
 CREATE INDEX IF NOT EXISTS idx_oidc_auth_req_expires ON oidc_authorization_requests(expires_at);
 CREATE INDEX IF NOT EXISTS idx_oidc_auth_codes_client ON oidc_authorization_codes(client_id);
 CREATE INDEX IF NOT EXISTS idx_oidc_refresh_family ON oidc_refresh_tokens(family_id);
 CREATE INDEX IF NOT EXISTS idx_oidc_sessions_user ON user_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_oidc_reset_tokens_user ON password_reset_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_oidc_reset_tokens_expires ON password_reset_tokens(expires_at);
+CREATE INDEX IF NOT EXISTS idx_oidc_recovery_user ON user_recovery_codes(user_id);
+CREATE INDEX IF NOT EXISTS idx_oidc_2fa_challenge_user ON two_factor_challenges(user_id);
+CREATE INDEX IF NOT EXISTS idx_oidc_2fa_challenge_expires ON two_factor_challenges(expires_at);
 `;
 
 export const ROLE_ADMIN_ID = "role_admin";
@@ -328,8 +404,32 @@ export function seedSystemRoles(): void {
   );
 }
 
+function ensureUserTotpColumns(): void {
+  const columns: Array<[string, string]> = [
+    ["totp_secret", "TEXT"],
+    ["totp_pending_secret", "TEXT"],
+    ["totp_enabled", "INTEGER NOT NULL DEFAULT 0"],
+    ["totp_last_used_step", "INTEGER NOT NULL DEFAULT 0"],
+    ["totp_enabled_at", "TEXT"],
+  ];
+  if (isPostgres) {
+    for (const [name, definition] of columns) {
+      execSql(`ALTER TABLE users ADD COLUMN IF NOT EXISTS ${name} ${definition}`);
+    }
+    return;
+  }
+  const existing = new Set(
+    queryAll<{ name: string }>("PRAGMA table_info(users)").map((row) => row.name),
+  );
+  for (const [name, definition] of columns) {
+    if (existing.has(name)) continue;
+    execSql(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
+  }
+}
+
 export function initOidcProviderSchema(): void {
   execSql(isPostgres ? SCHEMA_POSTGRES : SCHEMA_SQLITE);
+  ensureUserTotpColumns();
   seedSystemRoles();
 }
 
@@ -965,6 +1065,11 @@ export interface UserRow {
   created_at: string;
   updated_at: string;
   last_login_at: string | null;
+  totp_secret: string | null;
+  totp_pending_secret: string | null;
+  totp_enabled: number;
+  totp_last_used_step: number;
+  totp_enabled_at: string | null;
 }
 
 export interface UserView {
@@ -982,6 +1087,7 @@ export interface UserView {
   last_login_at: string | null;
   group_ids: string[];
   groups: string[];
+  two_factor_enabled: boolean;
 }
 
 function userGroupRows(userId: string): { id: string; name: string }[] {
@@ -1009,6 +1115,7 @@ export function toUserView(user: UserRow): UserView {
     last_login_at: user.last_login_at ?? null,
     group_ids: groupRows.map((g) => g.id),
     groups: groupRows.map((g) => g.name),
+    two_factor_enabled: !!user.totp_enabled,
   };
 }
 
@@ -1126,9 +1233,262 @@ export function setUserGroups(userId: string, groupIds: string[]): void {
   }
 }
 
+/* -------------------------------------------------------------------------- */
+/* Password reset tokens                                                      */
+/* -------------------------------------------------------------------------- */
+
+export interface PasswordResetTokenRow {
+  id: string;
+  user_id: string;
+  token_hash: string;
+  expires_at: string;
+  used_at: string | null;
+  created_at: string;
+  ip: string | null;
+}
+
+export function purgeExpiredPasswordResetTokens(
+  nowIso: string = new Date().toISOString(),
+): void {
+  execRun("DELETE FROM password_reset_tokens WHERE expires_at <= ?", [nowIso]);
+}
+
+export function insertPasswordResetTokenRow(input: {
+  user_id: string;
+  token_hash: string;
+  expires_at: string;
+  ip?: string | null;
+}): PasswordResetTokenRow {
+  const now = new Date().toISOString();
+  purgeExpiredPasswordResetTokens(now);
+  execRun("DELETE FROM password_reset_tokens WHERE user_id = ? AND used_at IS NULL", [
+    input.user_id,
+  ]);
+  const id = crypto.randomUUID();
+  execRun(
+    "INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, used_at, created_at, ip) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    [
+      id,
+      input.user_id,
+      input.token_hash,
+      input.expires_at,
+      null,
+      now,
+      input.ip ?? null,
+    ],
+  );
+  return getPasswordResetTokenRowByHash(input.token_hash)!;
+}
+
+export function getPasswordResetTokenRowByHash(
+  tokenHash: string,
+): PasswordResetTokenRow | null {
+  return queryGet<PasswordResetTokenRow>(
+    "SELECT * FROM password_reset_tokens WHERE token_hash = ?",
+    [tokenHash],
+  );
+}
+
+export function consumePasswordResetTokenRow(
+  tokenHash: string,
+  nowIso: string = new Date().toISOString(),
+): boolean {
+  const changes = execRun(
+    "UPDATE password_reset_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+    [nowIso, tokenHash, nowIso],
+  );
+  return changes > 0;
+}
+
+export function deletePasswordResetTokensByUser(userId: string): number {
+  return execRun("DELETE FROM password_reset_tokens WHERE user_id = ?", [userId]);
+}
+
+/* -------------------------------------------------------------------------- */
+/* TOTP two-factor state                                                      */
+/* -------------------------------------------------------------------------- */
+
+export function setUserPendingTotpSecret(
+  userId: string,
+  encryptedSecret: string | null,
+): UserRow | null {
+  const now = new Date().toISOString();
+  execRun("UPDATE users SET totp_pending_secret = ?, updated_at = ? WHERE id = ?", [
+    encryptedSecret,
+    now,
+    userId,
+  ]);
+  return getUserRowById(userId);
+}
+
+export function enableUserTotp(
+  userId: string,
+  encryptedSecret: string,
+  lastUsedStep: number,
+): UserRow | null {
+  const now = new Date().toISOString();
+  const step = Number.isFinite(lastUsedStep)
+    ? Math.max(0, Math.trunc(lastUsedStep))
+    : 0;
+  execRun(
+    "UPDATE users SET totp_secret = ?, totp_pending_secret = NULL, totp_enabled = 1, totp_last_used_step = ?, totp_enabled_at = ?, updated_at = ? WHERE id = ?",
+    [encryptedSecret, step, now, now, userId],
+  );
+  return getUserRowById(userId);
+}
+
+export function disableUserTotp(userId: string): UserRow | null {
+  const now = new Date().toISOString();
+  execRun(
+    "UPDATE users SET totp_secret = NULL, totp_pending_secret = NULL, totp_enabled = 0, totp_last_used_step = 0, totp_enabled_at = NULL, updated_at = ? WHERE id = ?",
+    [now, userId],
+  );
+  deleteUserRecoveryCodes(userId);
+  deleteTwoFactorChallengesByUser(userId);
+  return getUserRowById(userId);
+}
+
+/** Atomically advance the last accepted TOTP step; false rejects replays. */
+export function updateUserTotpLastUsedStep(userId: string, step: number): boolean {
+  const now = new Date().toISOString();
+  const numericStep = Number.isFinite(step) ? Math.max(0, Math.trunc(step)) : 0;
+  const changes = execRun(
+    "UPDATE users SET totp_last_used_step = ?, updated_at = ? WHERE id = ? AND totp_enabled = 1 AND totp_last_used_step < ?",
+    [numericStep, now, userId, numericStep],
+  );
+  return changes > 0;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Recovery codes                                                             */
+/* -------------------------------------------------------------------------- */
+
+export interface UserRecoveryCodeRow {
+  id: string;
+  user_id: string;
+  code_hash: string;
+  used_at: string | null;
+  created_at: string;
+}
+
+export function replaceUserRecoveryCodes(
+  userId: string,
+  codeHashes: string[],
+): void {
+  execRun("DELETE FROM user_recovery_codes WHERE user_id = ?", [userId]);
+  const now = new Date().toISOString();
+  for (const codeHash of codeHashes) {
+    execRun(
+      "INSERT INTO user_recovery_codes (id, user_id, code_hash, used_at, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, code_hash) DO NOTHING",
+      [crypto.randomUUID(), userId, codeHash, null, now],
+    );
+  }
+}
+
+export function consumeUserRecoveryCode(
+  userId: string,
+  codeHash: string,
+): boolean {
+  const row = queryGet<UserRecoveryCodeRow>(
+    "SELECT * FROM user_recovery_codes WHERE user_id = ? AND code_hash = ? AND used_at IS NULL",
+    [userId, codeHash],
+  );
+  if (!row) return false;
+  const changes = execRun(
+    "UPDATE user_recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL",
+    [new Date().toISOString(), row.id],
+  );
+  return changes > 0;
+}
+
+export function deleteUserRecoveryCodes(userId: string): number {
+  return execRun("DELETE FROM user_recovery_codes WHERE user_id = ?", [userId]);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Two-factor login challenges                                                */
+/* -------------------------------------------------------------------------- */
+
+export interface TwoFactorChallengeRow {
+  id: string;
+  token_hash: string;
+  user_id: string;
+  return_to: string | null;
+  expires_at: string;
+  attempts: number;
+  created_at: string;
+  ip: string | null;
+  user_agent: string | null;
+}
+
+export function insertTwoFactorChallengeRow(input: {
+  user_id: string;
+  token_hash: string;
+  return_to?: string | null;
+  expires_at: string;
+  ip?: string | null;
+  user_agent?: string | null;
+}): TwoFactorChallengeRow {
+  const now = new Date().toISOString();
+  execRun("DELETE FROM two_factor_challenges WHERE expires_at <= ?", [now]);
+  const id = crypto.randomUUID();
+  execRun(
+    "INSERT INTO two_factor_challenges (id, token_hash, user_id, return_to, expires_at, attempts, created_at, ip, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    [
+      id,
+      input.token_hash,
+      input.user_id,
+      input.return_to ?? null,
+      input.expires_at,
+      0,
+      now,
+      input.ip ?? null,
+      input.user_agent ?? null,
+    ],
+  );
+  return getTwoFactorChallengeRowByTokenHash(input.token_hash)!;
+}
+
+export function getTwoFactorChallengeRowByTokenHash(
+  tokenHash: string,
+): TwoFactorChallengeRow | null {
+  return queryGet<TwoFactorChallengeRow>(
+    "SELECT * FROM two_factor_challenges WHERE token_hash = ?",
+    [tokenHash],
+  );
+}
+
+export function incrementTwoFactorChallengeAttempts(id: string): number {
+  execRun("UPDATE two_factor_challenges SET attempts = attempts + 1 WHERE id = ?", [
+    id,
+  ]);
+  const row = queryGet<{ attempts: number }>(
+    "SELECT attempts FROM two_factor_challenges WHERE id = ?",
+    [id],
+  );
+  return Number(row?.attempts ?? 0);
+}
+
+export function deleteTwoFactorChallengeRowByTokenHash(
+  tokenHash: string,
+): boolean {
+  return (
+    execRun("DELETE FROM two_factor_challenges WHERE token_hash = ?", [
+      tokenHash,
+    ]) > 0
+  );
+}
+
+export function deleteTwoFactorChallengesByUser(userId: string): number {
+  return execRun("DELETE FROM two_factor_challenges WHERE user_id = ?", [userId]);
+}
+
 export function deleteUserCascade(id: string): boolean {
   revokeUserOidcGrants(id);
   deleteUserSessionsByUser(id);
+  deletePasswordResetTokensByUser(id);
+  deleteUserRecoveryCodes(id);
+  deleteTwoFactorChallengesByUser(id);
   execRun("DELETE FROM user_groups WHERE user_id = ?", [id]);
   return execRun("DELETE FROM users WHERE id = ?", [id]) > 0;
 }

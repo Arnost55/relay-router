@@ -696,9 +696,20 @@ adminOidc.patch("/users/:id", async (c) => {
   if (patch.password_hash !== undefined || nextStatus !== "active") {
     dbm.deleteUserSessionsByUser(id);
     dbm.revokeUserOidcGrants(id);
+    dbm.deletePasswordResetTokensByUser(id);
   }
   const updated = dbm.getUserViewById(id)!;
   audit(c, "oidc.user.update", "success", id, { email: updated.email });
+  return c.json({ ok: true, user: updated });
+});
+
+adminOidc.delete("/users/:id/2fa", (c) => {
+  const id = c.req.param("id");
+  const existing = dbm.getUserRowById(id);
+  if (!existing) return jsonError(c, 404, "not_found", "user not found");
+  dbm.disableUserTotp(id);
+  const updated = dbm.getUserViewById(id)!;
+  audit(c, "oidc.user.2fa_reset", "success", id, { email: updated.email });
   return c.json({ ok: true, user: updated });
 });
 

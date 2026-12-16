@@ -50,6 +50,12 @@ const BASE_STYLE = `
     .scope-list li span { display: block; color: #8b8b94; font-size: 12px; margin-top: 2px; }
     .divider { height: 1px; background: #222226; margin: 24px 0; }
     .muted { color: #8b8b94; font-size: 12px; }
+    .warning { margin-top: 14px; padding: 10px 12px; border-radius: 10px; border: 1px solid #4a3f2a; background: #17130d; color: #f0d49a; font-size: 13px; }
+    .code-box { font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; letter-spacing: 0.08em; padding: 11px 12px; border: 1px solid #222226; border-radius: 10px; background: #0d0d10; word-break: break-all; }
+    .codes { list-style: none; margin: 14px 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .codes li { font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; padding: 9px 10px; border: 1px solid #222226; border-radius: 9px; background: #0d0d10; text-align: center; letter-spacing: 0.06em; }
+    .section { margin-top: 24px; padding-top: 18px; border-top: 1px solid #222226; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
 `;
 
 export function renderPage(title: string, bodyHtml: string, wide = false): string {
@@ -118,11 +124,12 @@ export function loginPageHtml(options: LoginPageOptions = {}): string {
        <input id="email" name="email" type="text" autocomplete="username" required value="${escapeHtml(options.email || "")}" placeholder="you@example.com" />
        <label for="password">Password</label>
        <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256" />
-       <div class="row">
-         <button class="primary" type="submit">Sign in</button>
-       </div>
-     </form>
-     ${registerLink}`,
+        <div class="row">
+          <button class="primary" type="submit">Sign in</button>
+        </div>
+      </form>
+      <p style="margin-top:14px"><a class="link" style="margin:0" href="${escapeHtml(`/forgot-password${options.returnTo ? `?return_to=${encodeURIComponent(options.returnTo)}` : ""}`)}">Forgot password?</a></p>
+      ${registerLink}`,
   );
 }
 
@@ -274,6 +281,9 @@ export interface AccountPageOptions {
   roleSlug: string;
   groups: string[];
   admin: boolean;
+  twoFactorEnabled?: boolean;
+  notice?: string | null;
+  error?: string | null;
 }
 
 export function accountPageHtml(options: AccountPageOptions): string {
@@ -283,9 +293,42 @@ export function accountPageHtml(options: AccountPageOptions): string {
   const adminLink = options.admin
     ? `<p><a class="btn" href="/admin">Open admin dashboard</a></p>`
     : "";
+  const notice = options.notice
+    ? `<div class="notice">${escapeHtml(options.notice)}</div>`
+    : "";
+  const error = options.error
+    ? `<div class="error" role="alert">${escapeHtml(options.error)}</div>`
+    : "";
+  const twoFactorSection = options.twoFactorEnabled
+    ? `<section class="section">
+         <h2>Two-factor authentication</h2>
+         <p class="tight">Two-factor authentication is <strong>enabled</strong>.</p>
+         <p class="muted">Recovery codes are shown only once when generated. Generating new codes replaces your previous codes immediately.</p>
+         <form method="post" action="/account/2fa/recovery-codes">
+           <label for="regen-password">Current password</label>
+           <input id="regen-password" name="password" type="password" autocomplete="current-password" required maxlength="256" />
+           <div class="row">
+             <button type="submit">Regenerate recovery codes</button>
+           </div>
+         </form>
+         <form method="post" action="/account/2fa/disable" style="margin-top:16px">
+           <label for="disable-password">Current password</label>
+           <input id="disable-password" name="password" type="password" autocomplete="current-password" required maxlength="256" />
+           <div class="row">
+             <button class="danger" type="submit">Disable two-factor authentication</button>
+           </div>
+         </form>
+       </section>`
+    : `<section class="section">
+         <h2>Two-factor authentication</h2>
+         <p class="tight">Two-factor authentication is <strong>disabled</strong>.</p>
+         <p class="muted">Add a TOTP authenticator app for an extra step when signing in.</p>
+         <p><a class="btn" href="/account/2fa/setup">Set up two-factor authentication</a></p>
+       </section>`;
   return renderPage(
     "Account",
     `<h1>Your account</h1>
+     ${notice}${error}
      <dl class="kv">
        <dt>Email</dt><dd>${escapeHtml(options.email)}</dd>
        <dt>Display name</dt><dd>${escapeHtml(options.displayName || "—")}</dd>
@@ -293,8 +336,9 @@ export function accountPageHtml(options: AccountPageOptions): string {
        <dt>Role</dt><dd>${escapeHtml(options.roleName)} <span class="mono">(${escapeHtml(options.roleSlug)})</span></dd>
        <dt>Groups</dt><dd>${groups}</dd>
      </dl>
+     ${twoFactorSection}
      ${adminLink}
-     <form method="post" action="/logout">
+     <form method="post" action="/logout" style="margin-top:18px">
        <div class="row">
          <button class="danger" type="submit">Sign out</button>
        </div>
@@ -319,5 +363,198 @@ export function noticePageHtml(options: NoticePageOptions): string {
     `<h1>${escapeHtml(options.title)}</h1>
      <p>${escapeHtml(options.message)}</p>
      ${link}`,
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Password reset                                                             */
+/* -------------------------------------------------------------------------- */
+
+export interface ForgotPasswordPageOptions {
+  returnTo?: string | null;
+  email?: string;
+  error?: string | null;
+  notice?: string | null;
+  smtpConfigured?: boolean;
+}
+
+export function forgotPasswordPageHtml(
+  options: ForgotPasswordPageOptions = {},
+): string {
+  const smtpConfigured = options.smtpConfigured !== false;
+  const warning = smtpConfigured
+    ? ""
+    : `<div class="warning" role="status">Password reset email is not configured (SMTP). Contact your administrator to reset your password.</div>`;
+  const error = options.error
+    ? `<div class="error" role="alert">${escapeHtml(options.error)}</div>`
+    : "";
+  const notice = options.notice
+    ? `<div class="notice">${escapeHtml(options.notice)}</div>`
+    : "";
+  const returnTo = options.returnTo
+    ? `<input type="hidden" name="return_to" value="${escapeHtml(options.returnTo)}" />`
+    : "";
+  const loginHref = `/login${options.returnTo ? `?return_to=${encodeURIComponent(options.returnTo)}` : ""}`;
+  const disabled = smtpConfigured ? "" : " disabled";
+  return renderPage(
+    "Forgot password",
+    `<h1>Forgot your password?</h1>
+     <p>Enter the email address for your Relay account and we'll send you a link to reset your password.</p>
+     ${warning}${notice}${error}
+     <form method="post" action="/forgot-password" autocomplete="on">
+       ${returnTo}
+       <label for="fp-email">Email</label>
+       <input id="fp-email" name="email" type="email" autocomplete="email" required value="${escapeHtml(options.email || "")}" placeholder="you@example.com" />
+       <div class="row">
+         <button class="primary" type="submit"${disabled}>Send reset link</button>
+       </div>
+     </form>
+     <p style="margin-top:16px"><a class="link" style="margin:0" href="${escapeHtml(loginHref)}">Back to sign in</a></p>`,
+  );
+}
+
+export interface ResetPasswordPageOptions {
+  token?: string | null;
+  email?: string | null;
+  invalid?: boolean;
+  error?: string | null;
+}
+
+export function resetPasswordPageHtml(
+  options: ResetPasswordPageOptions = {},
+): string {
+  const error = options.error
+    ? `<div class="error" role="alert">${escapeHtml(options.error)}</div>`
+    : "";
+  if (options.invalid || !options.token) {
+    const message =
+      options.error || "This reset link is invalid or has expired.";
+    return renderPage(
+      "Reset password",
+      `<h1>Reset link invalid</h1>
+       <p>This password reset link is invalid, expired, or already used. Request a new one to continue.</p>
+       <div class="error" role="alert">${escapeHtml(message)}</div>
+       <p style="margin-top:16px"><a class="btn" href="/forgot-password">Request a new reset link</a></p>
+       <p><a class="link" style="margin:0" href="/login">Back to sign in</a></p>`,
+    );
+  }
+  const emailLine = options.email
+    ? `<p class="tight">Resetting the password for <strong>${escapeHtml(options.email)}</strong>.</p>`
+    : "";
+  return renderPage(
+    "Reset password",
+    `<h1>Choose a new password</h1>
+     ${emailLine}
+     <p>Enter a new password for your Relay account. At least 8 characters.</p>
+     ${error}
+     <form method="post" action="/reset-password" autocomplete="off">
+       <input type="hidden" name="token" value="${escapeHtml(options.token)}" />
+       <label for="reset-password">New password</label>
+       <input id="reset-password" name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="256" />
+       <label for="reset-password-confirm">Confirm new password</label>
+       <input id="reset-password-confirm" name="confirm_password" type="password" autocomplete="new-password" required minlength="8" maxlength="256" />
+       <div class="row">
+         <button class="primary" type="submit">Update password</button>
+       </div>
+     </form>
+     <p style="margin-top:16px"><a class="link" style="margin:0" href="/login">Back to sign in</a></p>`,
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Two-factor authentication                                                   */
+/* -------------------------------------------------------------------------- */
+
+export interface TwoFactorPageOptions {
+  email?: string | null;
+  error?: string | null;
+  notice?: string | null;
+}
+
+export function twoFactorPageHtml(
+  options: TwoFactorPageOptions = {},
+): string {
+  const error = options.error
+    ? `<div class="error" role="alert">${escapeHtml(options.error)}</div>`
+    : "";
+  const notice = options.notice
+    ? `<div class="notice">${escapeHtml(options.notice)}</div>`
+    : "";
+  const lead = options.email
+    ? `Enter the 6-digit code from your authenticator app for <strong>${escapeHtml(options.email)}</strong>, or enter one of your recovery codes.`
+    : "Enter the 6-digit code from your authenticator app, or enter one of your recovery codes.";
+  return renderPage(
+    "Two-factor verification",
+    `<h1>Two-factor verification</h1>
+     <p>${lead}</p>
+     ${notice}${error}
+     <form method="post" action="/login/2fa" autocomplete="one-time-code">
+       <label for="twofa-code">Authentication or recovery code</label>
+       <input id="twofa-code" name="code" type="text" autocomplete="one-time-code" required autofocus maxlength="64" placeholder="123456 or XXXX-XXXX-XXXX-XXXX" />
+       <div class="row">
+         <button class="primary" type="submit">Verify</button>
+       </div>
+     </form>
+     <p style="margin-top:16px"><a class="link" style="margin:0" href="/login">Cancel and sign in again</a></p>`,
+  );
+}
+
+export interface TwoFactorSetupPageOptions {
+  secret: string;
+  otpauthUri: string;
+  email?: string | null;
+  error?: string | null;
+}
+
+export function twoFactorSetupPageHtml(
+  options: TwoFactorSetupPageOptions,
+): string {
+  const error = options.error
+    ? `<div class="error" role="alert">${escapeHtml(options.error)}</div>`
+    : "";
+  return renderPage(
+    "Set up two-factor authentication",
+    `<h1>Set up two-factor authentication</h1>
+     <p>Add this account to your authenticator app, then enter the 6-digit code it shows to finish enabling two-factor authentication for <strong>${escapeHtml(options.email || "your account")}</strong>.</p>
+     ${error}
+     <p class="tight" style="margin-top:16px"><span class="muted">Manual setup key</span></p>
+     <div class="code-box" aria-label="Manual setup key">${escapeHtml(options.secret)}</div>
+     <p class="tight" style="margin-top:14px"><span class="muted">Authenticator URI</span></p>
+     <div class="code-box" aria-label="Authenticator URI">${escapeHtml(options.otpauthUri)}</div>
+     <form method="post" action="/account/2fa/setup" autocomplete="one-time-code">
+       <label for="setup-code">6-digit code from your authenticator app</label>
+       <input id="setup-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" required maxlength="16" placeholder="123456" />
+       <div class="row">
+         <button class="primary" type="submit">Enable two-factor authentication</button>
+       </div>
+     </form>
+     <p style="margin-top:16px"><a class="link" style="margin:0" href="/account">Cancel</a></p>`,
+    true,
+  );
+}
+
+export interface RecoveryCodesPageOptions {
+  codes: string[];
+  email?: string | null;
+}
+
+export function recoveryCodesPageHtml(
+  options: RecoveryCodesPageOptions,
+): string {
+  const list = options.codes
+    .map((code) => `<li>${escapeHtml(code)}</li>`)
+    .join("");
+  const forEmail = options.email
+    ? ` for <strong>${escapeHtml(options.email)}</strong>`
+    : "";
+  return renderPage(
+    "Recovery codes",
+    `<h1>Save your recovery codes</h1>
+     <p>Two-factor authentication is enabled${forEmail}. Use one of these single-use recovery codes if you lose access to your authenticator app.</p>
+     <div class="warning" role="alert">These codes are shown only once. Store them somewhere safe now — you will not be able to see them again.</div>
+     <ul class="codes" aria-label="Recovery codes">${list}</ul>
+     <p class="muted">Each recovery code can be used once.</p>
+     <p><a class="btn" href="/account">Back to account</a></p>`,
+    true,
   );
 }

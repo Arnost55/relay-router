@@ -6,12 +6,12 @@ The guides below go deeper.
 | Document | What it covers |
 | --- | --- |
 | [README.md](../README.md) | Product overview, architecture, highlights, quick start, dashboard, security notes, and docs index. |
-| [reference.md](./reference.md) | Full environment/API reference, admin endpoints, Claude Desktop details, Docker, backups, notes, tests. |
+| [reference.md](./reference.md) | Full environment/API reference (including `SMTP_*`), admin endpoints, Claude Desktop details, Docker, backups, OIDC Provider internals (TOTP 2FA, password reset), notes, tests. |
 | [getting-started.md](./getting-started.md) | First run end to end: install → provider → catalog → model exposure → client key → delivery choice → first request → access explainer. |
 | [claude-desktop-mdm.md](./claude-desktop-mdm.md) | Claude Desktop 3P managed deployment: credential kinds (static, helper script, OIDC, interactive), MDM profile keys, central Desktop bootstrap server, enterprise policy delivery, Test connection, rollout checklist. |
-| [oidc-provider.md](./oidc-provider.md) | Built-in OIDC Provider and local accounts: discovery/JWKS, authorize/consent/token/userinfo, ES256 signing keys, local users/roles/groups, registration policy, invites, waitlist, admin API, OIDC clients, setup walkthrough, security notes. |
+| [oidc-provider.md](./oidc-provider.md) | Built-in OIDC Provider and local accounts: discovery/JWKS, authorize/consent/token/userinfo, ES256 signing keys, local users/roles/groups, registration policy, invites, waitlist, TOTP 2FA + recovery codes, SMTP password reset, admin API, OIDC clients, setup walkthrough, security notes. |
 | [postgres.md](./postgres.md) | Optional PostgreSQL datastore: `DATABASE_URL`, `docker-compose.postgres.yml`, the synchronous worker bridge, limited backups (`pg_dump`), readiness, operational caveats, gated integration test, troubleshooting. |
-| [troubleshooting.md](./troubleshooting.md) | Symptom → cause → fix matrix: 401/403/404/402, empty `/v1/models`, Claude Desktop config warnings, bootstrap 401, stream truncation/timeout, `/readyz` 503, backup restore, redirect errors, OAuth rate limits, PostgreSQL connection/backup issues, OIDC Provider errors. |
+| [troubleshooting.md](./troubleshooting.md) | Symptom → cause → fix matrix: 401/403/404/402, empty `/v1/models`, Claude Desktop config warnings, bootstrap 401, stream truncation/timeout, `/readyz` 503, backup restore, redirect errors, OAuth rate limits, PostgreSQL connection/backup issues, OIDC Provider errors, password-reset email, and 2FA. |
 | [planned-features.md](./planned-features.md) | Research-backed roadmap with implementation status (Done / Planned / Not planned) and explicit non-goals. |
 | [AGENTS.md](../AGENTS.md) · [llms.txt](../llms.txt) | AI/agent guide: repo map, invariants, verification commands, pitfalls; LLM-friendly documentation index. |
 
@@ -50,6 +50,14 @@ The guides below go deeper.
   [Security notes](../README.md#security-notes), plus the
   [reference](./reference.md) for spend accounting, online backups, and
   readiness checks.
+- **Local accounts have real credential recovery.** Local users can enable TOTP
+  2FA with one-time recovery codes, and `/forgot-password` sends a hashed,
+  single-use, 30-minute reset link over SMTP when `SMTP_HOST` is configured
+  (otherwise the endpoint returns `503 email_not_configured`). A password reset
+  revokes sessions and OIDC grants but does **not** disable 2FA; a lost device
+  with lost recovery codes needs an admin 2FA reset. Relay still performs no
+  email verification and sends no other mail. See
+  [oidc-provider.md](./oidc-provider.md).
 - **Datastore and identity are pluggable.** SQLite is the default; set
   `DATABASE_URL` to run on PostgreSQL ([postgres.md](./postgres.md)). The
   built-in OIDC Provider ([oidc-provider.md](./oidc-provider.md)) manages local

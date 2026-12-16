@@ -32,6 +32,9 @@ const originalTrustProxy = process.env.TRUST_PROXY;
 
 const TABLES = [
   "user_sessions",
+  "password_reset_tokens",
+  "user_recovery_codes",
+  "two_factor_challenges",
   "oidc_refresh_tokens",
   "oidc_authorization_codes",
   "oidc_authorization_requests",
@@ -1339,6 +1342,8 @@ describe("Local login, sessions and admin authorization", () => {
     expect(html).toContain("/account");
   });
 
+  // 30 sequential Argon2id verifies can exceed Bun's default 5s on slower
+  // machines, so allow extra time without changing the behavior under test.
   test("login rate limits per IP with 429", async () => {
     process.env.TRUST_PROXY = "1";
     limits.resetRateLimits();
@@ -1363,7 +1368,7 @@ describe("Local login, sessions and admin authorization", () => {
     const limited = await attempt("password123");
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
-  });
+  }, 30000);
 
   test("oversized passwords rejected early; unknown users return 401 after dummy verify", async () => {
     await adminPost("/admin/users", {

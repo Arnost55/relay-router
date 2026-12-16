@@ -10,7 +10,7 @@ Scope decisions:
 
 - **Done:** E1 helper script · E2 OIDC SSO (API tokens + dashboard PKCE login + immutable `oid` preference) · E3 interactive device flow · E4 model discovery metadata · E5 group → model policies (allow/deny/budgets) · E6 per-user keys/sessions/attribution · E7 MDM guide + Test connection behavior · E8 central enterprise policy (managed MCP servers, skills, plugins, Claude Code settings via `/managed/settings`, **3P Desktop bootstrap config server `/desktop/bootstrap`**, + Desktop profile bundles) · E9 portable base64 desktop setup config · T1 tool pass-through · T2 server-side tools (native pass-through + gateway-side `web_search` with builtin DuckDuckGo/SearXNG/Brave/Tavily/custom providers + Auto-mode safeguards contract) · O1, O2, O3 (logs + audit + metrics + OTLP traces), O4, O5 · D1–D6 · T3 boundary doc.
 - **Done (hardening, operations & onboarding — see §7):** config-delivery capability for managed config · OAuth token-endpoint rate limits + refresh-family reuse revocation · outbound redirect/HTTPS hardening · settings-backed secret-at-rest warnings · stream correctness (idle timeout, SSE buffer cap, truncation-as-error) · key lifecycle (allowed/denied models, expiry, per-key RPM, PATCH, rotate, config delivery) · onboarding readiness (`/admin/onboarding`) · model request map (`/admin/model-map`) · access explainer (`/admin/access/explain`) · bootstrap test-as-device (`/admin/bootstrap-config/test`) · spend/blocked breakdown (`/admin/stats/breakdown`) · online backups + `/readyz` writability (`/admin/backups`, `scripts/backup.ts`) · incremental rollups · observability (client vs upstream metrics, streaming OTel spans, resumable log SSE) · durable spend ledger + cache-token pricing.
-- **Done (datastore & identity — see §8):** optional PostgreSQL datastore (`DATABASE_URL`, automatic schema/migrations, synchronous worker bridge over Bun's built-in SQL client, `docker-compose.postgres.yml`, `pg_dump` backup guidance, gated live integration test) · built-in OIDC Provider and local accounts (discovery/JWKS, ES256 signing keys, authorization-code + mandatory PKCE, rotating refresh families with reuse detection, users/roles/groups, invites, waitlist, registration policy, OIDC clients, admin API, Identity dashboard view).
+- **Done (datastore & identity — see §8):** optional PostgreSQL datastore (`DATABASE_URL`, automatic schema/migrations, synchronous worker bridge over Bun's built-in SQL client, `docker-compose.postgres.yml`, `pg_dump` backup guidance, gated live integration test) · built-in OIDC Provider and local accounts (discovery/JWKS, ES256 signing keys, authorization-code + mandatory PKCE, rotating refresh families with reuse detection, users/roles/groups, invites, waitlist, registration policy, OIDC clients, admin API, Identity dashboard view) · TOTP two-factor authentication with single-use recovery codes · SMTP password reset with hashed 30-minute single-use tokens.
 - **Usage:** [README](../README.md) · **Deployment profiles:** [claude-desktop-mdm.md](./claude-desktop-mdm.md) · **First run:** [getting-started.md](./getting-started.md) · **OIDC Provider:** [oidc-provider.md](./oidc-provider.md) · **PostgreSQL:** [postgres.md](./postgres.md) · **Troubleshooting:** [troubleshooting.md](./troubleshooting.md).
 
 ---
@@ -498,8 +498,9 @@ Both features were added after the §1–§7 roadmap items. Detailed guides:
   shown-once token, optional email binding, expiry, `max_uses`, role/group
   overrides, bypass mode/domain restrictions but not duplicate email);
   per-IP fixed-window limits (login 30/min, register 10/min, waitlist 30/min).
-  No email delivery or email verification: invites/waitlist approvals and
-  admin-created users are the trust boundary.
+  No email verification: invites/waitlist approvals and admin-created users are
+  the trust boundary; password-reset email is the only outbound mail (see the
+  next subsection).
 - **Admin API + dashboard:** `/admin/oidc-provider/config`,
   `/admin/registration-policy`, `/admin/users` (+ `/:id`), `/admin/groups`,
   `/admin/roles`, `/admin/invites`, `/admin/waitlist`,
@@ -518,11 +519,61 @@ Both features were added after the §1–§7 roadmap items. Detailed guides:
   modes/domains/invites/waitlist/auto-approve, login/sessions/admin
   authorization/open-redirect and rate limits, authorization-code + PKCE +
   refresh + userinfo, confidential/public client auth, error cases, consent
-  denial, revoke, and sign-out.
+  denial, revoke, and sign-out. `test/password-reset-2fa.test.ts` covers the
+  features below.
+
+### Local account security: SMTP password reset & TOTP 2FA — Done
+
+- **SMTP password reset:** `GET/POST /forgot-password` and
+  `GET/POST /reset-password` with a built-in, dependency-free SMTP client
+  (`src/smtp.ts`: `node:net`/`node:tls`, STARTTLS/implicit TLS/plain, AUTH
+  PLAIN/LOGIN, header-injection guards). Configuration is environment-only:
+  `SMTP_HOST` (enables), `SMTP_PORT`, `SMTP_TLS` (`starttls` default / `tls` /
+  `none`), legacy `SMTP_SECURE`, `SMTP_USER`/`SMTP_PASS`, `SMTP_FROM`,
+  `SMTP_REPLY_TO`, `SMTP_TIMEOUT_MS`, `SMTP_REJECT_UNAUTHORIZED`.
+  `/forgot-password` is limited to 5/min per IP, returns `400 invalid_email`,
+  `503 email_not_configured` when SMTP is unset, and an otherwise generic `202`
+  for unknown, disabled, and existing accounts (no account enumeration). Reset
+  tokens (`relay-reset-…`) are stored only as SHA-256 hashes, expire after 30
+  minutes, are single-use (atomic consume before the write), and never appear in
+  logs or audit rows. A successful reset revokes sessions and OIDC
+  refresh/codes/requests, deletes remaining reset tokens, and **preserves 2FA**.
+  `/reset-password` is limited to 10/min per IP and validates an optional
+  confirmation field. Admin password change/disable clears reset tokens; user
+  deletion cascades reset tokens, recovery codes, and 2FA challenges.
+- **TOTP two-factor authentication:** enrollment from `/account/2fa/setup`
+  (authenticator app, base32 secret + `otpauth://` URI, no QR asset), 6-digit
+  confirmation, and ten one-time recovery codes shown once and stored hashed.
+  Secrets are encrypted at rest (`encryptSecret`). Login with 2FA enabled
+  creates a hashed `two_factor_challenges` row plus a short-lived HttpOnly
+  `relay_2fa_challenge` cookie (300 s, max 5 attempts) and issues the session
+  only after a valid TOTP (±1 step, replay-prevented by the monotonic
+  `totp_last_used_step`) or an unused recovery code. Disable and regenerate
+  require the account password. `DELETE /admin/users/:id/2fa` resets 2FA,
+  recovery codes, and challenges (audit `oidc.user.2fa_reset`); user views
+  expose only `two_factor_enabled`. Audit events: `oidc.2fa.enable`,
+  `oidc.2fa.disable`, `oidc.2fa.recovery_codes`, and `oidc.login` with detail
+  `2fa`. Tables `password_reset_tokens`, `user_recovery_codes`, and
+  `two_factor_challenges` plus TOTP columns on `users` are created/migrated on
+  both SQLite and PostgreSQL. Dashboard **Identity → Users** shows 2FA status
+  with a Reset 2FA action; the provider card links to `/forgot-password` and
+  notes that SMTP is configured by environment variables.
+- **Tests:** `test/password-reset-2fa.test.ts` exercises TOTP/recovery helpers,
+  SMTP transport against a **fake in-process SMTP server** (AUTH PLAIN/LOGIN,
+  injection rejection, unconfigured behavior), the full emailed single-use reset
+  flow with revocation and no-token-in-audit assertions, generic/disabled
+  responses, invalid/expired tokens, rate limits, reset-preserves-2FA, admin
+  password changes clearing tokens, encrypted enrollment, replay/lockout,
+  single-use recovery codes, password-gated disable/regenerate, and admin 2FA
+  reset. There is no live SMTP-provider test.
 
 ### Remaining boundaries (explicit)
 
-- No email delivery or verification; `email_verified` is always `false`.
+- No email verification and no **general** email delivery (no invitations,
+  notifications, or verification mail); `email_verified` is always `false`.
+  Password-reset email over SMTP **is** implemented.
+- No WebAuthn/passkeys, SMS, or push-based second factors; 2FA is TOTP +
+  recovery codes only.
 - No SAML or SCIM; OIDC only.
 - No admin signing-key rotation API (keys auto-generate; JWKS is multi-key).
 - PostgreSQL live integration test is optional/gated, not in CI; no SQLite →

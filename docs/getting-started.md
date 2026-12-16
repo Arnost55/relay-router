@@ -25,6 +25,10 @@ The dashboard's **Overview → Get started** card tracks the same steps
 - **Optional:** the built-in OIDC Provider is enabled by default for local
   accounts; configuring clients/registration is covered in step 9 and
   [oidc-provider.md](./oidc-provider.md).
+- **Optional:** an SMTP server if you want self-service password reset. Set
+  `SMTP_HOST` (and usually `SMTP_PORT`, `SMTP_TLS`, `SMTP_USER`/`SMTP_PASS`,
+  `SMTP_FROM`); without it `/forgot-password` returns
+  `503 email_not_configured`. Relay sends no email verification or other mail.
 
 ## 1. Install and start
 
@@ -72,7 +76,8 @@ Environment that matters for a first run:
 | `DATA_DIR` | SQLite location (`router.db`, plus `backups/`). Default `./data`. In PostgreSQL mode it holds no database, but startup still creates it. |
 | `DATABASE_URL` | Optional PostgreSQL URL (`postgres://user:pass@host:5432/relay`, optional `?sslmode=require`). Unset uses SQLite. See [postgres.md](./postgres.md). |
 | `PORT` / `HOST` | Listen address. Defaults `4000` / `0.0.0.0`. |
-| `PUBLIC_URL` | Public origin (e.g. `https://relay.example.com`). Required behind a proxy for OIDC redirect URIs, device verification links, discovery metadata, and device bootstrap profiles. |
+| `PUBLIC_URL` | Public origin (e.g. `https://relay.example.com`). Required behind a proxy for OIDC redirect URIs, device verification links, discovery metadata, password-reset links, and device bootstrap profiles. |
+| `SMTP_HOST` / `SMTP_*` | Optional SMTP for the built-in OIDC Provider's password-reset email. Unset disables `/forgot-password` with `503 email_not_configured`. See [oidc-provider.md](./oidc-provider.md#password-reset-via-smtp). |
 
 Full list: [Reference → Environment](./reference.md#environment).
 
@@ -289,6 +294,26 @@ curl -s http://localhost:4000/.well-known/openid-configuration | head -c 300
 Full walkthrough (client creation, registration policy, invites/waitlist,
 PKCE token flow, security notes): [oidc-provider.md](./oidc-provider.md).
 
+### Optional: password reset and 2FA for local accounts
+
+**Password reset (SMTP).** Export `SMTP_HOST` plus the port/TLS/credentials and
+a real `SMTP_FROM`, restart Relay, then open `/forgot-password`, submit a local
+user's address, and confirm the email arrives and its link opens
+`/reset-password`. The link is valid for 30 minutes and works once. Without
+`SMTP_HOST` the page shows a warning and the endpoint returns
+`503 email_not_configured`. (No email verification is performed, and invites are
+still delivered out of band.)
+
+**Two-factor authentication.** Sign in at `/login`, open `/account`, choose
+**Set up two-factor authentication**, add the displayed base32 key or
+`otpauth://` URI to an authenticator app, and enter the 6-digit code. Relay
+shows ten one-time recovery codes — store them, they are not shown again. The
+next password login redirects to `/login/2fa`; a 6-digit code or an unused
+recovery code completes sign-in. A password reset does **not** disable 2FA, and
+losing both the device and the recovery codes requires an admin reset
+(`DELETE /admin/users/<id>/2fa`, **Identity → Users → Reset 2FA**). Details:
+[oidc-provider.md](./oidc-provider.md#two-factor-authentication-totp).
+
 > This is separate from the external-IdP **relying party** feature
 > (**Settings → Enterprise SSO**, `OIDC_ISSUER`/`OIDC_AUDIENCE`) used for
 > Claude Desktop `external-idp` and dashboard SSO.
@@ -307,7 +332,10 @@ PKCE token flow, security notes): [oidc-provider.md](./oidc-provider.md).
   managed backups/PITR (see [postgres.md](./postgres.md#backups-sqlite-only)).
 - If you use the built-in OIDC Provider, keep registration `invite_only` until
   you intend otherwise, review the registration policy, and remember there is
-  no email verification (see [oidc-provider.md](./oidc-provider.md#security-notes)).
+  no email verification. Configure `SMTP_*` only if you want self-service
+  password reset (use TLS and a real `SMTP_FROM`; reset mail is the only email
+  Relay sends), and consider enabling TOTP 2FA for admin accounts
+  (see [oidc-provider.md](./oidc-provider.md#security-notes)).
 
 ## Where to next
 
@@ -315,5 +343,5 @@ PKCE token flow, security notes): [oidc-provider.md](./oidc-provider.md).
 - [docs/claude-desktop-mdm.md](./claude-desktop-mdm.md) — Claude Desktop / MDM rollout.
 - [docs/oidc-provider.md](./oidc-provider.md) — built-in OIDC Provider, local accounts, registration policy, clients.
 - [docs/postgres.md](./postgres.md) — running Relay on PostgreSQL.
-- [docs/troubleshooting.md](./troubleshooting.md) — status code and symptom matrix.
+- [docs/troubleshooting.md](./troubleshooting.md) — status code and symptom matrix, including password reset and 2FA.
 - [docs/planned-features.md](./planned-features.md) — implementation status.
