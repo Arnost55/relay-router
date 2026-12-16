@@ -1,6 +1,6 @@
 {
   "name": "relay-router",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "Lightweight LLM router & gateway with an Anthropic-compatible API and a dark monochrome dashboard.",
   "type": "module",
   "module": "src/index.ts",
