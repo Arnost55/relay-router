@@ -755,19 +755,13 @@ describe("OIDC authentication", () => {
       ),
     ).toBe(true);
 
-    await app.request("/admin/login", {
+    const disabled = await app.request("/admin/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ key: "wrong-key" }),
+      body: JSON.stringify({ key: "test-key" }),
     });
-    const adminAudit = (await (
-      await app.request("/admin/audit?event=admin.login&limit=20", {
-        headers: master,
-      })
-    ).json()) as any;
-    expect(adminAudit.events.some((event: any) => event.outcome === "failure")).toBe(
-      true,
-    );
+    expect(disabled.status).toBe(410);
+    expect((await disabled.json() as any).error.message).toContain("/login");
   });
 
   test("dashboard OIDC login requires an admin policy", async () => {

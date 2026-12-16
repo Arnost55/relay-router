@@ -2178,6 +2178,35 @@ describe("logout clears both admin and provider sessions", () => {
     return appWithAdmin;
   }
 
+  test("local admin login is the dashboard login and master-key browser login is disabled", async () => {
+    const appWithAdmin = await fullApp();
+    const { user, cookie } = await createAdminUser("localadmin-login@example.com");
+
+    const methods = (await (
+      await appWithAdmin.request("/admin/auth-methods", { headers: cookie })
+    ).json()) as any;
+    expect(methods.local).toEqual({
+      signed_in: true,
+      admin: true,
+      email: "localadmin-login@example.com",
+    });
+
+    const me = await appWithAdmin.request("/admin/me", { headers: cookie });
+    expect(me.status).toBe(200);
+    const meBody = (await me.json()) as any;
+    expect(meBody.authenticated).toBe(true);
+    expect(meBody.principal.email).toBe("localadmin-login@example.com");
+    expect(meBody.principal.principal).toBe(user.id);
+
+    const disabled = await appWithAdmin.request("/admin/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ key: "test-key" }),
+    });
+    expect(disabled.status).toBe(410);
+    expect((await disabled.json() as any).error.message).toContain("/login");
+  });
+
   test("admin logout invalidates the local relay_user_session cookie", async () => {
     const appWithAdmin = await fullApp();
 

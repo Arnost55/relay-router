@@ -61,7 +61,24 @@ docker compose -f docker-compose.postgres.yml up --build
 See [postgres.md](./postgres.md) for the full PostgreSQL guide, backups
 (`pg_dump` / managed backup / PITR), readiness, and caveats.
 
-Open **http://localhost:4000/** and sign in with `ROUTER_MASTER_KEY`.
+Open **http://localhost:4000/**. Dashboard browser login uses a local Relay
+account at `/login` (admin role required) — **not** `ROUTER_MASTER_KEY`, which
+is API/bootstrap-only. Fresh installs have no local users, so create the first
+admin with the master key over the admin API (header only) before signing in
+with a browser:
+
+```bash
+curl -X POST http://localhost:4000/admin/users \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{"email":"you@example.com","password":"a-long-passphrase","role_id":"role_admin"}'
+```
+
+Then visit **http://localhost:4000/login?return_to=%2F** (or `/login` and use
+the account you just created). The master key is never entered into the
+dashboard — `GET`/`POST /admin/login` returns `410 Gone` by design. If
+enterprise SSO is configured (`OIDC_ISSUER`/`OIDC_AUDIENCE` + client ID), the
+login screen also offers **Sign in with SSO**.
+
 Verify the process is healthy with `GET /livez` and ready to serve traffic
 with `GET /readyz` (checks the database is readable **and** writable; `503`
 when not).
@@ -70,7 +87,7 @@ Environment that matters for a first run:
 
 | Variable | Purpose |
 | --- | --- |
-| `ROUTER_MASTER_KEY` | Master key for `/v1/*` and dashboard login. |
+| `ROUTER_MASTER_KEY` | API/bootstrap/admin-header key for `/v1/*` and `/admin/*`. **Not** a dashboard browser login — the dashboard signs in a local Relay account at `/login`. |
 | `ROUTER_ENCRYPTION_KEY` | AES-256-GCM at-rest encryption for provider keys, the bootstrap static key, the bootstrap token, and the OIDC client secret. |
 | `COMMANDCODE_API_KEY` | Seeds the default `Command Code` provider only when it has no stored key. |
 | `DATA_DIR` | SQLite location (`router.db`, plus `backups/`). Default `./data`. In PostgreSQL mode it holds no database, but startup still creates it. |
@@ -228,6 +245,11 @@ into devices once via MDM/script. Press **Test as device**
 (`POST /admin/bootstrap-config/test`) to simulate exactly what a device will
 receive (token check, profile key list, model count, credential kind, base
 URL, warnings).
+
+**Interactive device-flow sign-in** (`/device`) is approved in a browser by a
+signed-in **local admin Relay account** (or enterprise SSO). Unauthenticated
+visitors are redirected to `/login?return_to=<encoded device path>`; the master
+key cannot sign in on the device page.
 
 ## 7. Send the first request
 

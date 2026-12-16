@@ -171,8 +171,10 @@ Desktop runs RFC 8628 against Relay:
 1. Desktop fetches `/.well-known/oauth-authorization-server` from the gateway
    origin, posts to `/oauth/device_authorization`, and opens the system browser
    at `<PUBLIC_URL>/device?user_code=…`.
-2. The user signs in with the master key or an SSO admin session and approves
-   the code.
+2. The user signs in with a **Relay admin account at `/login`** (or enterprise
+   SSO when configured) and approves the code. Unauthenticated visitors to
+   `/device` are redirected to `/login?return_to=<encoded device path>`; the
+   master key is API-only and cannot sign in there.
 3. Desktop polls `/oauth/token` and receives a Relay client key (1 h) plus a
    refresh token (30 d). Refresh rotates and revokes the previous key; a
    refresh token that is replayed after rotation is treated as compromise and

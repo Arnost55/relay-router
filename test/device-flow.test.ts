@@ -261,28 +261,21 @@ describe("OAuth device flow", () => {
     expect(revoke.some((event: any) => event.outcome === "success")).toBe(true);
   });
 
-  test("master login issues a revocable server-side session", async () => {
+  test("master-key dashboard login is disabled and the device page uses /login", async () => {
     const login = await app.request("/admin/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ key: "test-key" }),
     });
-    expect(login.status).toBe(200);
-    const raw = login.headers.get("set-cookie") || "";
-    const match = /(?:^|,\s*)(rc_session=[^;]+)/.exec(raw);
-    const cookie = match ? match[1]! : "";
-    expect(cookie).not.toBe("");
-    expect(
-      (await app.request("/admin/me", { headers: { cookie } })).status,
-    ).toBe(200);
-    const logout = await app.request("/admin/logout", {
-      method: "POST",
-      headers: { cookie },
-    });
-    expect(logout.status).toBe(200);
-    expect(
-      (await app.request("/admin/me", { headers: { cookie } })).status,
-    ).toBe(401);
+    expect(login.status).toBe(410);
+    expect((await login.json() as any).error.message).toContain("/login");
+
+    const page = await app.request("/device?user_code=ABCD-EFGH");
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain("/login?return_to=");
+    expect(html).toContain("master key is API-only");
+    expect(html).not.toContain('id="key"');
   });
 
   test("device approval rejects cross-site form content types", async () => {

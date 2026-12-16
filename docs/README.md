@@ -5,13 +5,13 @@ The guides below go deeper.
 
 | Document | What it covers |
 | --- | --- |
-| [README.md](../README.md) | Product overview, architecture, highlights, quick start, dashboard, security notes, and docs index. |
-| [reference.md](./reference.md) | Full environment/API reference (including `SMTP_*`), admin endpoints, Claude Desktop details, Docker, backups, OIDC Provider internals (TOTP 2FA, password reset), notes, tests. |
-| [getting-started.md](./getting-started.md) | First run end to end: install → provider → catalog → model exposure → client key → delivery choice → first request → access explainer. |
+| [README.md](../README.md) | Product overview, architecture, highlights, quick start, dashboard login (local `/login` account), security notes, and docs index. |
+| [reference.md](./reference.md) | Full environment/API reference (including `SMTP_*`), admin authentication (master key vs `relay_user_session` vs `rc_session`), admin endpoints, Claude Desktop details, Docker, backups, OIDC Provider internals (TOTP 2FA, password reset), notes, tests. |
+| [getting-started.md](./getting-started.md) | First run end to end: install → first local admin (admin API + master key) → dashboard sign-in at `/login` → provider → catalog → model exposure → client key → delivery choice → first request → access explainer. |
 | [claude-desktop-mdm.md](./claude-desktop-mdm.md) | Claude Desktop 3P managed deployment: credential kinds (static, helper script, OIDC, interactive), MDM profile keys, central Desktop bootstrap server, enterprise policy delivery, Test connection, rollout checklist. |
 | [oidc-provider.md](./oidc-provider.md) | Built-in OIDC Provider and local accounts: discovery/JWKS, authorize/consent/token/userinfo, ES256 signing keys, local users/roles/groups, registration policy, invites, waitlist, TOTP 2FA + recovery codes, SMTP password reset, admin API, OIDC clients, setup walkthrough, security notes. |
 | [postgres.md](./postgres.md) | Optional PostgreSQL datastore: `DATABASE_URL`, `docker-compose.postgres.yml`, the synchronous worker bridge, limited backups (`pg_dump`), readiness, operational caveats, gated integration test, troubleshooting. |
-| [troubleshooting.md](./troubleshooting.md) | Symptom → cause → fix matrix: 401/403/404/402, empty `/v1/models`, Claude Desktop config warnings, bootstrap 401, stream truncation/timeout, `/readyz` 503, backup restore, redirect errors, OAuth rate limits, PostgreSQL connection/backup issues, OIDC Provider errors, password-reset email, and 2FA. |
+| [troubleshooting.md](./troubleshooting.md) | Symptom → cause → fix matrix: 401/403/404/402, dashboard login (`/admin/login` 410, first admin, non-admin account, cookie/redirect loops), empty `/v1/models`, Claude Desktop config warnings, bootstrap 401, stream truncation/timeout, `/readyz` 503, backup restore, redirect errors, OAuth rate limits, PostgreSQL connection/backup issues, OIDC Provider errors, password-reset email, and 2FA. |
 | [planned-features.md](./planned-features.md) | Research-backed roadmap with implementation status (Done / Planned / Not planned) and explicit non-goals. |
 | [AGENTS.md](../AGENTS.md) · [llms.txt](../llms.txt) | AI/agent guide: repo map, invariants, verification commands, pitfalls; LLM-friendly documentation index. |
 
@@ -23,6 +23,10 @@ The guides below go deeper.
   → [troubleshooting.md](./troubleshooting.md) if a device misbehaves.
 - **Running PostgreSQL:** [postgres.md](./postgres.md) →
   [Reference → Backups and readiness](./reference.md#backups-and-readiness).
+- **Signing in to the dashboard:** local Relay admin at `/login` (or external-IdP
+  SSO) → [Reference → Admin authentication](./reference.md#admin-authentication)
+  → [troubleshooting → Dashboard login](./troubleshooting.md#dashboard-login).
+  The master key is API/bootstrap-only and is not a browser login.
 - **Signing users in with local accounts / built-in IdP:** [oidc-provider.md](./oidc-provider.md)
   → [Reference → Built-in OIDC Provider](./reference.md#built-in-oidc-provider).
 - **Auditing capabilities:** [planned-features.md](./planned-features.md).

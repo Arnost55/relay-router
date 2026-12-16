@@ -26,7 +26,7 @@
 
 Relay is a self-hosted LLM router and gateway built with **Bun + TypeScript + Hono**. It speaks the **Anthropic Messages wire format** and **OpenAI Chat Completions**, so Claude Desktop, Claude Code, Cursor, and other clients can share one endpoint backed by Command Code, OpenRouter, Groq, Anthropic, local Ollama, or any OpenAI-compatible provider.
 
-It ships with a dark monochrome dashboard at `/` (vanilla JS, no build step), per-client keys and policies, OIDC and device-flow sign-in, a built-in OIDC Provider with local accounts, Claude Desktop 3P managed configuration, enterprise policy delivery, durable budgets, online backups, and Prometheus/OTLP observability — with **one runtime dependency** (`hono`), `bun:sqlite` storage by default, and optional PostgreSQL via `DATABASE_URL`.
+It ships with a dark monochrome dashboard at `/` (vanilla JS, no build step) that you open by signing in with a **local Relay account** at `/login` (or external-IdP SSO when configured), per-client keys and policies, OIDC and device-flow sign-in, a built-in OIDC Provider with local accounts, Claude Desktop 3P managed configuration, enterprise policy delivery, durable budgets, online backups, and Prometheus/OTLP observability — with **one runtime dependency** (`hono`), `bun:sqlite` storage by default, and optional PostgreSQL via `DATABASE_URL`.
 
 ## Why Relay
 
@@ -72,7 +72,7 @@ Storage is SQLite at `DATA_DIR/router.db` by default, or PostgreSQL when `DATABA
 | **Routing** | Live model discovery, ordered fallback chain, retries with jitter, circuit breakers, per-key/model allow-deny, admin model request map, request-class routing (auxiliary/compaction → cheaper model). |
 | **Claude Desktop 3P** | Static key, helper-script, external OIDC (`external-idp`), and interactive device-flow credentials. Base64 setup bundle, managed-profile endpoint, and central `/desktop/bootstrap` config server. |
 | **Claude Code** | `GET /managed/settings` delivers enterprise managed MCP servers, skills, plugins, permissions, env, and hooks with ETag/304. |
-| **Identity** | Built-in OIDC Provider with local accounts (users, roles, groups, invites, waitlist, registration policy, OIDC clients), TOTP two-factor with single-use recovery codes, and SMTP password reset (`/forgot-password` → emailed 30-minute single-use link); external-IdP OIDC API auth (JWKS, `iss`/`aud` verification, group/email policies), OIDC dashboard login (PKCE), RFC 8628 device flow (8-char user codes, refresh families, reuse detection), hashed client keys. |
+| **Identity** | Built-in OIDC Provider with local accounts (users, roles, groups, invites, waitlist, registration policy, OIDC clients), TOTP two-factor with single-use recovery codes, and SMTP password reset (`/forgot-password` → emailed 30-minute single-use link); external-IdP OIDC API auth (JWKS, `iss`/`aud` verification, group/email policies), optional external-IdP OIDC dashboard SSO (PKCE), RFC 8628 device flow (8-char user codes, refresh families, reuse detection), hashed client keys. Dashboard browser login is a local admin Relay account at `/login` (not the master key). |
 | **Policy** | Key model allow/deny globs, expiry, per-key RPM, daily/monthly/total budgets backed by a durable spend ledger, OIDC policies (default-deny), enterprise MCP/skills/plugins policy, access explainer. |
 | **Operations** | AES-256-GCM encryption at rest, online `VACUUM INTO` SQLite backups with integrity checks and retention (use `pg_dump`/managed backups on PostgreSQL), `/readyz` DB writability check, chunked retention/rollups, graceful SIGTERM drain. |
 | **Datastore** | `bun:sqlite` at `DATA_DIR/router.db` by default; optional PostgreSQL via `DATABASE_URL` (schema/migrations auto-applied, synchronous bridge over Bun's built-in SQL client, `docker-compose.postgres.yml`). |
@@ -97,7 +97,19 @@ export COMMANDCODE_API_KEY=sk-…                        # optional: seed the de
 bun run src/index.ts
 ```
 
-Open **http://localhost:4000** and sign in with your `ROUTER_MASTER_KEY`.
+Open **http://localhost:4000**. Dashboard browser login uses a local Relay
+account at `/login` (admin role required) — the master key is **API-only** and
+is not entered into the dashboard. Fresh installs have no local users: create
+the first admin with the master key over the admin API, then sign in at
+`/login?return_to=%2F`:
+
+```bash
+curl -X POST http://localhost:4000/admin/users \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{"email":"you@example.com","password":"a-long-passphrase","role_id":"role_admin"}'
+```
+
+See **[docs/getting-started.md](docs/getting-started.md)** for the full first-run bootstrap (and optional enterprise SSO).
 
 > If `ROUTER_MASTER_KEY` is unset, Relay generates a temporary key and prints it at startup — set a stable one before connecting clients. Requires **Bun >= 1.2**.
 
@@ -157,7 +169,7 @@ See **[docs/claude-desktop-mdm.md](docs/claude-desktop-mdm.md)** for all credent
 | `POST /v1/chat/completions` | OpenAI-compatible ingress for Cursor and other OpenAI clients. |
 | `GET /managed/settings` · `/managed/desktop-profile` | Enterprise policy delivery for Claude Code / Desktop appliers (requires `config_delivery` or admin). |
 | `GET /desktop/bootstrap` | Claude Desktop 3P central config server (token or admin credential). |
-| `/oauth/*` · `/.well-known/oauth-authorization-server` · `/device` | Interactive device-flow sign-in for Claude Desktop. |
+| `/oauth/*` · `/.well-known/oauth-authorization-server` · `/device` | Interactive device-flow sign-in for Claude Desktop (approve while signed in as a local admin Relay account at `/login`, or via enterprise SSO). |
 | Built-in OIDC Provider | `/.well-known/openid-configuration` · `/oauth/jwks` · `/oauth/authorize` · `/oauth/authorize/decision` · `/oauth/userinfo` · shared `/oauth/token` · `/login` · `/login/2fa` · `/logout` · `/register` · `/waitlist` · `/account` · `/forgot-password` · `/reset-password` · `/account/2fa/*`. |
 | `GET /health` · `/livez` · `/readyz` · `/metrics` | Liveness, write-aware readiness, Prometheus exposition. |
 | `/admin/*` | Dashboard API: providers, models, keys, logs, analytics, policy, bootstrap, backups, plus identity/provider management (`/admin/users`, `/admin/groups`, `/admin/roles`, `/admin/invites`, `/admin/waitlist`, `/admin/oidc-clients`, `/admin/registration-policy`, `/admin/oidc-provider/config`). |
@@ -168,7 +180,7 @@ The complete endpoint table is in **[docs/reference.md → Admin API](docs/refer
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ROUTER_MASTER_KEY` | generated | Master key for `/v1/*` and dashboard login. Set a stable value in production. |
+| `ROUTER_MASTER_KEY` | generated | API, bootstrap and admin-header key for `/v1/*` and `/admin/*` — **not** a dashboard browser login. Dashboard login uses a local Relay account at `/login` (or enterprise SSO when configured). Set a stable value in production. |
 | `ROUTER_ENCRYPTION_KEY` | — | AES-256-GCM key for provider keys, bootstrap secrets, OIDC client secret, and the built-in OIDC Provider signing key. |
 | `COMMANDCODE_API_KEY` | — | Seeds the default Command Code provider when it has no stored key. |
 | `PORT` / `HOST` | `4000` / `0.0.0.0` | Listen address. |
@@ -248,6 +260,7 @@ TEST_DATABASE_URL='postgres://relay:relay@localhost:5432/relay_test' bun test te
 ## Security notes
 
 - Keep `ROUTER_MASTER_KEY` secret; prefer scoped **client keys** for devices and automation.
+- **The master key is not a dashboard login.** Browser dashboard login is local Relay-account only (`/login`, admin role required); `GET`/`POST /admin/login` returns `410` and no longer creates a dashboard session. The master key remains valid for `/v1/*`, `/admin/*` API headers, managed config and bootstrap/CLI, but it cannot be exchanged for a browser session.
 - Set `ROUTER_ENCRYPTION_KEY` in production and store it in a secret manager; rotating it makes existing ciphertext unreadable.
 - Run behind HTTPS (reverse proxy) and set `PUBLIC_URL`; enable `TRUST_PROXY`/`COOKIE_SECURE` when terminating TLS in front of Relay.
 - Treat `DATA_DIR` and generated Desktop setup bundles as sensitive — they can contain live provider or client credentials.

@@ -484,24 +484,21 @@
   </div>
 </div>
 
-<!-- Login -->
+<!-- Login (local Relay account) -->
 <div id="login-screen" class="login-screen hidden">
   <div class="login-card">
     <div class="brand-mark">R</div>
     <h1>Relay Gateway</h1>
-    <p>Sign in with your router master key.</p>
-    <form id="login-form">
-      <div class="field">
-        <label for="login-key">Master key</label>
-        <input id="login-key" type="password" placeholder="sk-router-…" autocomplete="current-password" required />
+    <p>Sign in with your Relay account to open the dashboard. The master key is API-only.</p>
+    <div class="error-text" id="login-error" role="alert" aria-live="polite"></div>
+    <div id="login-actions">
+      <a class="btn primary block" id="local-login-btn" href="/login?return_to=%2F" style="margin-top:10px">Sign in with Relay account</a>
+      <div id="oidc-login-wrap" class="hidden" style="margin-top:14px">
+        <div class="muted" style="font-size:12px;text-align:center;margin-bottom:10px">or</div>
+        <a class="btn block" id="oidc-login-btn" href="/admin/oidc/login?next=%2F">Sign in with SSO</a>
       </div>
-      <div class="error-text" id="login-error" role="alert" aria-live="polite"></div>
-      <button class="btn primary block" id="login-submit" type="submit" style="margin-top:10px">Unlock dashboard</button>
-    </form>
-    <div id="oidc-login-wrap" class="hidden" style="margin-top:14px">
-      <div class="muted" style="font-size:12px;text-align:center;margin-bottom:10px">or</div>
-      <a class="btn block" id="oidc-login-btn" href="/admin/oidc/login">Sign in with SSO</a>
     </div>
+    <button class="btn block hidden" id="login-switch-btn" type="button" style="margin-top:10px">Sign out and use another account</button>
   </div>
 </div>
 
@@ -1647,12 +1644,22 @@ async function api(path, opts = {}) {
 let currentMe = null;
 async function refreshAuthMethods() {
   try {
-    const res = await fetch('/admin/auth-methods');
+    const res = await fetch('/admin/auth-methods', { credentials: 'same-origin' });
     const data = res.ok ? await res.json() : null;
     $('#oidc-login-wrap').classList.toggle('hidden', !(data && data.oidc));
+    const local = data && data.local;
+    const signedIn = !!(local && local.signed_in);
+    const nonAdmin = signedIn && !local.admin;
+    if (nonAdmin) {
+      $('#login-error').textContent = 'This Relay account does not have administrator access. Sign out and use an administrator account.';
+    } else if (signedIn && local.admin) {
+      $('#login-error').textContent = 'Your session expired. Sign in again.';
+    }
+    $('#login-actions').classList.toggle('hidden', signedIn);
+    $('#login-switch-btn').classList.toggle('hidden', !signedIn);
   } catch {}
 }
-function showLogin() {
+function showLogin(message) {
   loginShownAt = Date.now();
   closeLogStream();
   closeModal();
@@ -1663,9 +1670,11 @@ function showLogin() {
   $('#boot-screen').classList.add('hidden');
   $('#app').classList.add('hidden');
   $('#login-screen').classList.remove('hidden');
-  $('#login-error').textContent = '';
+  $('#login-error').textContent = message || '';
+  $('#login-actions').classList.remove('hidden');
+  $('#login-switch-btn').classList.add('hidden');
   void refreshAuthMethods();
-  setTimeout(() => $('#login-key').focus(), 50);
+  setTimeout(() => $('#local-login-btn').focus(), 50);
 }
 function showApp(me) {
   currentMe = me || null;
@@ -1679,28 +1688,14 @@ function showApp(me) {
   syncSidebarMode();
 }
 
-$('#login-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const key = $('#login-key').value.trim();
-  const err = $('#login-error');
-  const submit = $('#login-submit');
-  err.textContent = '';
-  await withBusy(submit, async () => {
-    try {
-      await api('/admin/login', { method: 'POST', body: { key }, allow401: true });
-      $('#login-key').value = '';
-      const me = await api('/admin/me');
-      showApp(me);
-      boot();
-    } catch (ex) {
-      err.textContent = ex.message || 'Login failed';
-    }
-  }, 'Signing in…');
-});
+$('#login-switch-btn').addEventListener('click', () => withBusy($('#login-switch-btn'), async () => {
+  try { await fetch('/admin/logout', { method: 'POST', credentials: 'same-origin' }); } catch {}
+  location.href = '/login?return_to=%2F';
+}, 'Signing out…'));
 
 $('#logout-btn').addEventListener('click', () => withBusy($('#logout-btn'), async () => {
   try { await api('/admin/logout', { method: 'POST' }); } catch {}
-  showLogin();
+  location.href = '/login?return_to=%2F';
 }));
 
 /* =========================================================================

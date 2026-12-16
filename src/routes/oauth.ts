@@ -433,60 +433,22 @@ function page(body: string): string {
 </html>`;
 }
 
-function unauthorizedPage(oidcLoginEnabled: boolean): string {
+function unauthorizedPage(
+  oidcLoginEnabled: boolean,
+  returnToPath: string,
+): string {
+  const returnTo = encodeURIComponent(returnToPath || "/device");
+  const next = encodeURIComponent(returnToPath || "/device");
   return page(`
     <h1>Sign in to Relay</h1>
-    <p>Authorize the device request with your master key or enterprise SSO.</p>
-    <form id="login-form">
-      <label for="key">Master key</label>
-      <input id="key" type="password" placeholder="sk-router-…" autocomplete="current-password" />
-      <div class="row"><button class="primary" id="login-submit" type="submit">Sign in</button></div>
-    </form>
+    <p>Authorize the device request with a Relay administrator account. The master key is API-only and cannot sign in here.</p>
+    <a class="btn primary" style="display:block;text-decoration:none" href="/login?return_to=${returnTo}">Sign in with Relay account</a>
     ${
       oidcLoginEnabled
-        ? '<a class="link" href="/admin/oidc/login?next=%2Fdevice">Sign in with SSO</a>'
+        ? `<a class="link" href="/admin/oidc/login?next=${next}">Sign in with SSO</a>`
         : ""
     }
     <div id="status" role="status" aria-live="polite"></div>
-    <script>
-      const loginForm = document.getElementById('login-form');
-      const loginSubmit = document.getElementById('login-submit');
-      const loginStatus = document.getElementById('status');
-      let loginBusy = false;
-      loginForm.addEventListener('submit', async (event) => {
-        event.preventDefault();
-        if (loginBusy) return;
-        loginBusy = true;
-        const key = document.getElementById('key').value.trim();
-        loginSubmit.disabled = true;
-        loginSubmit.textContent = 'Signing in…';
-        loginStatus.removeAttribute('role');
-        loginStatus.textContent = 'Signing in…';
-        try {
-          const res = await fetch('/admin/login', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ key }),
-          });
-          if (!res.ok) {
-            const data = await res.json().catch(() => null);
-            loginStatus.setAttribute('role', 'alert');
-            loginStatus.textContent = (data && data.error && data.error.message) || 'Sign-in failed';
-            loginSubmit.disabled = false;
-            loginSubmit.textContent = 'Sign in';
-            loginBusy = false;
-            return;
-          }
-          location.reload();
-        } catch {
-          loginStatus.setAttribute('role', 'alert');
-          loginStatus.textContent = 'Sign-in failed';
-          loginSubmit.disabled = false;
-          loginSubmit.textContent = 'Sign in';
-          loginBusy = false;
-        }
-      });
-    </script>
   `);
 }
 
@@ -568,7 +530,10 @@ oauth.get("/device", async (c) => {
   const userCode = c.req.query("user_code") || "";
   if (!admin) {
     const oidc = getOidcConfig();
-    return c.html(unauthorizedPage(oidc.enabled && !!oidc.clientId));
+    const returnTo = userCode
+      ? `/device?user_code=${encodeURIComponent(userCode)}`
+      : "/device";
+    return c.html(unauthorizedPage(oidc.enabled && !!oidc.clientId, returnTo));
   }
   const info = userCode ? getDeviceInfoByUserCode(userCode) : null;
   return c.html(approvePage(userCode, info));

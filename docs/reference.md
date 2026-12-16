@@ -72,7 +72,20 @@ export COMMANDCODE_API_KEY=sk-…      # your Command Code provider key
 bun run src/index.ts
 ```
 
-Open the dashboard at **http://localhost:4000/** and sign in with your `ROUTER_MASTER_KEY`.
+Open the dashboard at **http://localhost:4000/**. Browser dashboard login uses a
+local Relay account at `/login` (admin role required) — the master key is
+**API/bootstrap only** and is not a dashboard login (`GET`/`POST /admin/login`
+returns `410`). Fresh installs have no local users; create the first admin with
+the master key over the admin API (header only), then sign in:
+
+```bash
+curl -X POST http://localhost:4000/admin/users \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{"email":"you@example.com","password":"a-long-passphrase","role_id":"role_admin"}'
+```
+
+Then visit `/login?return_to=%2F`. See [Admin authentication](#admin-authentication)
+below for the full credential model.
 
 If `ROUTER_MASTER_KEY` is not set, a temporary key is generated and printed at startup (the dashboard shows a warning so you remember to set a stable one).
 
@@ -82,7 +95,7 @@ For the full first-run walkthrough (provider → catalog → model exposure → 
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ROUTER_MASTER_KEY` | generated | Master key for `/v1/*` auth and dashboard login. |
+| `ROUTER_MASTER_KEY` | generated | API, bootstrap and admin-header key for `/v1/*` and `/admin/*` — sent as `x-api-key`/`Authorization: Bearer`. **Not** a dashboard browser login: the dashboard uses a local Relay account at `/login` (or external-IdP SSO), and `/admin/login` is disabled (`410`). |
 | `COMMANDCODE_API_KEY` | — | Seeds the default Command Code provider only when it has no stored key; dashboard credentials are never overwritten, and `user_…` session tokens are ignored. |
 | `PORT` | `4000` | HTTP port. |
 | `HOST` | `0.0.0.0` | Bind address. |
@@ -131,12 +144,12 @@ For the full first-run walkthrough (provider → catalog → model exposure → 
 | `WEB_SEARCH_BUILTIN_ENDPOINT` / `WEB_SEARCH_BUILTIN_FALLBACK_ENDPOINT` | DuckDuckGo HTML / Lite | Optional overrides for the keyless builtin search endpoint (self-hosting/testing). |
 | `OIDC_ISSUER` | — | OIDC issuer URL (without `/.well-known/...`) for the **relying-party** feature. Enables external-IdP SSO when set with an audience; separate from the built-in OIDC Provider. Discovery and JWKS fetches reject redirects, and OIDC endpoints (authorization/token/userinfo) must be HTTPS — loopback `http://127.0.0.1` is allowed for local dev. |
 | `OIDC_AUDIENCE` | — | Allowed token audience(s), comma/space-separated. If unset, defaults to `OIDC_CLIENT_ID`. |
-| `OIDC_CLIENT_ID` | — | Client ID used for dashboard SSO authorization-code + PKCE login. |
-| `OIDC_CLIENT_SECRET` | — | Optional client secret for the dashboard login token exchange (never required for Desktop's public-client tokens). |
+| `OIDC_CLIENT_ID` | — | Client ID used for external-IdP **dashboard SSO** authorization-code + PKCE login (`rc_session`). Local dashboard login does not use it. |
+| `OIDC_CLIENT_SECRET` | — | Optional client secret for the external-IdP dashboard SSO token exchange (never required for Desktop's public-client tokens). |
 | `OIDC_GROUPS_CLAIM` | `groups` | Token claim holding group names (array or comma-separated string). |
 | `OIDC_EMAIL_CLAIM` | `email` | Token claim holding the user's email. |
 | `OIDC_SCOPES` | `openid profile email` | Scopes requested by the dashboard SSO login redirect. |
-| `PUBLIC_URL` | derived from request | Public origin (e.g. `https://relay.example.com`) used for the OIDC `redirect_uri`, device-flow verification links, discovery metadata, password-reset links, and the built-in OIDC Provider's default issuer/accept URLs. Required for OIDC dashboard login on non-loopback origins. |
+| `PUBLIC_URL` | derived from request | Public origin (e.g. `https://relay.example.com`) used for the OIDC `redirect_uri`, device-flow verification links, discovery metadata, password-reset links, and the built-in OIDC Provider's default issuer/accept URLs. Required for external-IdP dashboard SSO and device-flow sign-in on non-loopback origins. |
 | `SMTP_HOST` | — | SMTP hostname that enables the built-in OIDC Provider's password-reset email. Unset → `/forgot-password` renders a warning and `POST` returns `503 email_not_configured`; nothing else changes. Read at call time. |
 | `SMTP_PORT` | `587` (`starttls`/`none`) or `465` (`tls`) | SMTP port (1–65535; invalid values fall back to the default). |
 | `SMTP_TLS` | `starttls` | `starttls` (default, upgrades with STARTTLS), `tls` (implicit TLS), or `none` (plaintext; dev/test only). |
@@ -357,7 +370,7 @@ Configure in **Settings → Enterprise SSO** (or env `OIDC_ISSUER`, `OIDC_AUDIEN
 
 `groups` supports `"*"` as a wildcard; `email_domains` matches the email domain; combine both for AND matching. `deny_models` globs always override `allowed_models`. `admin: true` grants dashboard/admin API access on top of the model list. `budget_usd` + `budget_period` (`monthly` | `daily` | `total`) apply a per-principal spend cap; over-budget requests return `402 billing_error`. The IdP `aud` must include one of the configured audiences (for Desktop, that is the Desktop `clientId`).
 
-**Dashboard sign-in:** set a Client ID (and secret if your IdP requires one) and register `<PUBLIC_URL>/admin/oidc/callback` as an allowed redirect URI. When enabled, the login screen shows **Sign in with SSO**. Relay sends an authorization-code + PKCE (`S256`) request with `state` and `nonce`, exchanges the code server-side, verifies the `id_token` (audience = Client ID, nonce, signature, `iss`/`exp`), and only creates a dashboard session when the account matches a policy with `"admin": true`. OIDC dashboard sessions are per-user (hashed token in `dashboard_sessions`, 8 h expiry, principal/email/groups/policy recorded), revoked on logout, and manageable under **Settings → Dashboard sessions** (`GET /admin/sessions`, `DELETE /admin/sessions/:id`, `DELETE /admin/sessions`). Set `PUBLIC_URL` when running behind a proxy so the redirect URI stays stable.
+**Dashboard SSO sign-in (external IdP):** set a Client ID (and secret if your IdP requires one) and register `<PUBLIC_URL>/admin/oidc/callback` as an allowed redirect URI. When enabled, the login screen shows **Sign in with SSO** next to **Sign in with Relay account**. Relay sends an authorization-code + PKCE (`S256`) request with `state` and `nonce`, exchanges the code server-side, verifies the `id_token` (audience = Client ID, nonce, signature, `iss`/`exp`), and only creates a dashboard session when the account matches a policy with `"admin": true`. OIDC dashboard sessions are per-user (hashed token in `dashboard_sessions`, 8 h expiry, principal/email/groups/policy recorded), revoked on logout, and manageable under **Settings → Dashboard sessions** (`GET /admin/sessions`, `DELETE /admin/sessions/:id`, `DELETE /admin/sessions`). Set `PUBLIC_URL` when running behind a proxy so the redirect URI stays stable.
 
 Auth events (OIDC sign-in success/denied/failure, admin login/logout, device authorize/approve/deny, token issuance/refresh, and revocation) are stored in `audit_events`, exposed at `GET /admin/audit?event=&outcome=&limit=&before=`, and shown under **Settings → Auth audit**. Audit rows carry principal, email, groups, policy, detail, and IP, and are pruned with `LOG_RETENTION_DAYS`.
 
@@ -369,7 +382,7 @@ When Claude Desktop is configured with `inferenceCredentialKind: "interactive"` 
 
 - `GET /.well-known/oauth-authorization-server` — advertises `device_authorization_endpoint`, `token_endpoint`, and `revocation_endpoint`.
 - `POST /oauth/device_authorization` — returns `device_code`, `user_code`, `verification_uri` (`<PUBLIC_URL>/device`), `verification_uri_complete`, `expires_in` (600 s), and `interval` (5 s).
-- Open `/device`, sign in (master key or SSO admin), and approve the code. Approval issues a scoped Relay client key (`sk-relay-…`, 1 h expiry) with the approver's model allow-list; `POST /oauth/token` returns `access_token` + `refresh_token` (30 d).
+- Open `/device` and approve the code while signed in as a **local admin Relay account** (or enterprise SSO). Unauthenticated visitors are redirected to `/login?return_to=<encoded device path>`; the master key is API-only and cannot sign in on the device page. Approval issues a scoped Relay client key (`sk-relay-…`, 1 h expiry) with the approver's model allow-list; `POST /oauth/token` returns `access_token` + `refresh_token` (30 d).
 - `POST /oauth/token` with `grant_type=refresh_token` rotates both tokens and revokes the previous key; `POST /oauth/revoke` revokes an access key or refresh token (and the refresh family it belongs to). Refresh tokens belong to a **family** per login: replaying a rotated token is treated as compromise and revokes every access key and refresh token in that family (`invalid_grant`, "refresh token reuse detected"), and a family expires 30 days after the original login regardless of rotations.
 - Rate limits: `POST /oauth/device_authorization` 30/min per IP, `POST /oauth/token` 120/min per IP → `429` with `{"error":"slow_down","error_description":"too many token requests","retry_after":N}` and a `Retry-After` header. Failed token attempts are audit-sampled to at most one `oauth.token` failure row per IP per minute (issuance/revocation are always audited).
 - Pending device requests live in process memory (single-instance), so a restart cancels in-flight logins.
@@ -477,11 +490,17 @@ endpoint are unaffected.
 - **Sessions:** hashed opaque token in `relay_user_session` (HttpOnly,
   SameSite=Lax, path `/`, `Secure` when `COOKIE_SECURE`/trusted proxy HTTPS),
   TTL `session_ttl_sec`; changing a password or disabling a user deletes the
-  user's sessions; roles/status are re-read per request.
+  user's sessions; roles/status are re-read per request. `relay_user_session` is
+  the **only** browser dashboard login (local admin account): it powers `/login`
+  and the dashboard. `rc_session` is a separate cookie created only by
+  external-IdP OIDC dashboard SSO (`/admin/oidc/login`); the master key never
+  creates either cookie.
 - **Admin authorization:** a user whose role has `admin: true` and status
-  `active` can authenticate to `/admin` with `relay_user_session` (in addition
-  to the dashboard `rc_session` cookie, master key, admin-scope client key,
-  and OIDC relying-party admin principals).
+  `active` can authenticate to `/admin` (including the dashboard browser) with
+  `relay_user_session` — in addition to an external-IdP `rc_session` from
+  dashboard SSO, the master key header, an admin-scope client key, and OIDC
+  relying-party admin principals. The master key remains valid as an API header;
+  it is not a browser login.
 - **Provider config defaults:** `enabled: true`; `issuer: null` (uses
   `PUBLIC_URL`/request origin; explicit issuer must be an HTTPS origin, HTTP
   only for loopback dev hosts, no path/query/fragment/credentials); TTLs above.
@@ -624,6 +643,10 @@ Models are discovered from `GET <base_url>/models` (Ollama falls back to `/api/t
 
 ## Dashboard
 
+Sign in at `/login` with a local Relay admin account (or **Sign in with SSO**
+when external-IdP dashboard SSO is configured). The master key is not a
+dashboard login — see [Admin authentication](#admin-authentication).
+
 - **Overview** — request totals, success rate, average latency, token usage, top models, status mix, discovery errors, and the **Get started** onboarding checklist (`GET /admin/onboarding`: provider, models, client key, Claude exposure, optional Desktop delivery, first successful request).
 - **Providers & Keys** — add/edit/delete upstreams, toggle enabled, reorder routing priority, **Test connection**, and manage per-provider **key pools** (add/delete, masked hints, cooldown status). Keys are write-only in the UI.
 - **Clients** — create/edit/rotate/revoke client keys with scope, expiry, model allow/deny globs, per-key RPM, spend/budget, and **Allow managed config delivery** (`config_delivery`); the secret is shown once (again after a rotate).
@@ -634,9 +657,52 @@ Models are discovered from `GET <base_url>/models` (Ollama falls back to `/api/t
 - **Enterprise** — org-wide managed MCP servers (HTTP/SSE/stdio + tool policies), local-MCP restrictions, skill/plugin controls, advanced Claude Code managed settings, Desktop profile extras, derived preview, the `/managed/settings` endpoint URL, the **Access explainer** (`POST /admin/access/explain`), and the **Desktop bootstrap server (3P)** card (credential kind, models, base URL, token rotation, minimal local bootstrap snippet, **Test as device**).
 - Mobile-friendly: the sidebar collapses behind a menu toggle below 820px.
 
+### Admin authentication
+
+There are two distinct planes:
+
+- **Browser dashboard** — a **local Relay account** signed in at `/login`
+  (`relay_user_session`, HttpOnly cookie; the role must have `admin: true`).
+  When external-IdP SSO is configured, the login screen also offers **Sign in
+  with SSO** (`/admin/oidc/login` → `rc_session`, admin policy required).
+- **API / automation** — the master key sent as a header (`x-api-key:
+  $ROUTER_MASTER_KEY` or `Authorization: Bearer`) on `/v1/*` and `/admin/*`, plus
+  managed config, `/desktop/bootstrap`, and bootstrap/CLI scripts. Admin-scope
+  client keys and OIDC relying-party admin principals work too.
+
+**The master key is not a browser login.** `GET`/`POST /admin/login` is disabled:
+it returns `410` with
+`{"error":{"message":"Dashboard login uses /login with a Relay account; master-key browser login is disabled"}}`
+and creates no session or cookie. To create the first local admin without a
+browser login, use the master key over the admin API (header only):
+
+```bash
+curl -X POST http://localhost:4000/admin/users \
+  -H "x-api-key: $ROUTER_MASTER_KEY" -H "content-type: application/json" \
+  -d '{"email":"you@example.com","password":"a-long-passphrase","role_id":"role_admin"}'
+```
+
+Then sign in at `/login?return_to=%2F`.
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET`/`POST /admin/login` | `410 Gone` (message above). Creates no `rc_session`/`relay_user_session` cookie. |
+| `GET /admin/auth-methods` | Public (no session needed): `{"oidc": <bool>, "local": {"signed_in": <bool>, "admin": <bool>, "email": <string\|null>}}`. `oidc` is `true` only when external-IdP dashboard SSO is configured; `local` reflects the current `relay_user_session`. |
+| `GET /admin/me` | Admin auth required. Returns `{ok, authenticated, version, masterKeyGenerated, principal}`. For a local admin session `principal` is `{email, principal: <local user id>, groups, policy: null}`; for an external-IdP SSO session it is `{email, principal, groups, policy}`; with only a master-key header `principal` is `null`. |
+| `POST /admin/logout` | Revokes the `rc_session` dashboard session and any `relay_user_session`, and clears both cookies. |
+
+The dashboard login screen shows **Sign in with Relay account**
+(`/login?return_to=%2F`) and, when configured, **Sign in with SSO**. A signed-in
+local account without the admin role sees an error explaining it lacks
+administrator access, plus a **Sign out and use another account** button. For
+symptoms (401s, redirect loops, missing cookies) see
+[troubleshooting.md](./troubleshooting.md#dashboard-login).
+
 ### Admin API
 
-All under `/admin`, protected by the session cookie, master key, or an admin-scope client key:
+All under `/admin`, protected by a local `relay_user_session` (admin role), an
+external-IdP `rc_session` from dashboard SSO, the master key header, or an
+admin-scope client key:
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -682,7 +748,7 @@ All under `/admin`, protected by the session cookie, master key, or an admin-sco
 | `GET/POST /admin/oidc-clients` · `GET/PATCH/DELETE /admin/oidc-clients/:id` | List/create/read/update/delete OIDC clients (secret returned once at create; `confidential` immutable via PATCH). |
 | `POST /admin/oidc-clients/:id/rotate-secret` | Issue a new client secret (returned once) and mark the client confidential. |
 
-All admin data lives behind `/admin/*` and requires a session cookie (7 days), a local `relay_user_session` cookie for an active admin-role local user, the master key header, or an admin-scope/OIDC-admin credential.
+All admin data lives behind `/admin/*` and requires a local `relay_user_session` cookie for an active admin-role local user (this is the browser dashboard login), an external-IdP dashboard-SSO session cookie (`rc_session`, 7 days, only when relying-party SSO is configured), the master key header, or an admin-scope/OIDC-admin credential. The master key is API/bootstrap/header-only; `/admin/login` returns `410` and never issues a session.
 
 ## Docker
 

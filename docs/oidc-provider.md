@@ -49,8 +49,9 @@ public endpoints.
   successful reset revokes sessions and OIDC grants but keeps 2FA enabled.
 - **Authorization model:** seeded system roles `admin` and `member`; users may
   belong to groups (emitted in tokens/userinfo). A user whose role has
-  `admin: true` and `status: active` can use the admin API/dashboard via the
-  local session cookie.
+  `admin: true` and `status: active` can sign in to the dashboard at `/login`
+  and use the admin API through the local session cookie — the master key is not
+  a dashboard login.
 - **Registration controls:** default mode is `invite_only`, with optional
   domain allow/block lists, public waitlist, auto-approve waitlist, and
   single-use or multi-use invite links.
@@ -282,10 +283,13 @@ Manage clients under **Identity → OIDC clients** or `/admin/oidc-clients`.
   in the `groups` claim and in `/oauth/userinfo`.
 - **Admin access:** `src/auth.ts` accepts the local session cookie
   `relay_user_session` for `/admin` when the user's role has `admin: true` and
-  the user is active. That is separate from the dashboard session cookie
-  `rc_session` (master-key login or relying-party OIDC dashboard SSO). Either
-  credential, plus the master key header or an admin-scope client key,
-  satisfies admin auth. Demoting/disabling a user takes effect on the next
+  the user is active. That local session **is** the browser dashboard login:
+  a local admin signs in at `/login` and the dashboard opens. The separate
+  `rc_session` cookie is created only by external-IdP OIDC **dashboard SSO**
+  (`/admin/oidc/login`), and the master key is an API/bootstrap credential that
+  is never exchanged for a browser session (`/admin/login` returns `410`). Any
+  one of those credentials, plus the master key header or an admin-scope client
+  key, satisfies admin auth. Demoting/disabling a user takes effect on the next
   request because the session resolves the user and role from the database;
   changing a password or setting status to `disabled` also deletes that user's
   `user_sessions` rows.
@@ -535,11 +539,11 @@ errors return `400` `{ok:false,error:{code:"invalid_config",message}}`.
 ## Admin API
 
 All endpoints are mounted under `/admin` and require admin authentication
-(dashboard session/`rc_session`, local `relay_user_session` with an admin
-role, master key, admin-scope client key, or an OIDC-admin relying-party
-principal). Responses are `{ok:true,…}` on success and
-`{ok:false,error:{code,message}}` with an HTTP status on failure. Admin
-mutations are audit-logged (`oidc.*` events).
+(local `relay_user_session` with an admin role — the browser dashboard login;
+an external-IdP dashboard SSO `rc_session`; the master key header; an
+admin-scope client key; or an OIDC-admin relying-party principal). Responses are
+`{ok:true,…}` on success and `{ok:false,error:{code,message}}` with an HTTP
+status on failure. Admin mutations are audit-logged (`oidc.*` events).
 
 ### Provider config and registration policy
 
@@ -856,10 +860,13 @@ does not surface a field.
 - **PKCE mandatory; secrets single-use.** All clients must use `S256` PKCE;
   authorization codes are single-use and short-lived; refresh tokens rotate on
   every use and replaying a rotated token revokes the family.
-- **Local admin cookie vs. master key.** A local `admin`-role user gets admin
-  API rights through `relay_user_session`; the master key/dashboard
-  `rc_session` is a separate credential. If an admin is unexpectedly denied,
-  check `role.admin`, `status`, and whether the session was invalidated by a
+- **Local admin cookie vs. master key.** Browser dashboard login is a local
+  Relay account at `/login` (`relay_user_session`); a local `admin`-role user
+  therefore gets both the dashboard and admin API rights. The master key is a
+  separate **API/bootstrap** credential — send it as a header, never as a
+  browser login (`/admin/login` returns `410`) — and `rc_session` exists only
+  for external-IdP dashboard SSO. If an admin is unexpectedly denied, check
+  `role.admin`, `status`, and whether the session was invalidated by a
   password/status change (re-login at `/login`).
 - **Provider vs. relying party.** Relying-party settings (`OIDC_*` /
   `/admin/settings` `oidc_config` and `oidc_policies`) continue to govern

@@ -96,6 +96,7 @@ import {
 } from "../enterprise-policy";
 import {
   destroyLocalUserSession,
+  getContextLocalSession,
   USER_SESSION_COOKIE_NAME,
 } from "../oidc-provider";
 import { revokeAllDeviceTokens } from "../device-flow";
@@ -107,72 +108,31 @@ import {
   saveDesktopBootstrapConfig,
   verifyBootstrapToken,
 } from "../desktop-bootstrap";
-import {
-  clientIp,
-  isSecureCookieEnabled,
-  loginBlocked,
-  recordLoginFailure,
-  recordLoginSuccess,
-} from "../middleware";
+import { clientIp, isSecureCookieEnabled } from "../middleware";
 import type { Provider, RequestLog } from "../types";
 
 export const admin = new Hono();
 
 /* -------------------------------------------------------------------------- */
-/* Login / logout (no auth)                                                   */
+/* Logout + public auth metadata                                              */
 /* -------------------------------------------------------------------------- */
 
-admin.post("/login", async (c) => {
-  let key = "";
-  try {
-    const body = (await c.req.json()) as { key?: string };
-    key = body.key ?? "";
-  } catch {
-    return c.json({ error: { message: "invalid body" } }, 400);
-  }
-  const ip = clientIp(c);
-
-  if (loginBlocked(ip)) {
-    insertAudit({
-      event: "admin.login",
-      outcome: "failure",
-      detail: "rate limited",
-      ip,
-    });
-    c.header("retry-after", "300");
-    return c.json({ error: { message: "too many failed attempts" } }, 429);
-  }
-
-  if (!isValidMasterKey(key)) {
-    recordLoginFailure(ip);
-    insertAudit({
-      event: "admin.login",
-      outcome: "failure",
-      detail: "invalid master key",
-      ip,
-    });
-    return c.json({ error: { message: "invalid master key" } }, 401);
-  }
-  recordLoginSuccess(ip);
-  insertAudit({
-    event: "admin.login",
-    outcome: "success",
-    principal: "master",
-    ip,
-  });
-  const { token: sessionCookie } = createDashboardSession({
-    principal: "master",
-    admin: true,
-    ttlMs: 7 * 24 * 60 * 60 * 1000,
-  });
-  setCookie(c, SESSION_COOKIE_NAME, sessionCookie, {
-    httpOnly: true,
-    sameSite: "Lax",
-    path: "/",
-    maxAge: 60 * 60 * 24 * 7,
-    secure: isSecureCookieEnabled(c),
-  });
-  return c.json({ ok: true });
+/**
+ * Browser dashboard login is intentionally local-account only (`/login`).
+ * The master key stays an API/bootstrap credential and must never be exchanged
+ * for a browser session.
+ */
+admin.all("/login", (c) => {
+  c.header("cache-control", "no-store");
+  return c.json(
+    {
+      error: {
+        message:
+          "Dashboard login uses /login with a Relay account; master-key browser login is disabled",
+      },
+    },
+    410,
+  );
 });
 
 admin.post("/logout", (c) => {
@@ -204,7 +164,17 @@ admin.post("/logout", (c) => {
 
 admin.get("/auth-methods", (c) => {
   const oidc = oidcPublicInfo();
-  return c.json({ oidc: oidc.enabled && !!oidc.clientId });
+  const local = getContextLocalSession(c);
+  return c.json({
+    oidc: oidc.enabled && !!oidc.clientId,
+    local: local
+      ? {
+          signed_in: true,
+          admin: !!local.role?.admin,
+          email: local.view.email,
+        }
+      : { signed_in: false, admin: false, email: null },
+  });
 });
 
 admin.get("/oidc/login", async (c) => {
@@ -317,6 +287,7 @@ admin.use("*", adminAuth);
 admin.get("/me", async (c) => {
   const cookie = getCookie(c, SESSION_COOKIE_NAME);
   const session = cookie ? resolveDashboardSession(cookie) : null;
+  const local = getContextLocalSession(c);
   const auth = await authenticate(c);
   const principal = session
     ? {
@@ -325,14 +296,21 @@ admin.get("/me", async (c) => {
         groups: session.groups,
         policy: session.policy,
       }
-    : auth?.oidc
+    : local
       ? {
-          email: auth.oidc.email ?? null,
-          principal: auth.oidc.sub,
-          groups: auth.oidc.groups,
-          policy: auth.oidcPolicy ?? null,
+          email: local.view.email,
+          principal: local.view.id,
+          groups: local.view.groups,
+          policy: null,
         }
-      : null;
+      : auth?.oidc
+        ? {
+            email: auth.oidc.email ?? null,
+            principal: auth.oidc.sub,
+            groups: auth.oidc.groups,
+            policy: auth.oidcPolicy ?? null,
+          }
+        : null;
   return c.json({
     ok: true,
     authenticated: await isAdmin(c),
