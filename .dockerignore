@@ -1,9 +1,41 @@
+# Dependencies are installed inside the image, never copied from the host.
 node_modules
+
+# Local data, databases and VCS metadata.
 data
 .git
-.env
-.env.local
+.gitignore
+
+# Environment files and secrets — runtime config comes from the container
+# environment (compose / -e), never from a baked .env.
+.env*
+
+# SQLite database files.
 *.db
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite3
+
+# CI, tests and docs are not needed to run the server.
+.github
+test
+tests
+docs
+
+# Editor / OS cruft and logs.
+.vscode
+.idea
+.DS_Store
+*.log
+npm-debug.log*
+bun-debug.log*
+
+# Project docs/manifests that are not needed at runtime.
 README.md
+CHANGELOG.md
+CONTRIBUTING.md
+CODEOWNERS
+SECURITY.md
+LICENSE
+llms.txt
