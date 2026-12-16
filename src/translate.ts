@@ -142,10 +142,15 @@ function webSearchToolResultText(block: Dict): string {
 function assistantMessage(blocks: Dict[]): Dict | null {
   let text = "";
   const toolCalls: Dict[] = [];
+  const reasoningParts: string[] = [];
 
   for (const block of blocks) {
     if (!block || typeof block !== "object") continue;
-    if (block.type === "text") {
+    if (block.type === "thinking") {
+      if (typeof block.thinking === "string" && block.thinking.length > 0) {
+        reasoningParts.push(block.thinking);
+      }
+    } else if (block.type === "text") {
       if (block.text) text += (text ? "\n" : "") + block.text;
     } else if (block.type === "tool_use") {
       toolCalls.push({
@@ -166,13 +171,15 @@ function assistantMessage(blocks: Dict[]): Dict | null {
     // with no client tool result message in the replayed conversation.
   }
 
-  if (!text && toolCalls.length === 0) {
+  const reasoning = reasoningParts.join("\n\n");
+  if (!text && toolCalls.length === 0 && !reasoning) {
     return { role: "assistant", content: "" };
   }
   const message: Dict = {
     role: "assistant",
-    content: text || null,
+    content: text || (toolCalls.length ? null : ""),
   };
+  if (reasoning) message.reasoning_content = reasoning;
   if (toolCalls.length) message.tool_calls = toolCalls;
   return message;
 }
@@ -218,10 +225,11 @@ function userMessages(role: string, blocks: Dict[]): Dict[] {
 }
 
 /** Map Anthropic `thinking` to an OpenAI reasoning hint for known families only. */
-function applyThinkingHint(body: Dict, payload: Dict): void {
-  if (body.thinking?.type !== "enabled") return;
-  const model = String(body.model ?? "");
-  if (!/reason|thinking|qwq|r1|z1/i.test(model)) return;
+function applyThinkingHint(body: Dict, payload: Dict, upstreamModel?: string): void {
+  const type = body.thinking?.type;
+  if (type !== "enabled" && type !== "adaptive") return;
+  const model = `${body.model ?? ""} ${upstreamModel ?? ""}`;
+  if (!/reason|thinking|qwq|r1|z1|beam|reflection/i.test(model)) return;
   const budget = Number(body.thinking.budget_tokens ?? 0);
   payload.reasoning_effort =
     budget > 0 && budget <= 2048
@@ -234,6 +242,8 @@ function applyThinkingHint(body: Dict, payload: Dict): void {
 export interface AnthropicToOpenAIOptions {
   /** Emit synthetic OpenAI function tools for Anthropic web_search server tools. */
   serverTools?: boolean;
+  /** Resolved upstream model ID (gateway aliases may hide the model family). */
+  upstreamModel?: string;
 }
 
 export function anthropicToOpenAI(
@@ -348,7 +358,7 @@ export function anthropicToOpenAI(
   // keys) are accepted but never copied to the OpenAI payload. Server-side
   // safeguard execution requires a native Anthropic upstream; the native path
   // forwards the request and response contract unchanged.
-  applyThinkingHint(body, payload);
+  applyThinkingHint(body, payload, options.upstreamModel);
 
   return payload;
 }

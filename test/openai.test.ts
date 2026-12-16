@@ -181,6 +181,40 @@ describe("openaiToAnthropicRequest", () => {
     });
     expect(out.stop_sequences).toEqual(["STOP"]);
   });
+
+  test("maps assistant reasoning_content to a thinking block", () => {
+    const out = openaiToAnthropicRequest({
+      model: "m",
+      messages: [
+        { role: "user", content: "2+2?" },
+        {
+          role: "assistant",
+          content: "4",
+          reasoning_content: "two plus two is four",
+        },
+        { role: "user", content: "times 3?" },
+      ],
+    });
+    expect(out.messages[1]).toEqual({
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "two plus two is four", signature: "" },
+        { type: "text", text: "4" },
+      ],
+    });
+
+    const legacyField = openaiToAnthropicRequest({
+      model: "m",
+      messages: [{ role: "assistant", content: "ok", reasoning: "legacy thought" }],
+    });
+    expect(legacyField.messages[0]).toEqual({
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "legacy thought", signature: "" },
+        { type: "text", text: "ok" },
+      ],
+    });
+  });
 });
 
 describe("anthropicToOpenAIChat", () => {
@@ -255,6 +289,27 @@ describe("anthropicToOpenAIChat", () => {
     expect(out.choices[0].message).toEqual({ role: "assistant", content: "" });
     expect(out.usage).toEqual({ prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 });
   });
+
+  test("maps thinking blocks to reasoning_content", () => {
+    const out = anthropicToOpenAIChat(
+      {
+        id: "msg_3",
+        content: [
+          { type: "thinking", thinking: "step one", signature: "s" },
+          { type: "thinking", thinking: "step two", signature: "s" },
+          { type: "text", text: "answer" },
+        ],
+        stop_reason: "end_turn",
+        usage: { input_tokens: 1, output_tokens: 2 },
+      },
+      "m",
+    );
+    expect(out.choices[0].message).toEqual({
+      role: "assistant",
+      content: "answer",
+      reasoning_content: "step one\n\nstep two",
+    });
+  });
 });
 
 describe("anthropicSseToOpenAIChunks", () => {
@@ -305,6 +360,47 @@ describe("anthropicSseToOpenAIChunks", () => {
     const chunk = parse(finish[0]!);
     expect(chunk.choices[0].finish_reason).toBe("stop");
     expect(chunk.usage).toEqual({ prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 });
+  });
+
+  test("streams thinking_delta as reasoning_content deltas", () => {
+    const state = createOpenAIStreamState("m");
+    anthropicSseToOpenAIChunks(
+      "message_start",
+      { type: "message_start", message: { id: "msg_t", usage: { input_tokens: 1 } } },
+      state,
+    );
+    const start = anthropicSseToOpenAIChunks(
+      "content_block_start",
+      {
+        type: "content_block_start",
+        index: 0,
+        content_block: { type: "thinking", thinking: "" },
+      },
+      state,
+    );
+    expect(start).toEqual([]);
+    const thought = anthropicSseToOpenAIChunks(
+      "content_block_delta",
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "thinking_delta", thinking: "let me think" },
+      },
+      state,
+    );
+    expect(parse(thought[0]!).choices[0].delta).toEqual({
+      reasoning_content: "let me think",
+    });
+    const sig = anthropicSseToOpenAIChunks(
+      "content_block_delta",
+      {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "signature_delta", signature: "sig" },
+      },
+      state,
+    );
+    expect(sig).toEqual([]);
   });
 
   test("streams tool_use as tool_calls deltas", () => {

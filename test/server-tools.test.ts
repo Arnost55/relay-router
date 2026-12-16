@@ -1387,4 +1387,91 @@ describe("server tool hardening", () => {
       "text",
     ]);
   });
+
+  test("server tool loops echo reasoning_content back to the upstream", async () => {
+    let jsonTurn = 0;
+    upstreamHandler = () => {
+      if (jsonTurn === 0) {
+        jsonTurn += 1;
+        return completionResponse({
+          reasoningContent: "search plan",
+          toolCalls: [toolCall("call_r1", "web_search", { query: "q" })],
+          finishReason: "tool_calls",
+          usage: { prompt_tokens: 5, completion_tokens: 1 },
+        });
+      }
+      return completionResponse({
+        content: "json done",
+        reasoningContent: "final thought",
+        finishReason: "stop",
+        usage: { prompt_tokens: 5, completion_tokens: 1 },
+      });
+    };
+    const jsonRes = await executeMessages(
+      {
+        model: "gpt-server-tools",
+        max_tokens: 80,
+        messages: [{ role: "user", content: "reason json" }],
+        tools: [WEB_SEARCH_TOOL],
+      },
+      { path: "/v1/messages" },
+    );
+    expect(jsonRes.status).toBe(200);
+    expect(upstreamRequests).toHaveLength(2);
+    const jsonAssistant = (upstreamRequests[1]!.messages as any[]).find(
+      (message) => message.role === "assistant",
+    );
+    expect(jsonAssistant.reasoning_content).toBe("search plan");
+
+    upstreamRequests = [];
+    let streamTurn = 0;
+    upstreamHandler = () => {
+      if (streamTurn === 0) {
+        streamTurn += 1;
+        return sseResponse([
+          { choices: [{ delta: { reasoning_content: "stream plan" } }] },
+          {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "call_r2",
+                      type: "function",
+                      function: { name: "web_search", arguments: '{"query":"q"}' },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+          { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+          "data: [DONE]\n\n",
+        ]);
+      }
+      return sseResponse([
+        { choices: [{ delta: { content: "stream done" } }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+        "data: [DONE]\n\n",
+      ]);
+    };
+    const streamRes = await executeMessages(
+      {
+        model: "gpt-server-tools",
+        max_tokens: 80,
+        stream: true,
+        messages: [{ role: "user", content: "reason stream" }],
+        tools: [WEB_SEARCH_TOOL],
+      },
+      { path: "/v1/messages" },
+    );
+    expect(streamRes.status).toBe(200);
+    await collectSse(streamRes);
+    expect(upstreamRequests).toHaveLength(2);
+    const streamAssistant = (upstreamRequests[1]!.messages as any[]).find(
+      (message) => message.role === "assistant",
+    );
+    expect(streamAssistant.reasoning_content).toBe("stream plan");
+  });
 });

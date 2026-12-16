@@ -101,8 +101,20 @@ function userBlocks(content: unknown): Dict[] {
   return blocks;
 }
 
+function assistantReasoning(message: Dict): string {
+  if (typeof message.reasoning_content === "string") {
+    return message.reasoning_content;
+  }
+  if (typeof message.reasoning === "string") return message.reasoning;
+  return "";
+}
+
 function assistantBlocks(message: Dict): Dict[] {
   const blocks: Dict[] = [];
+  const reasoning = assistantReasoning(message);
+  if (reasoning) {
+    blocks.push({ type: "thinking", thinking: reasoning, signature: "" });
+  }
   if (typeof message.content === "string") {
     if (message.content) blocks.push({ type: "text", text: message.content });
   } else if (Array.isArray(message.content)) {
@@ -297,11 +309,16 @@ export function anthropicToOpenAIChat(message: any, model: string): any {
   const blocks = Array.isArray(source.content) ? source.content : [];
 
   const texts: string[] = [];
+  const reasoningParts: string[] = [];
   const toolCalls: Dict[] = [];
 
   for (const block of blocks) {
     if (!isObj(block)) continue;
-    if (block.type === "text" && typeof block.text === "string") {
+    if (block.type === "thinking") {
+      if (typeof block.thinking === "string" && block.thinking.length > 0) {
+        reasoningParts.push(block.thinking);
+      }
+    } else if (block.type === "text" && typeof block.text === "string") {
       texts.push(block.text);
     } else if (block.type === "tool_use") {
       toolCalls.push({
@@ -316,10 +333,12 @@ export function anthropicToOpenAIChat(message: any, model: string): any {
   }
 
   const text = texts.join("\n");
+  const reasoning = reasoningParts.join("\n\n");
   const choiceMessage: Dict = {
     role: "assistant",
     content: toolCalls.length && !text ? null : text,
   };
+  if (reasoning) choiceMessage.reasoning_content = reasoning;
   if (toolCalls.length) choiceMessage.tool_calls = toolCalls;
 
   const promptTokens = count(source.usage?.input_tokens);
@@ -457,6 +476,12 @@ export function anthropicSseToOpenAIChunks(
       const delta = isObj(payload.delta) ? payload.delta : {};
       if (delta.type === "text_delta" && typeof delta.text === "string" && delta.text) {
         out.push(chunkFrame(state, { content: delta.text }));
+      } else if (
+        delta.type === "thinking_delta" &&
+        typeof delta.thinking === "string" &&
+        delta.thinking
+      ) {
+        out.push(chunkFrame(state, { reasoning_content: delta.thinking }));
       } else if (delta.type === "input_json_delta") {
         const blockIndex = typeof payload.index === "number" ? payload.index : 0;
         const toolIndex = state.toolIndexByBlock[blockIndex];

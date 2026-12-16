@@ -210,6 +210,72 @@ describe("anthropicToOpenAI", () => {
       messages: [],
     });
     expect(off.reasoning_effort).toBeUndefined();
+
+    const beam = anthropicToOpenAI({
+      model: "Beam-1.0-501B-A23B",
+      thinking: { type: "adaptive" },
+      messages: [],
+    });
+    expect(beam.reasoning_effort).toBe("high");
+
+    const aliased = anthropicToOpenAI(
+      {
+        model: "claude-opus--deadbeef",
+        thinking: { type: "adaptive" },
+        messages: [],
+      },
+      { upstreamModel: "reflection/beam-contributor" },
+    );
+    expect(aliased.reasoning_effort).toBe("high");
+  });
+
+  test("replays assistant thinking blocks as reasoning_content on prior turns", () => {
+    const out = anthropicToOpenAI({
+      model: "Beam-1.0-501B-A23B",
+      messages: [
+        { role: "user", content: "hi" },
+        {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "first thought", signature: "sig-1" },
+            { type: "thinking", thinking: "second thought", signature: "sig-2" },
+            { type: "text", text: "answer" },
+            {
+              type: "tool_use",
+              id: "t1",
+              name: "get",
+              input: { a: 1 },
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "t1", content: "done" }],
+        },
+      ],
+    });
+    const assistant = out.messages[1];
+    expect(assistant).toMatchObject({
+      role: "assistant",
+      content: "answer",
+      reasoning_content: "first thought\n\nsecond thought",
+    });
+    expect(assistant.tool_calls[0].function.name).toBe("get");
+
+    const reasoningOnly = anthropicToOpenAI({
+      model: "Beam-1.0-501B-A23B",
+      messages: [
+        {
+          role: "assistant",
+          content: [{ type: "thinking", thinking: "only thought", signature: "s" }],
+        },
+      ],
+    });
+    expect(reasoningOnly.messages[0]).toEqual({
+      role: "assistant",
+      content: "",
+      reasoning_content: "only thought",
+    });
   });
 });
 

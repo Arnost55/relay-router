@@ -933,6 +933,7 @@ interface StreamToolCall {
 interface StreamTurnResult {
   finishReason: string | null;
   text: string;
+  reasoning: string;
   toolCalls: Map<number, StreamToolCall>;
   usagePrompt?: number;
   usageCompletion?: number;
@@ -958,6 +959,7 @@ async function consumeOpenAISSE(
   const result: StreamTurnResult = {
     finishReason: null,
     text: "",
+    reasoning: "",
     toolCalls: new Map(),
   };
   let anonOrder = -1;
@@ -997,7 +999,10 @@ async function consumeOpenAISSE(
         : typeof delta.reasoning === "string"
           ? delta.reasoning
           : "";
-    if (reasoning) onReasoning(reasoning);
+    if (reasoning) {
+      result.reasoning += reasoning;
+      onReasoning(reasoning);
+    }
     if (typeof delta.content === "string" && delta.content.length > 0) {
       result.text += delta.content;
       onText(delta.content);
@@ -1255,11 +1260,21 @@ async function callOpenAIServerToolsJson(
         return { kind: "json", status: 200, payload: result };
       }
 
-      messages.push({
+      const serverAssistant: Dict = {
         role: "assistant",
         content: message.content ?? null,
         tool_calls: serverCalls,
-      });
+      };
+      const serverReasoning =
+        typeof message.reasoning_content === "string"
+          ? message.reasoning_content
+          : typeof message.reasoning === "string"
+            ? message.reasoning
+            : "";
+      if (serverReasoning) {
+        serverAssistant.reasoning_content = serverReasoning;
+      }
+      messages.push(serverAssistant);
       messages.push(...toolMessages);
       continue;
     }
@@ -1596,7 +1611,7 @@ async function callOpenAIServerToolsStream(
               finalize();
               return;
             }
-            messages.push({
+            const streamAssistant: Dict = {
               role: "assistant",
               content: turn.text || null,
               tool_calls: serverCalls.map((call) => ({
@@ -1604,7 +1619,11 @@ async function callOpenAIServerToolsStream(
                 type: "function",
                 function: { name: call.name, arguments: call.args || "{}" },
               })),
-            });
+            };
+            if (turn.reasoning) {
+              streamAssistant.reasoning_content = turn.reasoning;
+            }
+            messages.push(streamAssistant);
             messages.push(...toolMessages);
             const next = await openStreamTurn(
               url,
@@ -1713,7 +1732,10 @@ async function callOpenAI(
     const url = `${base}/chat/completions`;
     const auth = authHeaders(attempt.provider);
     const headers = auth.headers;
-    const payload = anthropicToOpenAI(body, { serverTools: true });
+    const payload = anthropicToOpenAI(body, {
+      serverTools: true,
+      upstreamModel: attempt.upstreamId,
+    });
     payload.model = attempt.upstreamId;
     const state = serverToolState ?? createServerToolState(webTools, body);
     if (body.stream) {
@@ -1747,7 +1769,7 @@ async function callOpenAI(
   const url = `${base}/chat/completions`;
   const auth = authHeaders(attempt.provider);
   const headers = auth.headers;
-  const payload = anthropicToOpenAI(body);
+  const payload = anthropicToOpenAI(body, { upstreamModel: attempt.upstreamId });
   payload.model = attempt.upstreamId;
 
   const abort = createAbort(signal, config.upstreamTimeoutMs);
