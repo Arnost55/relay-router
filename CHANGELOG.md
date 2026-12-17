@@ -4,6 +4,15 @@ All notable changes to Relay are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow the
 `1.0.0` line in `package.json`.
 
+## [0.2.1] - 2026-12-17
+
+### Changed
+- The Relay-hosted `relay-web-search` MCP server now embeds an auto-generated instance token in its managed URL (`/mcp/web-search/<token>`). The token is stored encrypted with the web-search config and migrated into existing enterprise policy entries on startup; no manual `Authorization` header or API key is required. Direct callers can still authenticate `/mcp/web-search` with any active Relay credential.
+- Dashboard and docs now describe automatic MCP authentication instead of manual header setup.
+
+### Fixed
+- Claude Desktop failing to connect to `relay-web-search` with HTTP 401 and an OAuth probe because static managed-MCP headers were not sent. The URL token authenticates requests without headers.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added

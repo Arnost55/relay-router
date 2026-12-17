@@ -1,6 +1,6 @@
 {
   "name": "relay-apply-desktop-config",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Standalone Relay Claude Desktop 3P config applier. Zero runtime dependencies; runs under Node or Bun.",
   "license": "MIT",
   "repository": {
