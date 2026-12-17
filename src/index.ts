@@ -25,6 +25,7 @@ import { checkDatabaseWritable } from "./backup";
 import { dashboard } from "./routes/dashboard";
 import { oauth } from "./routes/oauth";
 import { managed } from "./routes/managed";
+import { mcp } from "./routes/mcp";
 
 seedDefaultProvider();
 warnAboutSecretEncryption();
@@ -111,6 +112,7 @@ app.route("/admin", adminInsights);
 app.route("/admin", adminOps);
 app.route("/admin", adminOidc);
 app.route("/", managed);
+app.route("/", mcp);
 app.route("/", oauth);
 app.route("/", oidcProvider);
 app.route("/", dashboard);

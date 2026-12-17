@@ -932,6 +932,23 @@
                 </div>
               </div>
             </div>
+            <div class="check-row ent-toggle-row" style="margin-top:2px">
+              <label class="switch"><input id="ws-mcp-enabled" type="checkbox" aria-label="Expose web search as an enterprise MCP server"><span class="slider"></span></label>
+              <div>
+                <label class="ent-toggle-label" for="ws-mcp-enabled">Expose as enterprise MCP server</label>
+                <div class="muted" style="font-size:11.5px">Adds a managed MCP server named <span class="mono">relay-web-search</span> to enterprise policy so Claude Code and Claude Desktop users receive it automatically.</div>
+              </div>
+            </div>
+            <div id="ws-mcp-details" class="hidden" style="margin-top:10px">
+              <div class="field" style="margin-bottom:8px">
+                <label for="ws-mcp-url">MCP endpoint</label>
+                <div class="ent-endpoint-row">
+                  <input id="ws-mcp-url" class="mono" type="text" readonly value="" aria-label="Web search MCP endpoint URL" />
+                  <button class="btn sm" type="button" id="ws-mcp-copy">Copy</button>
+                </div>
+              </div>
+              <p class="muted" style="font-size:11px;margin:0 0 10px">Clients must send an active Relay credential. Add it to the managed server's Headers under <a href="#ent-panel-mcp" id="ws-mcp-enterprise-link">Enterprise → MCP servers</a>, e.g. <span class="mono">{"Authorization":"Bearer &lt;relay key&gt;"}</span> or <span class="mono">{"x-api-key":"&lt;relay key&gt;"}</span>. Any active client key, OIDC/provider token, or the master key works.</p>
+            </div>
             <p class="muted hidden" id="ws-custom-help" style="font-size:11px;margin:10px 0 0">Custom endpoint receives <span class="mono">POST {"query","max_results"}</span> and returns an array, <span class="mono">{"results":[]}</span>, or <span class="mono">{"web":{"results":[]}}</span>.</p>
             <p class="muted" id="ws-auto-help" style="font-size:11px;margin:10px 0 0"><span class="mono">auto</span> precedence: custom endpoint → SearXNG → Brave → Tavily → builtin.</p>
             <div class="error-text" id="ws-error" role="alert" aria-live="polite" style="margin-top:6px"></div>
@@ -3700,6 +3717,8 @@ function syncWebSearchFields() {
   setHidden('ws-field-custom', provider !== 'custom');
   setHidden('ws-custom-help', provider !== 'custom');
   setHidden('ws-auto-help', provider !== 'auto');
+  const mcpEnabled = $('#ws-mcp-enabled');
+  setHidden('ws-mcp-details', !(mcpEnabled && mcpEnabled.checked));
 }
 
 function syncRegistrationPolicyFields() {
@@ -3763,6 +3782,8 @@ async function loadSettings() {
     $('#ws-api-key').placeholder = ws.hasApiKey ? 'configured — leave blank to keep' : 'optional';
     $('#ws-brave-key').placeholder = ws.hasBraveApiKey ? 'configured — leave blank to keep' : 'optional';
     $('#ws-tavily-key').placeholder = ws.hasTavilyApiKey ? 'configured — leave blank to keep' : 'optional';
+    $('#ws-mcp-enabled').checked = !!ws.mcpEnabled;
+    $('#ws-mcp-url').value = ws.mcpServerUrl || '';
     syncWebSearchFields();
 
     try {
@@ -3923,6 +3944,18 @@ $('#dc-download').addEventListener('click', () => {
 
 $('#claude-mode').addEventListener('change', syncClaudeExposureFields);
 $('#ws-provider').addEventListener('change', syncWebSearchFields);
+$('#ws-mcp-enabled').addEventListener('change', syncWebSearchFields);
+$('#ws-mcp-copy').addEventListener('click', async () => {
+  const el = $('#ws-mcp-url');
+  const ok = await copyToClipboard(el.value, el);
+  toast(ok ? 'MCP endpoint copied' : 'Copy failed — select the URL and copy manually', !ok);
+});
+$('#ws-mcp-enterprise-link').addEventListener('click', (e) => {
+  e.preventDefault();
+  goToView('enterprise');
+  const tab = document.getElementById('ent-tab-mcp');
+  if (tab) tab.click();
+});
 
 $('#claude-save').addEventListener('click', () => withBusy($('#claude-save'), async () => {
   const on = $('#claude-mode').checked;
@@ -4007,6 +4040,7 @@ $('#ws-save').addEventListener('click', () => withBusy($('#ws-save'), async () =
   if (braveKey) payload.braveApiKey = braveKey;
   const tavilyKey = $('#ws-tavily-key').value.trim();
   if (tavilyKey) payload.tavilyApiKey = tavilyKey;
+  payload.mcpEnabled = $('#ws-mcp-enabled').checked;
   try {
     const res = await api('/admin/settings', { method: 'POST', body: { web_search_config: payload } });
     const ws = res.web_search || {};
@@ -4018,6 +4052,9 @@ $('#ws-save').addEventListener('click', () => withBusy($('#ws-save'), async () =
     $('#ws-api-key').placeholder = ws.hasApiKey ? 'configured — leave blank to keep' : 'optional';
     $('#ws-brave-key').placeholder = ws.hasBraveApiKey ? 'configured — leave blank to keep' : 'optional';
     $('#ws-tavily-key').placeholder = ws.hasTavilyApiKey ? 'configured — leave blank to keep' : 'optional';
+    $('#ws-mcp-enabled').checked = !!ws.mcpEnabled;
+    $('#ws-mcp-url').value = ws.mcpServerUrl || $('#ws-mcp-url').value;
+    syncWebSearchFields();
     loadSettings();
     $('#ws-status').textContent = 'Saved';
     toast('Web search settings saved');

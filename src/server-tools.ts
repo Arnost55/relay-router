@@ -47,6 +47,7 @@ export interface WebSearchStoredConfig {
   cacheTtlMs?: number;
   builtinEndpoint?: string;
   builtinFallbackEndpoint?: string;
+  mcpEnabled?: boolean;
 }
 
 export interface WebSearchPublicConfig {
@@ -60,6 +61,7 @@ export interface WebSearchPublicConfig {
   hasApiKey: boolean;
   hasBraveApiKey: boolean;
   hasTavilyApiKey: boolean;
+  mcpEnabled: boolean;
 }
 
 const WEB_SEARCH_SETTING_KEY = "web_search_config";
@@ -93,6 +95,7 @@ function getStoredWebSearchConfig(): WebSearchStoredConfig {
   if (typeof o.cacheTtlMs === "number" && Number.isFinite(o.cacheTtlMs)) out.cacheTtlMs = Math.floor(o.cacheTtlMs);
   if (typeof o.builtinEndpoint === "string") out.builtinEndpoint = o.builtinEndpoint.trim();
   if (typeof o.builtinFallbackEndpoint === "string") out.builtinFallbackEndpoint = o.builtinFallbackEndpoint.trim();
+  if (typeof o.mcpEnabled === "boolean") out.mcpEnabled = o.mcpEnabled;
   return out;
 }
 
@@ -145,6 +148,7 @@ export function getWebSearchConfig(): WebSearchPublicConfig {
     hasApiKey: !!cfgSecret(s.apiKey, "WEB_SEARCH_API_KEY"),
     hasBraveApiKey: !!cfgSecret(s.braveApiKey, "BRAVE_SEARCH_API_KEY"),
     hasTavilyApiKey: !!cfgSecret(s.tavilyApiKey, "TAVILY_API_KEY"),
+    mcpEnabled: !!s.mcpEnabled,
   };
 }
 
@@ -198,6 +202,22 @@ export function saveWebSearchConfig(input: unknown): WebSearchPublicConfig {
   if ("apiKey" in obj) setSecret("apiKey", obj.apiKey);
   if ("braveApiKey" in obj) setSecret("braveApiKey", obj.braveApiKey);
   if ("tavilyApiKey" in obj) setSecret("tavilyApiKey", obj.tavilyApiKey);
+  if ("mcpEnabled" in obj) {
+    if (typeof obj.mcpEnabled !== "boolean") {
+      throw new Error("web_search_config.mcpEnabled must be a boolean");
+    }
+    next.mcpEnabled = obj.mcpEnabled;
+  }
+  if (next.mcpEnabled) {
+    const effectiveProvider = (
+      cfgStr(next.provider, "WEB_SEARCH_PROVIDER").toLowerCase() || "auto"
+    );
+    if (effectiveProvider === "none") {
+      throw new Error(
+        "web_search_config.mcpEnabled cannot be enabled when web search is disabled (provider none)",
+      );
+    }
+  }
 
   setSetting(WEB_SEARCH_SETTING_KEY, next);
   resetWebSearchCache();

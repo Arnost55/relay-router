@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import type { Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import { setCookie, deleteCookie, getCookie } from "hono/cookie";
 import {
@@ -65,6 +66,11 @@ import {
   saveWebSearchConfig,
   webSearchPublicInfo,
 } from "../server-tools";
+import {
+  syncWebSearchEnterpriseMcp,
+  WEB_SEARCH_MCP_SERVER_NAME,
+  webSearchMcpUrl,
+} from "../web-search-mcp";
 import { cacheClear, cacheStats } from "../cache";
 import { getRequestClassModels, setRequestClassModels } from "../routing";
 import {
@@ -1785,6 +1791,14 @@ admin.post("/oauth/revoke-all", (c) => {
   return c.json({ ok: true, revoked });
 });
 
+function webSearchAdminView(c: Context) {
+  return {
+    ...webSearchPublicInfo(),
+    mcpServerName: WEB_SEARCH_MCP_SERVER_NAME,
+    mcpServerUrl: webSearchMcpUrl(publicOrigin(c)),
+  };
+}
+
 admin.get("/settings", (c) => {
   return c.json({
     fallback_chain: getFallbackChain(),
@@ -1797,7 +1811,7 @@ admin.get("/settings", (c) => {
     claude_alias_tier: getAliasTier(),
     oidc: oidcPublicInfo(),
     oidc_policies: getOidcPolicies(),
-    web_search: webSearchPublicInfo(),
+    web_search: webSearchAdminView(c),
     generated_master_key: config.generatedMasterKey,
   });
 });
@@ -1842,13 +1856,22 @@ admin.post("/settings", async (c) => {
       setOidcPolicies(body.oidc_policies);
     }
     if (body.web_search_config !== undefined) {
-      saveWebSearchConfig(body.web_search_config);
+      const saved = saveWebSearchConfig(body.web_search_config);
+      const raw = body.web_search_config as Record<string, unknown> | null;
+      if (
+        raw &&
+        typeof raw === "object" &&
+        !Array.isArray(raw) &&
+        typeof raw.mcpEnabled === "boolean"
+      ) {
+        syncWebSearchEnterpriseMcp(saved.mcpEnabled, publicOrigin(c));
+      }
     }
   } catch (error) {
     return c.json(
       {
         error: {
-          message: error instanceof Error ? error.message : "invalid OIDC config",
+          message: error instanceof Error ? error.message : "invalid settings",
         },
       },
       400,
@@ -1863,7 +1886,7 @@ admin.post("/settings", async (c) => {
     claude_alias_tier: getAliasTier(),
     oidc: oidcPublicInfo(),
     oidc_policies: getOidcPolicies(),
-    web_search: webSearchPublicInfo(),
+    web_search: webSearchAdminView(c),
   });
 });
 

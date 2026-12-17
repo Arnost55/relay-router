@@ -548,9 +548,15 @@ used.
 
 ## What the gateway cannot do
 
-- **MCP / tools configuration** is not part of the gateway. MCP servers live in
-  Claude Desktop's `managedMcpServers`, org plugins, or user extensions. A
-  plain custom gateway does not deliver `managed/settings`. Per-MCP-server
+- **MCP / tools configuration:** Relay hosts its own web-search MCP server at
+  `POST <origin>/mcp/web-search` (`web_search` tool backed by the configured
+  Relay search provider, authenticated with any active Relay credential). The
+  Web search card's **Expose as enterprise MCP server** toggle adds/removes a
+  managed `relay-web-search` entry in enterprise policy so managed Claude Code
+  and Desktop users receive it; add the auth header to that entry under
+  **Enterprise → MCP servers**. Other MCP servers still live in Claude
+  Desktop's `managedMcpServers`, org plugins, or user extensions. A plain
+  custom gateway does not deliver `managed/settings`. Per-MCP-server
   `headersHelper` is separate from the inference credential helper.
 - **Server-side tools** such as `web_search`: native Anthropic upstreams execute
   them unchanged (server tool definitions, `safeguards`, `safeguard_results`,
