@@ -211,6 +211,7 @@ CREATE TABLE IF NOT EXISTS user_sync_profiles (
   skills TEXT NOT NULL DEFAULT '[]',
   memories TEXT NOT NULL DEFAULT '[]',
   auto_capture INTEGER NOT NULL DEFAULT 1,
+  captured_tool_ids TEXT NOT NULL DEFAULT '[]',
   revision INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
@@ -393,6 +394,7 @@ CREATE TABLE IF NOT EXISTS user_sync_profiles (
   skills TEXT NOT NULL DEFAULT '[]',
   memories TEXT NOT NULL DEFAULT '[]',
   auto_capture INTEGER NOT NULL DEFAULT 1,
+  captured_tool_ids TEXT NOT NULL DEFAULT '[]',
   revision INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
@@ -451,6 +453,7 @@ function ensureUserSyncProfileColumns(): void {
   const columns: Array<[string, string]> = [
     ["memories", "TEXT NOT NULL DEFAULT '[]'"],
     ["auto_capture", "INTEGER NOT NULL DEFAULT 1"],
+    ["captured_tool_ids", "TEXT NOT NULL DEFAULT '[]'"],
     ["revision", "INTEGER NOT NULL DEFAULT 0"],
   ];
   if (isPostgres) {

@@ -128,6 +128,7 @@ managed.get("/managed/desktop-profile", async (c) => {
       buildDesktopManagedProfile(),
       getUserSyncProfile(providerUser.user.id),
       publicOrigin(c),
+      providerUser.token,
     );
     return respondWithEtag(c, { profile });
   }
@@ -188,6 +189,7 @@ managed.get("/desktop/bootstrap", async (c) => {
           built.profile,
           getUserSyncProfile(providerUser.user.id),
           origin,
+          providerUser.token,
         )
       : built.profile;
     return respondWithEtag(c, profile);

@@ -1,5 +1,6 @@
 import { config } from "./config";
 import { extractOpenAIReasoningText, mapStopReason } from "./translate";
+import type { CapturedToolUseBlock } from "./account-sync";
 
 export interface Usage {
   input: number;
@@ -194,6 +195,21 @@ interface ToolBuffer {
   started: boolean;
   pendingArgs: string[];
   pendingBytes: number;
+  argChunks?: string[];
+}
+
+function parseToolInputJson(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    /* ignore malformed tool JSON */
+  }
+  return null;
 }
 
 /**
@@ -206,6 +222,7 @@ export function transformOpenAIStream(
   modelSlug: string,
   usage: Usage,
   outcome?: StreamOutcome,
+  onToolUseBlocks?: (blocks: CapturedToolUseBlock[]) => void,
 ): ReadableStream<Uint8Array> {
   const reader = upstream.getReader();
   const decoder = new TextDecoder();
@@ -396,6 +413,10 @@ export function transformOpenAIStream(
         }
 
         if (args) {
+          if (onToolUseBlocks) {
+            if (!buf.argChunks) buf.argChunks = [];
+            buf.argChunks.push(args);
+          }
           if (buf.started) {
             emit("content_block_delta", {
               type: "content_block_delta",
@@ -580,6 +601,31 @@ export function transformOpenAIStream(
               },
               usage: { output_tokens: usage.output },
             });
+            if (onToolUseBlocks && toolBuffers.size > 0) {
+              const collected: CapturedToolUseBlock[] = [];
+              const ordered = Array.from(toolBuffers.values()).sort(
+                (a, b) =>
+                  (a.blockIndex ?? Number.MAX_SAFE_INTEGER) -
+                  (b.blockIndex ?? Number.MAX_SAFE_INTEGER),
+              );
+              for (const buf of ordered) {
+                if (!buf.started) continue;
+                const input = parseToolInputJson((buf.argChunks ?? []).join(""));
+                if (!input) continue;
+                collected.push({
+                  id: buf.id || undefined,
+                  name: buf.name || "tool",
+                  input,
+                });
+              }
+              if (collected.length > 0) {
+                try {
+                  onToolUseBlocks(collected);
+                } catch {
+                  /* ignore */
+                }
+              }
+            }
             emit("message_stop", { type: "message_stop" });
           }
         } finally {
@@ -615,6 +661,7 @@ export function passthroughAnthropicStream(
   upstream: ReadableStream<Uint8Array>,
   usage: Usage,
   outcome?: StreamOutcome,
+  onToolUseBlocks?: (blocks: CapturedToolUseBlock[]) => void,
 ): ReadableStream<Uint8Array> {
   const reader = upstream.getReader();
   const decoder = new TextDecoder();
@@ -632,12 +679,38 @@ export function passthroughAnthropicStream(
       let streamedBytes = 0;
       let sawMessageStop = false;
       let sawErrorEvent = false;
+      const activeToolBlocks = new Map<
+        number,
+        {
+          id?: string;
+          name: string;
+          inputJson: string;
+          initialInput?: Record<string, unknown>;
+        }
+      >();
+      const completedToolBlocks: CapturedToolUseBlock[] = [];
+
+      const flushToolBlocks = () => {
+        if (!onToolUseBlocks || completedToolBlocks.length === 0) return;
+        const batch = completedToolBlocks.splice(0, completedToolBlocks.length);
+        try {
+          onToolUseBlocks(batch);
+        } catch {
+          /* ignore */
+        }
+      };
 
       const process = (raw: string) => {
         const maybeUsage = raw.includes('"usage"');
         const maybeTerminal =
           raw.includes("message_stop") || raw.includes("event: error");
-        if (!maybeUsage && !maybeTerminal) return;
+        const maybeTool =
+          !!onToolUseBlocks &&
+          (raw.includes("content_block_start") ||
+            raw.includes("content_block_delta") ||
+            raw.includes("content_block_stop") ||
+            raw.includes("message_stop"));
+        if (!maybeUsage && !maybeTerminal && !maybeTool) return;
         let eventName = "";
         for (const line of raw.split("\n")) {
           const trimmed = line.trim();
@@ -651,6 +724,7 @@ export function passthroughAnthropicStream(
           const data = trimmed.slice(5).trim();
           if (
             !maybeUsage &&
+            !maybeTool &&
             !data.includes("message_stop") &&
             !data.includes('"error"')
           ) {
@@ -673,9 +747,63 @@ export function passthroughAnthropicStream(
                 usage.cacheCreation = u.cache_creation_input_tokens;
               }
             }
+            if (onToolUseBlocks) {
+              if (
+                obj?.type === "content_block_start" &&
+                typeof obj.index === "number" &&
+                obj.content_block?.type === "tool_use" &&
+                typeof obj.content_block.name === "string"
+              ) {
+                const rawInput = obj.content_block.input;
+                const initialInput =
+                  rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)
+                    ? (rawInput as Record<string, unknown>)
+                    : undefined;
+                activeToolBlocks.set(obj.index, {
+                  id:
+                    typeof obj.content_block.id === "string"
+                      ? obj.content_block.id
+                      : undefined,
+                  name: obj.content_block.name,
+                  inputJson: "",
+                  initialInput,
+                });
+              } else if (
+                obj?.type === "content_block_delta" &&
+                typeof obj.index === "number" &&
+                obj.delta?.type === "input_json_delta" &&
+                typeof obj.delta.partial_json === "string"
+              ) {
+                const entry = activeToolBlocks.get(obj.index);
+                if (entry) entry.inputJson += obj.delta.partial_json;
+              } else if (
+                obj?.type === "content_block_stop" &&
+                typeof obj.index === "number"
+              ) {
+                const entry = activeToolBlocks.get(obj.index);
+                if (entry) {
+                  activeToolBlocks.delete(obj.index);
+                  const input = entry.inputJson.trim()
+                    ? parseToolInputJson(entry.inputJson)
+                    : (entry.initialInput ?? {});
+                  if (input) {
+                    completedToolBlocks.push({
+                      id: entry.id,
+                      name: entry.name,
+                      input,
+                    });
+                  }
+                }
+              } else if (obj?.type === "message_stop") {
+                flushToolBlocks();
+              }
+            }
           } catch {
             /* ignore */
           }
+        }
+        if (onToolUseBlocks && eventName === "message_stop") {
+          flushToolBlocks();
         }
       };
 
@@ -758,6 +886,7 @@ export function passthroughAnthropicStream(
           /* stream was cancelled */
         }
       } finally {
+        flushToolBlocks();
         try {
           reader.releaseLock();
         } catch {

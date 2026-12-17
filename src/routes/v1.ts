@@ -17,7 +17,11 @@ import {
   type FamilyMetadata,
 } from "../model-exposure";
 import { matchesAnyModel, type ResolvedAuth } from "../keys";
-import { captureMemoriesFromRequestBody } from "../account-sync";
+import {
+  captureMemoriesFromRequestBody,
+  captureToolActionsFromRequestBody,
+  captureToolActionsFromResponseContent,
+} from "../account-sync";
 import type { CatalogModel } from "../types";
 
 type Dict = Record<string, any>;
@@ -201,6 +205,7 @@ v1.post("/messages", async (c) => {
   if (auth?.localUserId) {
     try {
       captureMemoriesFromRequestBody(auth.localUserId, body);
+      captureToolActionsFromRequestBody(auth.localUserId, body);
     } catch {
       /* memory capture must never break inference */
     }
@@ -218,6 +223,15 @@ v1.post("/messages", async (c) => {
       c.req.header("x-claude-code-request-class") ||
       c.req.header("x-request-class") ||
       undefined,
+    onToolUseBlocks: auth?.localUserId
+      ? (blocks) => {
+          try {
+            captureToolActionsFromResponseContent(auth.localUserId!, blocks);
+          } catch {
+            /* tool capture must never break inference */
+          }
+        }
+      : undefined,
   });
 });
 

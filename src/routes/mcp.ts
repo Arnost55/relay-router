@@ -1,9 +1,19 @@
 import { Hono } from "hono";
+import type { Context } from "hono";
 import { authenticate } from "../auth";
 import { config } from "../config";
 import { timingSafeEqualString } from "../constant-time";
 import { bodyLimitMiddleware, MAX_PUBLIC_JSON_BYTES } from "../body-limit";
 import { checkRateLimitShared } from "../limits";
+import {
+  MEMORY_MCP_PATH,
+  MEMORY_MCP_SERVER_NAME,
+  SyncProfileError,
+  appendUserMemories,
+  getUserSyncProfile,
+  resolveProviderBearerUser,
+  saveUserSyncProfile,
+} from "../account-sync";
 import {
   executeWebSearch,
   getWebSearchMcpToken,
@@ -68,6 +78,56 @@ function toolError(text: string) {
   };
 }
 
+function toolJson(data: unknown) {
+  return {
+    content: [{ type: "text", text: JSON.stringify(data) }],
+  };
+}
+
+function parseToolCallParams(params: Record<string, unknown>): {
+  name: string;
+  args: Record<string, unknown>;
+} | { errorResult: ReturnType<typeof toolError> } {
+  const name = params.name;
+  if (typeof name !== "string" || !name) {
+    throw new RpcError(-32602, "Invalid params: name is required");
+  }
+  const rawArgs = params.arguments;
+  if (
+    rawArgs !== undefined &&
+    (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))
+  ) {
+    return { errorResult: toolError("Arguments must be an object.") };
+  }
+  return { name, args: (rawArgs ?? {}) as Record<string, unknown> };
+}
+
+function negotiateProtocolVersion(params: Record<string, unknown>): string {
+  const requested =
+    typeof params.protocolVersion === "string"
+      ? params.protocolVersion
+      : FALLBACK_PROTOCOL_VERSION;
+  return PROTOCOL_VERSIONS.has(requested)
+    ? requested
+    : FALLBACK_PROTOCOL_VERSION;
+}
+
+function parseRpcEnvelope(message: JsonRpcMessage): {
+  method: string;
+  params: Record<string, unknown>;
+} {
+  if (message.jsonrpc !== "2.0" || typeof message.method !== "string") {
+    throw new RpcError(-32600, "Invalid Request");
+  }
+  const params =
+    message.params &&
+    typeof message.params === "object" &&
+    !Array.isArray(message.params)
+      ? (message.params as Record<string, unknown>)
+      : {};
+  return { method: message.method, params };
+}
+
 function parseDomainFilter(value: unknown, label: string): string[] | string {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) return `${label} must be an array of strings`;
@@ -100,21 +160,12 @@ async function handleToolCall(
   params: Record<string, unknown>,
   signal: AbortSignal,
 ): Promise<unknown> {
-  const name = params.name;
-  if (typeof name !== "string" || !name) {
-    throw new RpcError(-32602, "Invalid params: name is required");
-  }
+  const parsed = parseToolCallParams(params);
+  if ("errorResult" in parsed) return parsed.errorResult;
+  const { name, args } = parsed;
   if (name !== "web_search") {
     throw new RpcError(-32602, `Unknown tool: ${name}`);
   }
-  const rawArgs = params.arguments;
-  if (
-    rawArgs !== undefined &&
-    (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))
-  ) {
-    return toolError("Arguments must be an object.");
-  }
-  const args = (rawArgs ?? {}) as Record<string, unknown>;
   const query = typeof args.query === "string" ? args.query.trim() : "";
   if (!query) {
     return toolError("query is required and must be a non-empty string.");
@@ -162,31 +213,15 @@ class RpcError extends Error {
   }
 }
 
-async function handleRpcRequest(
+async function handleWebSearchRpcRequest(
   message: JsonRpcMessage,
   signal: AbortSignal,
 ): Promise<unknown> {
-  if (message.jsonrpc !== "2.0" || typeof message.method !== "string") {
-    throw new RpcError(-32600, "Invalid Request");
-  }
-  const method = message.method;
-  const params =
-    message.params &&
-    typeof message.params === "object" &&
-    !Array.isArray(message.params)
-      ? (message.params as Record<string, unknown>)
-      : {};
+  const { method, params } = parseRpcEnvelope(message);
 
   if (method === "initialize") {
-    const requested =
-      typeof params.protocolVersion === "string"
-        ? params.protocolVersion
-        : FALLBACK_PROTOCOL_VERSION;
-    const protocolVersion = PROTOCOL_VERSIONS.has(requested)
-      ? requested
-      : FALLBACK_PROTOCOL_VERSION;
     return {
-      protocolVersion,
+      protocolVersion: negotiateProtocolVersion(params),
       capabilities: {
         tools: { listChanged: false },
       },
@@ -251,97 +286,471 @@ async function handleRpcRequest(
   throw new RpcError(-32601, `Method not found: ${method}`);
 }
 
-const MCP_POST_PATHS = [
+const MEMORY_TOOLS = [
+  {
+    name: "memory_list",
+    title: "List memories and instructions",
+    description:
+      "Return the authenticated user's custom instructions, saved memories, revision, and last update timestamp.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "memory_search",
+    title: "Search memories",
+    description:
+      "Filter the authenticated user's saved memories by case-insensitive substring match.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "Case-insensitive substring to search for in memories",
+        },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "memory_add",
+    title: "Add memories",
+    description:
+      "Append one or more memories to the authenticated user's sync profile.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: {
+          type: "string",
+          description: "Single memory entry to add",
+        },
+        memories: {
+          type: "array",
+          items: { type: "string" },
+          description: "List of memory entries to add",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "memory_delete",
+    title: "Delete memories",
+    description:
+      "Remove saved memories matching the given text(s) (case-insensitive exact match).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: {
+          type: "string",
+          description: "Single memory entry to remove",
+        },
+        memories: {
+          type: "array",
+          items: { type: "string" },
+          description: "List of memory entries to remove",
+        },
+      },
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "instructions_get",
+    title: "Get instructions",
+    description:
+      "Return the authenticated user's custom instructions and current profile revision.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
+    name: "instructions_set",
+    title: "Set instructions",
+    description:
+      "Update the authenticated user's custom instructions in their sync profile.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        instructions: {
+          type: "string",
+          description: "New custom instructions text",
+        },
+      },
+      required: ["instructions"],
+      additionalProperties: false,
+    },
+    annotations: {
+      readOnlyHint: false,
+      openWorldHint: false,
+    },
+  },
+] as const;
+
+interface MemoryMcpAuth {
+  userId: string;
+  canWrite: boolean;
+  rateKey: string;
+  rpm: number;
+}
+
+async function resolveMemoryMcpAuth(c: Context): Promise<MemoryMcpAuth | null> {
+  const providerUser = await resolveProviderBearerUser(c);
+  if (providerUser) {
+    return {
+      userId: providerUser.user.id,
+      canWrite: providerUser.canWrite,
+      rateKey: providerUser.user.id,
+      rpm: 0,
+    };
+  }
+  const auth = await authenticate(c);
+  if (auth?.localUserId) {
+    return {
+      userId: auth.localUserId,
+      canWrite: auth.scope === "admin",
+      rateKey: auth.id,
+      rpm: auth.rpm ?? 0,
+    };
+  }
+  return null;
+}
+
+function handleMemoryToolCall(
+  params: Record<string, unknown>,
+  auth: MemoryMcpAuth,
+): unknown {
+  const parsed = parseToolCallParams(params);
+  if ("errorResult" in parsed) return parsed.errorResult;
+  const { name, args } = parsed;
+
+  try {
+    if (name === "memory_list") {
+      const profile = getUserSyncProfile(auth.userId);
+      return toolJson({
+        instructions: profile.instructions,
+        memories: profile.memories,
+        revision: profile.revision,
+        updated_at: profile.updated_at,
+      });
+    }
+
+    if (name === "memory_search") {
+      if (typeof args.query !== "string") {
+        return toolError("query is required and must be a string.");
+      }
+      const profile = getUserSyncProfile(auth.userId);
+      const q = args.query.trim().toLowerCase();
+      const matches = q
+        ? profile.memories.filter((entry) => entry.toLowerCase().includes(q))
+        : profile.memories;
+      return toolJson({
+        query: args.query,
+        matches,
+        total: matches.length,
+        revision: profile.revision,
+      });
+    }
+
+    if (name === "memory_add") {
+      if (!auth.canWrite) {
+        return toolError("account_sync write scope required");
+      }
+      const entries: unknown[] = [];
+      if (args.text !== undefined) {
+        if (typeof args.text !== "string") {
+          return toolError("text must be a string.");
+        }
+        entries.push(args.text);
+      }
+      if (args.memories !== undefined) {
+        if (!Array.isArray(args.memories)) {
+          return toolError("memories must be an array of strings.");
+        }
+        entries.push(...args.memories);
+      }
+      if (entries.length === 0) {
+        return toolError("Provide text or memories to add.");
+      }
+      const result = appendUserMemories(auth.userId, entries);
+      return toolJson({
+        added: result.added,
+        total: result.profile.memories.length,
+        revision: result.profile.revision,
+      });
+    }
+
+    if (name === "memory_delete") {
+      if (!auth.canWrite) {
+        return toolError("account_sync write scope required");
+      }
+      const targets: string[] = [];
+      if (args.text !== undefined) {
+        if (typeof args.text !== "string") {
+          return toolError("text must be a string.");
+        }
+        const trimmed = args.text.trim();
+        if (trimmed) targets.push(trimmed.toLowerCase());
+      }
+      if (args.memories !== undefined) {
+        if (!Array.isArray(args.memories)) {
+          return toolError("memories must be an array of strings.");
+        }
+        for (const item of args.memories) {
+          if (typeof item !== "string") {
+            return toolError("memories must be an array of strings.");
+          }
+          const trimmed = item.trim();
+          if (trimmed) targets.push(trimmed.toLowerCase());
+        }
+      }
+      if (targets.length === 0) {
+        return toolError("Provide text or memories to delete.");
+      }
+      const current = getUserSyncProfile(auth.userId);
+      const targetSet = new Set(targets);
+      const removed: string[] = [];
+      const remaining: string[] = [];
+      for (const entry of current.memories) {
+        if (targetSet.has(entry.trim().toLowerCase())) {
+          removed.push(entry);
+        } else {
+          remaining.push(entry);
+        }
+      }
+      if (removed.length === 0) {
+        return toolJson({
+          removed,
+          total: current.memories.length,
+          revision: current.revision,
+        });
+      }
+      const saved = saveUserSyncProfile(auth.userId, {
+        instructions: current.instructions,
+        connectors: current.connectors,
+        skills: current.skills,
+        memories: remaining,
+        auto_capture: current.auto_capture,
+      });
+      return toolJson({
+        removed,
+        total: saved.memories.length,
+        revision: saved.revision,
+      });
+    }
+
+    if (name === "instructions_get") {
+      const profile = getUserSyncProfile(auth.userId);
+      return toolJson({
+        instructions: profile.instructions,
+        revision: profile.revision,
+      });
+    }
+
+    if (name === "instructions_set") {
+      if (!auth.canWrite) {
+        return toolError("account_sync write scope required");
+      }
+      if (typeof args.instructions !== "string") {
+        return toolError("instructions is required and must be a string.");
+      }
+      const current = getUserSyncProfile(auth.userId);
+      if (args.instructions === current.instructions) {
+        return toolJson({
+          instructions: current.instructions,
+          revision: current.revision,
+        });
+      }
+      const saved = saveUserSyncProfile(auth.userId, {
+        instructions: args.instructions,
+        connectors: current.connectors,
+        skills: current.skills,
+        memories: current.memories,
+        auto_capture: current.auto_capture,
+      });
+      return toolJson({
+        instructions: saved.instructions,
+        revision: saved.revision,
+      });
+    }
+  } catch (error) {
+    if (error instanceof SyncProfileError) {
+      return toolError(error.message);
+    }
+    throw error;
+  }
+
+  throw new RpcError(-32602, `Unknown tool: ${name}`);
+}
+
+async function handleMemoryRpcRequest(
+  message: JsonRpcMessage,
+  auth: MemoryMcpAuth,
+): Promise<unknown> {
+  const { method, params } = parseRpcEnvelope(message);
+
+  if (method === "initialize") {
+    return {
+      protocolVersion: negotiateProtocolVersion(params),
+      capabilities: {
+        tools: { listChanged: false },
+      },
+      serverInfo: {
+        name: MEMORY_MCP_SERVER_NAME,
+        version: config.version,
+      },
+      instructions:
+        "Read and update your Relay account memories and custom instructions.",
+    };
+  }
+
+  if (method === "ping") return {};
+
+  if (method === "tools/list") {
+    return { tools: MEMORY_TOOLS };
+  }
+
+  if (method === "tools/call") {
+    return handleMemoryToolCall(params, auth);
+  }
+
+  throw new RpcError(-32601, `Method not found: ${method}`);
+}
+
+const WEB_SEARCH_MCP_PATHS = [
   WEB_SEARCH_MCP_PATH,
   `${WEB_SEARCH_MCP_PATH}/:token`,
 ] as const;
 
-async function resolveMcpAuth(c: any): Promise<{ id: string; rpm: number } | null> {
+async function resolveWebSearchMcpAuth(
+  c: Context,
+): Promise<{ rateKey: string; rpm: number } | null> {
   const pathToken = c.req.param("token") || "";
   if (pathToken) {
     const expected = getWebSearchMcpToken();
     if (expected && timingSafeEqualString(pathToken, expected)) {
-      return { id: "url-token", rpm: 0 };
+      return { rateKey: "url-token", rpm: 0 };
     }
   }
   const auth = await authenticate(c);
   if (!auth) return null;
-  return { id: auth.id, rpm: auth.rpm ?? 0 };
+  return { rateKey: auth.id, rpm: auth.rpm ?? 0 };
 }
 
-for (const path of MCP_POST_PATHS) {
-  mcp.post(path, async (c) => {
-    const auth = await resolveMcpAuth(c);
-    if (!auth) {
-      c.header("www-authenticate", 'Bearer realm="relay"');
-      return c.json(rpcError(null, -32001, "Unauthorized"), 401);
-    }
-    const rate = await checkRateLimitShared(
-      `mcp:web-search:${auth.id}`,
-      auth.rpm,
-    );
-    if (!rate.ok) {
-      c.header("retry-after", String(rate.retryAfter ?? 60));
-      return c.json(rpcError(null, -32029, "Rate limit exceeded"), 429);
-    }
+function registerMcpEndpoint<TAuth extends { rateKey: string; rpm: number }>(
+  paths: readonly string[],
+  options: {
+    rateLimitPrefix: string;
+    resolveAuth: (c: Context) => Promise<TAuth | null>;
+    handleRequest: (
+      message: JsonRpcMessage,
+      c: Context,
+      auth: TAuth,
+    ) => Promise<unknown>;
+  },
+): void {
+  for (const path of paths) {
+    mcp.post(path, async (c) => {
+      c.header("cache-control", "no-store");
+      const auth = await options.resolveAuth(c);
+      if (!auth) {
+        c.header("www-authenticate", 'Bearer realm="relay"');
+        return c.json(rpcError(null, -32001, "Unauthorized"), 401);
+      }
+      const rate = await checkRateLimitShared(
+        `${options.rateLimitPrefix}:${auth.rateKey}`,
+        auth.rpm,
+      );
+      if (!rate.ok) {
+        c.header("retry-after", String(rate.retryAfter ?? 60));
+        return c.json(rpcError(null, -32029, "Rate limit exceeded"), 429);
+      }
 
-    const text = await c.req.text().catch(() => "");
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      c.header("cache-control", "no-store");
-      return c.json(rpcError(null, -32700, "Parse error"), 400);
-    }
-    if (Array.isArray(parsed) || !parsed || typeof parsed !== "object") {
-      c.header("cache-control", "no-store");
-      return c.json(rpcError(null, -32600, "Invalid Request"), 400);
-    }
-    const message = parsed as JsonRpcMessage;
-    const hasId =
-      Object.prototype.hasOwnProperty.call(message, "id") &&
-      message.id !== undefined;
-    const id: JsonRpcId = hasId ? (message.id as JsonRpcId) : null;
-
-    // JSON-RPC notifications and responses are accepted with no body.
-    if (!hasId) {
-      c.header("cache-control", "no-store");
-      if (message.jsonrpc !== "2.0") {
+      const text = await c.req.text().catch(() => "");
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        return c.json(rpcError(null, -32700, "Parse error"), 400);
+      }
+      if (Array.isArray(parsed) || !parsed || typeof parsed !== "object") {
         return c.json(rpcError(null, -32600, "Invalid Request"), 400);
       }
-      if (typeof message.method !== "string") {
-        if (message.result !== undefined || message.error !== undefined) {
-          return c.body(null, 202);
+      const message = parsed as JsonRpcMessage;
+      const hasId =
+        Object.prototype.hasOwnProperty.call(message, "id") &&
+        message.id !== undefined;
+      const id: JsonRpcId = hasId ? (message.id as JsonRpcId) : null;
+
+      // JSON-RPC notifications and responses are accepted with no body.
+      if (!hasId) {
+        if (message.jsonrpc !== "2.0") {
+          return c.json(rpcError(null, -32600, "Invalid Request"), 400);
         }
-        return c.json(rpcError(null, -32600, "Invalid Request"), 400);
+        if (typeof message.method !== "string") {
+          if (message.result !== undefined || message.error !== undefined) {
+            return c.body(null, 202);
+          }
+          return c.json(rpcError(null, -32600, "Invalid Request"), 400);
+        }
+        return c.body(null, 202);
       }
-      return c.body(null, 202);
-    }
 
-    try {
-      const result = await handleRpcRequest(message, c.req.raw.signal);
-      c.header("cache-control", "no-store");
-      return c.json(rpcResult(id, result));
-    } catch (error) {
-      c.header("cache-control", "no-store");
-      if (error instanceof RpcError) {
-        return c.json(rpcError(id, error.code, error.message), 200);
+      try {
+        const result = await options.handleRequest(message, c, auth);
+        return c.json(rpcResult(id, result));
+      } catch (error) {
+        if (error instanceof RpcError) {
+          return c.json(rpcError(id, error.code, error.message), 200);
+        }
+        throw error;
       }
-      throw error;
-    }
-  });
+    });
 
-  mcp.get(path, () =>
-    new Response("Method Not Allowed", {
-      status: 405,
-      headers: { allow: "POST" },
-    }),
-  );
+    const methodNotAllowed = () =>
+      new Response("Method Not Allowed", {
+        status: 405,
+        headers: { allow: "POST", "cache-control": "no-store" },
+      });
 
-  mcp.delete(path, () =>
-    new Response("Method Not Allowed", {
-      status: 405,
-      headers: { allow: "POST" },
-    }),
-  );
+    mcp.get(path, methodNotAllowed);
+    mcp.delete(path, methodNotAllowed);
+  }
 }
+
+registerMcpEndpoint(WEB_SEARCH_MCP_PATHS, {
+  rateLimitPrefix: "mcp:web-search",
+  resolveAuth: resolveWebSearchMcpAuth,
+  handleRequest: (message, c) =>
+    handleWebSearchRpcRequest(message, c.req.raw.signal),
+});
+
+registerMcpEndpoint([MEMORY_MCP_PATH], {
+  rateLimitPrefix: "mcp:memory",
+  resolveAuth: resolveMemoryMcpAuth,
+  handleRequest: (message, _c, auth) => handleMemoryRpcRequest(message, auth),
+});
