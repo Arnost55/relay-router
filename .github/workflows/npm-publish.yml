@@ -4,14 +4,22 @@ name: Publish npm
 # No NPM_TOKEN / NODE_AUTH_TOKEN is set: the npm CLI exchanges the GitHub OIDC
 # token for a short-lived publish credential.
 #
-# One-time npm-side setup (npmjs.com -> @arnost55/relay-router -> Settings ->
-# Trusted publishing -> GitHub Actions):
+# Publishes TWO packages from this repository:
+#   1. @arnost55/relay-router           (root package.json)
+#   2. relay-apply-desktop-config       (scripts/package.json, standalone applier CLI)
+#
+# One-time npm-side setup — required on BOTH packages (npmjs.com -> package ->
+# Settings -> Trusted publishing -> GitHub Actions):
 #   Organization/user: Arnost55
 #   Repository:        relay-router
 #   Workflow filename: npm-publish.yml   (filename only, exact case + .yml)
 #   Environment:       (leave blank)
 # and enable direct "npm publish" (configs created after 2026-09-03 default to
 # stage-only). The first successful OIDC publish must happen within 2 days.
+#
+# Both steps are idempotent: if the package version is already on npm they
+# skip instead of failing, so re-running a release or dispatching a workflow
+# for an existing commit stays green.
 on:
   push:
     tags:
@@ -54,7 +62,14 @@ jobs:
       # typechecks, lints, tests and smoke-builds the tagged commit. The `files`
       # allowlist in package.json controls the tarball contents.
       - name: Publish to npm (OIDC trusted publishing)
-        run: npm publish --access public
+        run: |
+          NAME=$(node -p "require('./package.json').name")
+          VERSION=$(node -p "require('./package.json').version")
+          if npm view "${NAME}@${VERSION}" version >/dev/null 2>&1; then
+            echo "${NAME}@${VERSION} is already published; skipping."
+            exit 0
+          fi
+          npm publish --access public
 
   publish-applier:
     name: Publish desktop installer to npm
@@ -86,9 +101,21 @@ jobs:
       # permissions) is exchanged per package by the npm CLI.
       - name: Publish installer package (OIDC trusted publishing)
         working-directory: scripts
+        env:
+          CHECKOUT_REF: ${{ inputs.ref || github.ref }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF_NAME#v}"
+          # Accept both `refs/tags/v1.2.3` (tag push) and a bare `v1.2.3`
+          # (workflow_dispatch input naming the tag).
+          if [[ "$CHECKOUT_REF" == refs/tags/v* ]]; then
+            TAG="${CHECKOUT_REF#refs/tags/v}"
             npm version "$TAG" --no-git-tag-version --allow-same-version
+          elif [[ "$CHECKOUT_REF" == v* ]]; then
+            TAG="${CHECKOUT_REF#v}"
+            npm version "$TAG" --no-git-tag-version --allow-same-version
+          fi
+          VERSION=$(node -p "require('./package.json').version")
+          if npm view "relay-apply-desktop-config@${VERSION}" version >/dev/null 2>&1; then
+            echo "relay-apply-desktop-config@${VERSION} is already published; skipping."
+            exit 0
           fi
           npm publish --access public

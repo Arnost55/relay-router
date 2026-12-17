@@ -28,6 +28,11 @@ All notable changes to Relay are documented here. Format loosely follows
   (details stay in server logs; the request id is returned for correlation).
 - `/metrics` token check and master/key comparisons use one shared
   constant-time comparison helper.
+- npm release workflow now publishes the standalone `relay-apply-desktop-config`
+  package alongside `@arnost55/relay-router` on every `v*` tag, stamps the
+  applier version from the checked-out tag (including `workflow_dispatch` with
+  a tag ref), and skips packages whose version is already on npm so re-running
+  a release stays green.
 
 ### Removed
 - Dead exports: `estimateOutputTokens`, `dbDialect`, `encryptionAvailable`,
