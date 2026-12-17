@@ -806,12 +806,12 @@
               <label class="switch"><input id="claude-mode" type="checkbox" aria-label="Expose Claude-compatible model IDs"><span class="slider"></span></label>
               <span class="muted" style="font-size:13px">Expose Claude-compatible model IDs (rename)</span>
             </div>
-            <div class="inline-flex" style="margin-top:12px;gap:16px;flex-wrap:wrap" role="radiogroup" aria-label="Claude exposure scope">
+            <div class="inline-flex hidden" id="claude-scope-row" style="margin-top:12px;gap:16px;flex-wrap:wrap" role="radiogroup" aria-label="Claude exposure scope">
               <label class="inline-flex muted" style="font-size:13px"><input type="radio" name="claude-scope" value="all"> All discovered models</label>
               <label class="inline-flex muted" style="font-size:13px"><input type="radio" name="claude-scope" value="selected"> Only models visible in /v1/models</label>
             </div>
             <p class="muted" style="font-size:12px;margin:10px 0 0">When on, non-Claude models are listed as brand-free <span class="mono">claude-&lt;tier&gt;--&lt;hash&gt;</span> IDs (e.g. <span class="mono">claude-sonnet--539581ed</span>) so Claude Desktop/Code’s validator accepts them. Real Claude IDs stay unchanged; original slugs stay routable.</p>
-            <div class="field" style="margin-top:12px;max-width:260px">
+            <div class="field hidden" id="claude-tier-field" style="margin-top:12px;max-width:260px">
               <label for="claude-tier">Family tier for aliases</label>
               <select id="claude-tier">
                 <option value="none">none (no tier routing)</option>
@@ -906,31 +906,34 @@
                 <input id="ws-max-uses" type="number" min="1" max="20" step="1" placeholder="5" />
               </div>
               <div class="field">
-                <label for="ws-searxng-url">SearXNG URL</label>
-                <input id="ws-searxng-url" type="url" placeholder="https://searxng.example.com" autocomplete="off" />
-              </div>
-              <div class="field">
                 <label for="ws-cache-ttl">Cache TTL (seconds, 0 disables)</label>
                 <input id="ws-cache-ttl" type="number" min="0" step="1" placeholder="300" />
               </div>
-              <div class="field">
-                <label for="ws-endpoint">Custom endpoint</label>
-                <input id="ws-endpoint" type="url" placeholder="https://search.example.com/search" autocomplete="off" />
+              <div class="field hidden" id="ws-field-searxng">
+                <label for="ws-searxng-url">SearXNG URL</label>
+                <input id="ws-searxng-url" type="url" placeholder="https://searxng.example.com" autocomplete="off" />
               </div>
-              <div class="field">
-                <label for="ws-api-key">Custom endpoint API key</label>
-                <input id="ws-api-key" type="password" placeholder="leave blank to keep" autocomplete="new-password" />
-              </div>
-              <div class="field">
+              <div class="field hidden" id="ws-field-brave">
                 <label for="ws-brave-key">Brave API key</label>
                 <input id="ws-brave-key" type="password" placeholder="leave blank to keep" autocomplete="new-password" />
               </div>
-              <div class="field">
+              <div class="field hidden" id="ws-field-tavily">
                 <label for="ws-tavily-key">Tavily API key</label>
                 <input id="ws-tavily-key" type="password" placeholder="leave blank to keep" autocomplete="new-password" />
               </div>
+              <div class="grid-2 hidden" id="ws-field-custom" style="grid-column:1/-1">
+                <div class="field">
+                  <label for="ws-endpoint">Custom endpoint</label>
+                  <input id="ws-endpoint" type="url" placeholder="https://search.example.com/search" autocomplete="off" />
+                </div>
+                <div class="field">
+                  <label for="ws-api-key">Custom endpoint API key</label>
+                  <input id="ws-api-key" type="password" placeholder="leave blank to keep" autocomplete="new-password" />
+                </div>
+              </div>
             </div>
-            <p class="muted" style="font-size:11px;margin:10px 0 0">Custom endpoint receives <span class="mono">POST {"query","max_results"}</span> and returns an array, <span class="mono">{"results":[]}</span>, or <span class="mono">{"web":{"results":[]}}</span>. <span class="mono">auto</span> precedence: custom endpoint → SearXNG → Brave → Tavily → builtin.</p>
+            <p class="muted hidden" id="ws-custom-help" style="font-size:11px;margin:10px 0 0">Custom endpoint receives <span class="mono">POST {"query","max_results"}</span> and returns an array, <span class="mono">{"results":[]}</span>, or <span class="mono">{"web":{"results":[]}}</span>.</p>
+            <p class="muted" id="ws-auto-help" style="font-size:11px;margin:10px 0 0"><span class="mono">auto</span> precedence: custom endpoint → SearXNG → Brave → Tavily → builtin.</p>
             <div class="error-text" id="ws-error" role="alert" aria-live="polite" style="margin-top:6px"></div>
             <div class="inline-flex" style="margin-top:10px;gap:10px;flex-wrap:wrap;align-items:center">
               <button class="btn sm" id="ws-save">Save web search</button>
@@ -1487,7 +1490,7 @@
               <div class="member-grid" id="rp-groups"><span class="faint" style="font-size:12px">Loading groups…</span></div>
             </div>
             <div class="check-row"><label class="inline-flex" style="font-size:13px;gap:8px"><input id="rp-allow-waitlist" type="checkbox" /> Allow public waitlist signups</label></div>
-            <div class="check-row"><label class="inline-flex" style="font-size:13px;gap:8px"><input id="rp-auto-approve" type="checkbox" /> Auto-approve waitlist entries</label></div>
+            <div class="check-row hidden" id="rp-auto-approve-row"><label class="inline-flex" style="font-size:13px;gap:8px"><input id="rp-auto-approve" type="checkbox" /> Auto-approve waitlist entries</label></div>
             <div class="error-text" id="rp-error" role="alert" aria-live="polite"></div>
             <div class="inline-flex" style="margin-top:6px;gap:10px;align-items:center;flex-wrap:wrap">
               <button class="btn primary sm" id="rp-save" type="submit">Save registration policy</button>
@@ -3676,6 +3679,35 @@ function renderLineChart(points) {
    ========================================================================= */
 let chain = [];
 
+function syncClaudeExposureFields() {
+  const on = $('#claude-mode').checked;
+  $$('input[name="claude-scope"]').forEach((radio) => { radio.disabled = !on; });
+  const scopeRow = $('#claude-scope-row');
+  if (scopeRow) scopeRow.classList.toggle('hidden', !on);
+  const tierField = $('#claude-tier-field');
+  if (tierField) tierField.classList.toggle('hidden', !on);
+}
+
+function syncWebSearchFields() {
+  const provider = $('#ws-provider').value;
+  const setHidden = (id, hidden) => {
+    const el = document.getElementById(id);
+    if (el) el.classList.toggle('hidden', hidden);
+  };
+  setHidden('ws-field-searxng', provider !== 'searxng');
+  setHidden('ws-field-brave', provider !== 'brave');
+  setHidden('ws-field-tavily', provider !== 'tavily');
+  setHidden('ws-field-custom', provider !== 'custom');
+  setHidden('ws-custom-help', provider !== 'custom');
+  setHidden('ws-auto-help', provider !== 'auto');
+}
+
+function syncRegistrationPolicyFields() {
+  const allowW = document.getElementById('rp-allow-waitlist');
+  const autoRow = document.getElementById('rp-auto-approve-row');
+  if (autoRow) autoRow.classList.toggle('hidden', !(allowW && allowW.checked));
+}
+
 async function loadSettings() {
   void loadModelMap();
   try {
@@ -3705,9 +3737,9 @@ async function loadSettings() {
     $('#claude-mode').checked = exposure !== 'off';
     $$('input[name="claude-scope"]').forEach((radio) => {
       radio.checked = radio.value === (exposure === 'all' ? 'all' : 'selected');
-      radio.disabled = exposure === 'off';
     });
     $('#claude-tier').value = settings.claude_alias_tier || 'none';
+    syncClaudeExposureFields();
 
     const oidc = settings.oidc || {};
     $('#oidc-issuer').value = oidc.issuer || '';
@@ -3731,6 +3763,7 @@ async function loadSettings() {
     $('#ws-api-key').placeholder = ws.hasApiKey ? 'configured — leave blank to keep' : 'optional';
     $('#ws-brave-key').placeholder = ws.hasBraveApiKey ? 'configured — leave blank to keep' : 'optional';
     $('#ws-tavily-key').placeholder = ws.hasTavilyApiKey ? 'configured — leave blank to keep' : 'optional';
+    syncWebSearchFields();
 
     try {
       const audit = await api('/admin/audit?limit=15');
@@ -3888,10 +3921,8 @@ $('#dc-download').addEventListener('click', () => {
   toast('Downloaded relay-desktop-bundle.txt');
 });
 
-$('#claude-mode').addEventListener('change', () => {
-  const on = $('#claude-mode').checked;
-  $$('input[name="claude-scope"]').forEach((radio) => { radio.disabled = !on; });
-});
+$('#claude-mode').addEventListener('change', syncClaudeExposureFields);
+$('#ws-provider').addEventListener('change', syncWebSearchFields);
 
 $('#claude-save').addEventListener('click', () => withBusy($('#claude-save'), async () => {
   const on = $('#claude-mode').checked;
@@ -5667,6 +5698,7 @@ function fillRegistrationPolicyForm(policy) {
   if (allowW) allowW.checked = p.allow_public_waitlist !== false;
   const autoA = document.getElementById('rp-auto-approve');
   if (autoA) autoA.checked = !!p.auto_approve_waitlist;
+  syncRegistrationPolicyFields();
 }
 function syncPolicyDependentInputs() {
   const roleSel = document.getElementById('rp-default-role');
@@ -6492,6 +6524,8 @@ function bindIdentityActions() {
   if (search) search.addEventListener('input', () => renderUsersTable());
   const waitFilter = document.getElementById('identity-waitlist-filter');
   if (waitFilter) waitFilter.addEventListener('change', () => loadIdentityWaitlist());
+  const allowWait = document.getElementById('rp-allow-waitlist');
+  if (allowWait) allowWait.addEventListener('change', syncRegistrationPolicyFields);
 
   const dismiss = (calloutId, btnId, inputIds) => {
     const btn = document.getElementById(btnId);
