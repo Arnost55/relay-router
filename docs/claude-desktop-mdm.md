@@ -187,8 +187,11 @@ Desktop runs RFC 8628 against Relay:
    use the public origin.
 
 Do not set `inferenceGatewayAuthScheme` for this kind: interactive sign-in
-always uses Bearer. Device state is in memory (single instance). Restarting
-Relay cancels pending logins; issued keys persist in SQLite until revoked.
+always uses Bearer. Device-flow state (pending authorizations, refresh tokens,
+families, reuse records, and issued-key tracking) is persisted in the database
+(SQLite or PostgreSQL), so pending logins survive restarts and refresh tokens
+keep working until the 30-day family lifetime expires or a token is revoked.
+Device-flow issued access keys also persist until revoked.
 
 ## Session and model settings
 

@@ -1,3 +1,4 @@
+import { db } from "./db";
 import { createApiKey, resolveApiKey, revokeApiKey } from "./keys";
 import { resolveOidcAccess } from "./policies";
 
@@ -51,6 +52,46 @@ interface FamilyRecord {
   expiresAt: number;
 }
 
+interface DeviceRow {
+  token_hash: string;
+  user_code: string;
+  user_code_norm: string;
+  client_id: string;
+  scope: string;
+  status: "pending" | "approved" | "denied";
+  expires_at: string;
+  interval_sec: number;
+  last_polled_at: string | null;
+  grant_json: string | null;
+}
+
+interface RefreshRow {
+  token_hash: string;
+  grant_json: string;
+  key_id: string;
+  family_id: string;
+  expires_at: string;
+  granted_at: string;
+}
+
+interface FamilyRow {
+  family_id: string;
+  key_ids: string;
+  expires_at: string;
+}
+
+interface ConsumedRow {
+  token_hash: string;
+  family_id: string;
+  key_id: string;
+  expires_at: string;
+}
+
+interface IssuedKeyRow {
+  key_id: string;
+  expires_at: string;
+}
+
 const DEVICE_TTL_MS = 10 * 60 * 1000;
 const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** Absolute lifetime of a refresh family, regardless of rotations. */
@@ -61,16 +102,97 @@ const MAX_DEVICES = 10_000;
 const MAX_REFRESHES = 10_000;
 const MAX_FAMILIES = 10_000;
 const MAX_CONSUMED_REFRESHES = 20_000;
-const CLEANUP_INTERVAL_MS = 30_000;
 const USER_CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ23456789";
 
-const devices = new Map<string, DeviceRecord>();
-const userCodes = new Map<string, string>();
-const refreshes = new Map<string, RefreshRecord>();
-const issuedKeyIds = new Map<string, number>();
-const families = new Map<string, FamilyRecord>();
-const consumedRefreshes = new Map<string, ConsumedRefresh>();
-let lastCleanup = 0;
+const SCHEMA_SQLITE = `
+CREATE TABLE IF NOT EXISTS device_flow_devices (
+  token_hash TEXT PRIMARY KEY,
+  user_code TEXT NOT NULL,
+  user_code_norm TEXT NOT NULL UNIQUE,
+  client_id TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  expires_at TEXT NOT NULL,
+  interval_sec INTEGER NOT NULL DEFAULT 5,
+  last_polled_at TEXT,
+  grant_json TEXT
+);
+CREATE TABLE IF NOT EXISTS device_flow_refreshes (
+  token_hash TEXT PRIMARY KEY,
+  grant_json TEXT NOT NULL,
+  key_id TEXT NOT NULL,
+  family_id TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  granted_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS device_flow_families (
+  family_id TEXT PRIMARY KEY,
+  key_ids TEXT NOT NULL DEFAULT '[]',
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS device_flow_consumed_refreshes (
+  token_hash TEXT PRIMARY KEY,
+  family_id TEXT NOT NULL,
+  key_id TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS device_flow_issued_keys (
+  key_id TEXT PRIMARY KEY,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_dff_devices_expires ON device_flow_devices(expires_at);
+CREATE INDEX IF NOT EXISTS idx_dff_refreshes_expires ON device_flow_refreshes(expires_at);
+CREATE INDEX IF NOT EXISTS idx_dff_refreshes_family ON device_flow_refreshes(family_id);
+CREATE INDEX IF NOT EXISTS idx_dff_families_expires ON device_flow_families(expires_at);
+CREATE INDEX IF NOT EXISTS idx_dff_consumed_expires ON device_flow_consumed_refreshes(expires_at);
+CREATE INDEX IF NOT EXISTS idx_dff_issued_expires ON device_flow_issued_keys(expires_at);
+`;
+
+const SCHEMA_POSTGRES = `
+CREATE TABLE IF NOT EXISTS device_flow_devices (
+  token_hash TEXT PRIMARY KEY,
+  user_code TEXT NOT NULL,
+  user_code_norm TEXT NOT NULL UNIQUE,
+  client_id TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  expires_at TEXT NOT NULL,
+  interval_sec INTEGER NOT NULL DEFAULT 5,
+  last_polled_at TEXT,
+  grant_json TEXT
+);
+CREATE TABLE IF NOT EXISTS device_flow_refreshes (
+  token_hash TEXT PRIMARY KEY,
+  grant_json TEXT NOT NULL,
+  key_id TEXT NOT NULL,
+  family_id TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  granted_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS device_flow_families (
+  family_id TEXT PRIMARY KEY,
+  key_ids TEXT NOT NULL DEFAULT '[]',
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS device_flow_consumed_refreshes (
+  token_hash TEXT PRIMARY KEY,
+  family_id TEXT NOT NULL,
+  key_id TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS device_flow_issued_keys (
+  key_id TEXT PRIMARY KEY,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_dff_devices_expires ON device_flow_devices(expires_at);
+CREATE INDEX IF NOT EXISTS idx_dff_refreshes_expires ON device_flow_refreshes(expires_at);
+CREATE INDEX IF NOT EXISTS idx_dff_refreshes_family ON device_flow_refreshes(family_id);
+CREATE INDEX IF NOT EXISTS idx_dff_families_expires ON device_flow_families(expires_at);
+CREATE INDEX IF NOT EXISTS idx_dff_consumed_expires ON device_flow_consumed_refreshes(expires_at);
+CREATE INDEX IF NOT EXISTS idx_dff_issued_expires ON device_flow_issued_keys(expires_at);
+`;
+
+db.exec((db as any).dialect === "postgres" ? SCHEMA_POSTGRES : SCHEMA_SQLITE);
 
 export class DeviceFlowError extends Error {
   code: string;
@@ -101,6 +223,40 @@ function normalizeUserCode(code: string): string {
   return code.toUpperCase().replace(/[^A-Z0-9]/g, "");
 }
 
+function iso(ms: number): string {
+  return new Date(ms).toISOString();
+}
+
+function msOf(value: string | null | undefined): number {
+  if (!value) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function parseGrant(raw: string | null): DeviceGrant | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as DeviceGrant)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseKeyIds(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 function generateUserCode(): string {
   const alphabet = USER_CODE_ALPHABET;
   const length = alphabet.length;
@@ -120,72 +276,69 @@ function generateUserCode(): string {
   return `${raw.slice(0, 4)}-${raw.slice(4)}`;
 }
 
+function userCodeTaken(normalized: string): boolean {
+  return !!db
+    .query<{ token_hash: string }, [string]>(
+      "SELECT token_hash FROM device_flow_devices WHERE user_code_norm = ? LIMIT 1",
+    )
+    .get(normalized);
+}
+
+function countRows(table: string): number {
+  const row = db
+    .query<{ count: number | string }, []>(`SELECT COUNT(*) AS count FROM ${table}`)
+    .get();
+  return Number(row?.count ?? 0);
+}
+
+function deleteOldestRows(
+  table: string,
+  keyColumn: string,
+  count: number,
+  pendingOnly = false,
+): void {
+  if (count <= 0) return;
+  const where = pendingOnly ? "WHERE status = 'pending'" : "";
+  db.run(
+    `DELETE FROM ${table} WHERE ${keyColumn} IN (SELECT ${keyColumn} FROM ${table} ${where} ORDER BY expires_at ASC LIMIT ?)`,
+    [count],
+  );
+}
+
+function enforceMaxRows(
+  table: string,
+  keyColumn: string,
+  max: number,
+  pendingPreference = false,
+): void {
+  let excess = countRows(table) - max;
+  if (excess <= 0) return;
+  if (pendingPreference) {
+    deleteOldestRows(table, keyColumn, excess, true);
+    excess = countRows(table) - max;
+  }
+  if (excess > 0) deleteOldestRows(table, keyColumn, excess);
+}
+
 function cleanup(): void {
-  const now = Date.now();
-  if (
-    now - lastCleanup < CLEANUP_INTERVAL_MS &&
-    devices.size <= MAX_DEVICES &&
-    refreshes.size <= MAX_REFRESHES &&
-    families.size <= MAX_FAMILIES &&
-    consumedRefreshes.size <= MAX_CONSUMED_REFRESHES
-  ) {
-    return;
-  }
-  lastCleanup = now;
-  // Insertion order matches expiry order because TTLs are constant.
-  for (const [hash, record] of devices) {
-    if (record.expiresAt > now) break;
-    devices.delete(hash);
-    userCodes.delete(normalizeUserCode(record.userCode));
-  }
-  for (const [hash, record] of refreshes) {
-    if (record.expiresAt > now) break;
-    refreshes.delete(hash);
-  }
-  for (const [hash, record] of consumedRefreshes) {
-    if (record.expiresAt > now) break;
-    consumedRefreshes.delete(hash);
-  }
-  for (const [familyId, family] of families) {
-    if (family.expiresAt > now) break;
-    families.delete(familyId);
-  }
-  for (const [id, expiresAt] of issuedKeyIds) {
-    if (expiresAt > now) break;
-    issuedKeyIds.delete(id);
-  }
+  const nowIso = iso(Date.now());
+  db.run("DELETE FROM device_flow_devices WHERE expires_at <= ?", [nowIso]);
+  db.run("DELETE FROM device_flow_refreshes WHERE expires_at <= ?", [nowIso]);
+  db.run("DELETE FROM device_flow_consumed_refreshes WHERE expires_at <= ?", [
+    nowIso,
+  ]);
+  db.run("DELETE FROM device_flow_families WHERE expires_at <= ?", [nowIso]);
+  db.run("DELETE FROM device_flow_issued_keys WHERE expires_at <= ?", [nowIso]);
   // Prefer evicting pending requests; approved-but-uncollected records are
   // worth keeping since the client is about to redeem them.
-  if (devices.size > MAX_DEVICES) {
-    for (const [hash, record] of devices) {
-      if (devices.size <= MAX_DEVICES) break;
-      if (record.status !== "pending") continue;
-      userCodes.delete(normalizeUserCode(record.userCode));
-      devices.delete(hash);
-    }
-  }
-  while (devices.size > MAX_DEVICES) {
-    const first = devices.keys().next().value;
-    if (first === undefined) break;
-    const record = devices.get(first);
-    if (record) userCodes.delete(normalizeUserCode(record.userCode));
-    devices.delete(first);
-  }
-  while (refreshes.size > MAX_REFRESHES) {
-    const first = refreshes.keys().next().value;
-    if (first === undefined) break;
-    refreshes.delete(first);
-  }
-  while (consumedRefreshes.size > MAX_CONSUMED_REFRESHES) {
-    const first = consumedRefreshes.keys().next().value;
-    if (first === undefined) break;
-    consumedRefreshes.delete(first);
-  }
-  while (families.size > MAX_FAMILIES) {
-    const first = families.keys().next().value;
-    if (first === undefined) break;
-    families.delete(first);
-  }
+  enforceMaxRows("device_flow_devices", "token_hash", MAX_DEVICES, true);
+  enforceMaxRows("device_flow_refreshes", "token_hash", MAX_REFRESHES);
+  enforceMaxRows(
+    "device_flow_consumed_refreshes",
+    "token_hash",
+    MAX_CONSUMED_REFRESHES,
+  );
+  enforceMaxRows("device_flow_families", "family_id", MAX_FAMILIES);
 }
 
 export interface DeviceAuthorizationResponse {
@@ -208,22 +361,26 @@ export function startDeviceAuthorization(input: {
 
   let userCode = generateUserCode();
   let attempts = 0;
-  while (userCodes.has(normalizeUserCode(userCode)) && attempts < 10) {
+  while (userCodeTaken(normalizeUserCode(userCode)) && attempts < 10) {
     userCode = generateUserCode();
     attempts++;
   }
 
-  const record: DeviceRecord = {
-    userCode,
-    clientId: input.clientId || "",
-    scope: input.scope || "",
-    status: "pending",
-    expiresAt: Date.now() + DEVICE_TTL_MS,
-    interval: DEFAULT_INTERVAL,
-    lastPolledAt: 0,
-  };
-  devices.set(deviceHash, record);
-  userCodes.set(normalizeUserCode(userCode), deviceHash);
+  const now = Date.now();
+  db.run(
+    `INSERT INTO device_flow_devices
+       (token_hash, user_code, user_code_norm, client_id, scope, status, expires_at, interval_sec, last_polled_at, grant_json)
+     VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, NULL, NULL)`,
+    [
+      deviceHash,
+      userCode,
+      normalizeUserCode(userCode),
+      input.clientId || "",
+      input.scope || "",
+      iso(now + DEVICE_TTL_MS),
+      DEFAULT_INTERVAL,
+    ],
+  );
 
   const verificationUri = input.verificationUri;
   const separator = verificationUri.includes("?") ? "&" : "?";
@@ -247,44 +404,56 @@ export interface PendingDeviceInfo {
 
 export function getDeviceInfoByUserCode(userCode: string): PendingDeviceInfo | null {
   cleanup();
-  const hash = userCodes.get(normalizeUserCode(userCode));
-  if (!hash) return null;
-  const record = devices.get(hash);
-  if (!record) return null;
+  const row = db
+    .query<DeviceRow, [string]>(
+      "SELECT * FROM device_flow_devices WHERE user_code_norm = ? LIMIT 1",
+    )
+    .get(normalizeUserCode(userCode));
+  if (!row) return null;
   return {
-    userCode: record.userCode,
-    clientId: record.clientId,
-    scope: record.scope,
-    status: record.status,
-    expiresIn: Math.max(0, Math.floor((record.expiresAt - Date.now()) / 1000)),
+    userCode: row.user_code,
+    clientId: row.client_id,
+    scope: row.scope,
+    status: row.status,
+    expiresIn: Math.max(0, Math.floor((msOf(row.expires_at) - Date.now()) / 1000)),
   };
 }
 
 export function approveDevice(userCode: string, grant: DeviceGrant): void {
   cleanup();
-  const hash = userCodes.get(normalizeUserCode(userCode));
-  const record = hash ? devices.get(hash) : undefined;
-  if (!record) throw new DeviceFlowError("expired_token", "unknown or expired user code");
-  if (record.expiresAt <= Date.now()) {
+  const row = db
+    .query<DeviceRow, [string]>(
+      "SELECT * FROM device_flow_devices WHERE user_code_norm = ? LIMIT 1",
+    )
+    .get(normalizeUserCode(userCode));
+  if (!row) throw new DeviceFlowError("expired_token", "unknown or expired user code");
+  if (msOf(row.expires_at) <= Date.now()) {
     throw new DeviceFlowError("expired_token", "user code expired");
   }
-  record.status = "approved";
-  record.grant = grant;
+  db.run(
+    "UPDATE device_flow_devices SET status = 'approved', grant_json = ? WHERE token_hash = ?",
+    [JSON.stringify(grant), row.token_hash],
+  );
 }
 
 export function denyDevice(userCode: string): void {
   cleanup();
-  const hash = userCodes.get(normalizeUserCode(userCode));
-  const record = hash ? devices.get(hash) : undefined;
-  if (!record) throw new DeviceFlowError("expired_token", "unknown or expired user code");
-  if (record.expiresAt <= Date.now()) {
+  const row = db
+    .query<DeviceRow, [string]>(
+      "SELECT * FROM device_flow_devices WHERE user_code_norm = ? LIMIT 1",
+    )
+    .get(normalizeUserCode(userCode));
+  if (!row) throw new DeviceFlowError("expired_token", "unknown or expired user code");
+  if (msOf(row.expires_at) <= Date.now()) {
     throw new DeviceFlowError("expired_token", "user code expired");
   }
-  if (record.status === "approved") {
+  if (row.status === "approved") {
     throw new DeviceFlowError("invalid_grant", "device request already approved");
   }
-  record.status = "denied";
-  record.grant = undefined;
+  db.run(
+    "UPDATE device_flow_devices SET status = 'denied', grant_json = NULL WHERE token_hash = ?",
+    [row.token_hash],
+  );
 }
 
 interface TokenPayload {
@@ -313,25 +482,45 @@ function issueTokens(
   });
 
   const familyId = existingFamilyId ?? randomToken(16);
-  let family = families.get(familyId);
+  const familyExpiresAt = grantedAt + REFRESH_FAMILY_LIFETIME_MS;
+  const family = db
+    .query<FamilyRow, [string]>(
+      "SELECT * FROM device_flow_families WHERE family_id = ?",
+    )
+    .get(familyId);
   if (!family) {
-    family = {
-      keyIds: new Set<string>(),
-      expiresAt: grantedAt + REFRESH_FAMILY_LIFETIME_MS,
-    };
-    families.set(familyId, family);
+    db.run(
+      "INSERT INTO device_flow_families (family_id, key_ids, expires_at) VALUES (?, ?, ?)",
+      [familyId, JSON.stringify([key.id]), iso(familyExpiresAt)],
+    );
+  } else {
+    const keyIds = parseKeyIds(family.key_ids);
+    if (!keyIds.includes(key.id)) keyIds.push(key.id);
+    db.run(
+      "UPDATE device_flow_families SET key_ids = ?, expires_at = ? WHERE family_id = ?",
+      [JSON.stringify(keyIds), iso(familyExpiresAt), familyId],
+    );
   }
-  family.keyIds.add(key.id);
 
-  issuedKeyIds.set(key.id, now + TOKEN_TTL_SECONDS * 1000);
+  db.run(
+    "INSERT INTO device_flow_issued_keys (key_id, expires_at) VALUES (?, ?)",
+    [key.id, iso(now + TOKEN_TTL_SECONDS * 1000)],
+  );
+
   const refreshToken = randomToken(32);
-  refreshes.set(hashToken(refreshToken), {
-    grant,
-    keyId: key.id,
-    familyId,
-    expiresAt: now + REFRESH_TTL_MS,
-    grantedAt,
-  });
+  db.run(
+    `INSERT INTO device_flow_refreshes
+       (token_hash, grant_json, key_id, family_id, expires_at, granted_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [
+      hashToken(refreshToken),
+      JSON.stringify(grant),
+      key.id,
+      familyId,
+      iso(now + REFRESH_TTL_MS),
+      iso(grantedAt),
+    ],
+  );
 
   return {
     access_token: secret,
@@ -348,71 +537,100 @@ function issueTokens(
  */
 function revokeFamily(familyId: string): number {
   let revoked = 0;
-  const family = families.get(familyId);
-  families.delete(familyId);
+  const family = db
+    .query<FamilyRow, [string]>(
+      "SELECT * FROM device_flow_families WHERE family_id = ?",
+    )
+    .get(familyId);
+  db.run("DELETE FROM device_flow_families WHERE family_id = ?", [familyId]);
+
+  const keyIds = new Set<string>();
   if (family) {
-    for (const keyId of family.keyIds) {
-      issuedKeyIds.delete(keyId);
-      try {
-        if (revokeApiKey(keyId)) revoked++;
-      } catch {
-        /* ignore */
-      }
-    }
+    for (const id of parseKeyIds(family.key_ids)) keyIds.add(id);
   }
-  for (const [hash, record] of refreshes) {
-    if (record.familyId !== familyId) continue;
-    issuedKeyIds.delete(record.keyId);
+  const refreshRows = db
+    .query<{ key_id: string }, [string]>(
+      "SELECT key_id FROM device_flow_refreshes WHERE family_id = ?",
+    )
+    .all(familyId);
+  for (const row of refreshRows) keyIds.add(row.key_id);
+
+  for (const keyId of keyIds) {
+    db.run("DELETE FROM device_flow_issued_keys WHERE key_id = ?", [keyId]);
     try {
-      if (revokeApiKey(record.keyId)) revoked++;
+      if (revokeApiKey(keyId)) revoked++;
     } catch {
       /* ignore */
     }
-    refreshes.delete(hash);
   }
-  for (const [hash, record] of consumedRefreshes) {
-    if (record.familyId === familyId) consumedRefreshes.delete(hash);
-  }
+  db.run("DELETE FROM device_flow_refreshes WHERE family_id = ?", [familyId]);
+  db.run("DELETE FROM device_flow_consumed_refreshes WHERE family_id = ?", [
+    familyId,
+  ]);
   return revoked;
 }
 
 export function pollDeviceToken(deviceCode: string): TokenPayload {
   cleanup();
   const hash = hashToken(deviceCode);
-  const record = devices.get(hash);
-  if (!record) {
+  const row = db
+    .query<DeviceRow, [string]>(
+      "SELECT * FROM device_flow_devices WHERE token_hash = ?",
+    )
+    .get(hash);
+  if (!row) {
     throw new DeviceFlowError("invalid_grant", "unknown device_code");
   }
-  if (record.expiresAt <= Date.now()) {
-    devices.delete(hash);
-    userCodes.delete(normalizeUserCode(record.userCode));
+  const now = Date.now();
+  if (msOf(row.expires_at) <= now) {
+    db.run("DELETE FROM device_flow_devices WHERE token_hash = ?", [hash]);
     throw new DeviceFlowError("expired_token", "device code expired");
   }
-  const now = Date.now();
+  const lastPolledAt = msOf(row.last_polled_at);
   if (
-    record.status === "pending" &&
-    record.lastPolledAt > 0 &&
-    now - record.lastPolledAt < record.interval * 1000
+    row.status === "pending" &&
+    lastPolledAt > 0 &&
+    now - lastPolledAt < row.interval_sec * 1000
   ) {
-    record.interval = Math.min(record.interval + 5, 60);
+    const nextInterval = Math.min(row.interval_sec + 5, 60);
+    db.run(
+      "UPDATE device_flow_devices SET interval_sec = ? WHERE token_hash = ?",
+      [nextInterval, hash],
+    );
     throw new DeviceFlowError("slow_down", "polling too quickly");
   }
-  record.lastPolledAt = now;
-  if (record.status === "pending") {
+  db.run(
+    "UPDATE device_flow_devices SET last_polled_at = ? WHERE token_hash = ?",
+    [iso(now), hash],
+  );
+  if (row.status === "pending") {
     throw new DeviceFlowError("authorization_pending", "authorization is pending");
   }
-  if (record.status === "denied") {
-    devices.delete(hash);
-    userCodes.delete(normalizeUserCode(record.userCode));
+  if (row.status === "denied") {
+    db.run("DELETE FROM device_flow_devices WHERE token_hash = ?", [hash]);
     throw new DeviceFlowError("access_denied", "the user denied the request");
   }
-  const grant = record.grant;
-  devices.delete(hash);
-  userCodes.delete(normalizeUserCode(record.userCode));
+  const grant = parseGrant(row.grant_json);
   if (!grant) {
-    throw new DeviceFlowError("invalid_grant", "device authorization is incomplete");
+    db.run("DELETE FROM device_flow_devices WHERE token_hash = ?", [hash]);
+    throw new DeviceFlowError(
+      "invalid_grant",
+      "device authorization is incomplete",
+    );
   }
-  return issueTokens(grant);
+  return db.transaction(() => {
+    const deleted = db.run(
+      "DELETE FROM device_flow_devices WHERE token_hash = ? AND status = 'approved'",
+      [hash],
+    );
+    if (deleted.changes === 0) {
+      throw new DeviceFlowError(
+        "invalid_grant",
+        "device authorization is incomplete",
+      );
+    }
+    return issueTokens(grant);
+  })();
 }
 
 /**
@@ -430,32 +648,48 @@ function isOidcDerivedGrant(grant: DeviceGrant): boolean {
 export function refreshAccessToken(refreshToken: string): TokenPayload {
   cleanup();
   const hash = hashToken(refreshToken);
-  const record = refreshes.get(hash);
+  const record = db
+    .query<RefreshRow, [string]>(
+      "SELECT * FROM device_flow_refreshes WHERE token_hash = ?",
+    )
+    .get(hash);
   const now = Date.now();
   if (!record) {
-    const consumed = consumedRefreshes.get(hash);
+    const consumed = db
+      .query<ConsumedRow, [string]>(
+        "SELECT * FROM device_flow_consumed_refreshes WHERE token_hash = ?",
+      )
+      .get(hash);
     if (consumed) {
       // A rotated refresh token was replayed: treat the whole family as
       // compromised and revoke every access key / refresh token it issued.
-      revokeFamily(consumed.familyId);
+      revokeFamily(consumed.family_id);
       throw new DeviceFlowError("invalid_grant", "refresh token reuse detected");
     }
     throw new DeviceFlowError("invalid_grant", "invalid or expired refresh_token");
   }
+  const grantedAt = msOf(record.granted_at);
   if (
-    record.expiresAt <= now ||
-    record.grantedAt + REFRESH_FAMILY_LIFETIME_MS <= now
+    msOf(record.expires_at) <= now ||
+    grantedAt + REFRESH_FAMILY_LIFETIME_MS <= now
   ) {
-    refreshes.delete(hash);
+    db.run("DELETE FROM device_flow_refreshes WHERE token_hash = ?", [hash]);
     throw new DeviceFlowError("invalid_grant", "invalid or expired refresh_token");
   }
-  let grant = record.grant;
+  let grant = parseGrant(record.grant_json);
+  if (!grant) {
+    db.run("DELETE FROM device_flow_refreshes WHERE token_hash = ?", [hash]);
+    throw new DeviceFlowError("invalid_grant", "invalid or expired refresh_token");
+  }
   if (isOidcDerivedGrant(grant)) {
     const access = resolveOidcAccess(grant.groups, grant.email);
     if (!access.matched) {
       // The policy was deleted or no longer matches the captured claims.
-      revokeFamily(record.familyId);
-      throw new DeviceFlowError("invalid_grant", "OIDC policy no longer grants access");
+      revokeFamily(record.family_id);
+      throw new DeviceFlowError(
+        "invalid_grant",
+        "OIDC policy no longer grants access",
+      );
     }
     grant = {
       ...grant,
@@ -465,50 +699,63 @@ export function refreshAccessToken(refreshToken: string): TokenPayload {
       budgetPeriod: access.budgetPeriod,
     };
   }
-  refreshes.delete(hash);
-  // Remember the rotated token so a replay can be detected as reuse.
-  consumedRefreshes.set(hash, {
-    familyId: record.familyId,
-    keyId: record.keyId,
-    expiresAt: record.expiresAt,
-  });
-  issuedKeyIds.delete(record.keyId);
-  try {
-    revokeApiKey(record.keyId);
-  } catch {
-    /* ignore */
-  }
-  return issueTokens(grant, record.grantedAt, record.familyId);
+  const rotatedGrant = grant;
+  return db.transaction(() => {
+    db.run("DELETE FROM device_flow_refreshes WHERE token_hash = ?", [hash]);
+    // Remember the rotated token so a replay can be detected as reuse.
+    db.run(
+      `INSERT INTO device_flow_consumed_refreshes
+         (token_hash, family_id, key_id, expires_at)
+       VALUES (?, ?, ?, ?)`,
+      [hash, record.family_id, record.key_id, record.expires_at],
+    );
+    db.run("DELETE FROM device_flow_issued_keys WHERE key_id = ?", [
+      record.key_id,
+    ]);
+    try {
+      revokeApiKey(record.key_id);
+    } catch {
+      /* ignore */
+    }
+    return issueTokens(rotatedGrant, grantedAt, record.family_id);
+  })();
 }
 
 export function revokeToken(token: string): boolean {
   let revoked = false;
   const refreshHash = hashToken(token);
-  const refreshRecord = refreshes.get(refreshHash);
+  const refreshRecord = db
+    .query<RefreshRow, [string]>(
+      "SELECT * FROM device_flow_refreshes WHERE token_hash = ?",
+    )
+    .get(refreshHash);
   if (refreshRecord) {
-    if (revokeFamily(refreshRecord.familyId) > 0) revoked = true;
+    if (revokeFamily(refreshRecord.family_id) > 0) revoked = true;
     revoked = true;
   }
-  const consumed = consumedRefreshes.get(refreshHash);
+  const consumed = db
+    .query<ConsumedRow, [string]>(
+      "SELECT * FROM device_flow_consumed_refreshes WHERE token_hash = ?",
+    )
+    .get(refreshHash);
   if (consumed) {
-    if (revokeFamily(consumed.familyId) > 0) revoked = true;
+    if (revokeFamily(consumed.family_id) > 0) revoked = true;
     revoked = true;
   }
 
   const auth = resolveApiKey(token);
   if (auth && auth.id !== "master") {
     if (revokeApiKey(auth.id)) revoked = true;
-    issuedKeyIds.delete(auth.id);
-    for (const [familyId, family] of families) {
-      if (!family.keyIds.has(auth.id)) continue;
-      if (revokeFamily(familyId) > 0) revoked = true;
+    db.run("DELETE FROM device_flow_issued_keys WHERE key_id = ?", [auth.id]);
+    const families = db
+      .query<FamilyRow, []>("SELECT * FROM device_flow_families")
+      .all();
+    for (const family of families) {
+      if (!parseKeyIds(family.key_ids).includes(auth.id)) continue;
+      if (revokeFamily(family.family_id) > 0) revoked = true;
       break;
     }
-    for (const [hash, record] of refreshes) {
-      if (record.keyId === auth.id) {
-        refreshes.delete(hash);
-      }
-    }
+    db.run("DELETE FROM device_flow_refreshes WHERE key_id = ?", [auth.id]);
   }
   return revoked;
 }
@@ -516,34 +763,42 @@ export function revokeToken(token: string): boolean {
 /** Revoke every key and refresh token issued by the device flow. */
 export function revokeAllDeviceTokens(): number {
   let revoked = 0;
-  for (const familyId of [...families.keys()]) {
-    revoked += revokeFamily(familyId);
+  const families = db
+    .query<FamilyRow, []>("SELECT * FROM device_flow_families")
+    .all();
+  for (const family of families) {
+    revoked += revokeFamily(family.family_id);
   }
-  for (const record of refreshes.values()) {
+  const refreshes = db
+    .query<{ key_id: string }, []>("SELECT key_id FROM device_flow_refreshes")
+    .all();
+  for (const row of refreshes) {
     try {
-      if (revokeApiKey(record.keyId)) revoked++;
+      if (revokeApiKey(row.key_id)) revoked++;
     } catch {
       /* ignore */
     }
   }
-  refreshes.clear();
-  for (const id of issuedKeyIds.keys()) {
+  db.run("DELETE FROM device_flow_refreshes");
+  const issued = db
+    .query<{ key_id: string }, []>("SELECT key_id FROM device_flow_issued_keys")
+    .all();
+  for (const row of issued) {
     try {
-      if (revokeApiKey(id)) revoked++;
+      if (revokeApiKey(row.key_id)) revoked++;
     } catch {
       /* ignore */
     }
   }
-  issuedKeyIds.clear();
-  consumedRefreshes.clear();
+  db.run("DELETE FROM device_flow_issued_keys");
+  db.run("DELETE FROM device_flow_consumed_refreshes");
   return revoked;
 }
 
 export function resetDeviceFlow(): void {
-  devices.clear();
-  userCodes.clear();
-  refreshes.clear();
-  issuedKeyIds.clear();
-  families.clear();
-  consumedRefreshes.clear();
+  db.run("DELETE FROM device_flow_devices");
+  db.run("DELETE FROM device_flow_refreshes");
+  db.run("DELETE FROM device_flow_families");
+  db.run("DELETE FROM device_flow_consumed_refreshes");
+  db.run("DELETE FROM device_flow_issued_keys");
 }

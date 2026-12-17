@@ -424,10 +424,9 @@ security, correctness, and operability work.
   use it for the applier or the gateway.
 - **Multi-tenant OIDC in one instance:** unchanged non-goal (one issuer per
   instance, as in §5).
-- **Shared device-flow/OAuth state across instances:** pending device
-  authorizations, refresh families, and consumed-refresh records are in process
-  memory; only the model catalog and rate-limit counters can be shared via
-  Redis/Valkey today.
+- **Shared model catalog and rate-limit counters:** the model catalog and
+  per-key rate-limit counters can be shared via Redis/Valkey. Device-flow state
+  is stored in the shared database (`device_flow_*` tables).
 - **Multi-instance budgets/spend/billing:** the SQLite spend ledger and budgets
   are per-instance; there is no cross-replica ledger or billing-grade invoice.
   PostgreSQL shares the ledger/table rows, but spend/budget and key caches are
@@ -470,7 +469,7 @@ Both features were added after the §1–§7 roadmap items. Detailed guides:
   `pg_dump`/managed-backup/PITR guidance, GET lists `[]`, DELETE returns `404`.
   Each process has one connection and process-local caches/state (catalog,
   settings/pricing/key/spend caches, response cache, breakers, cooldowns,
-  device-flow state, OIDC key cache, in-process rate-limit buckets); persistent
+  OIDC key cache, in-process rate-limit buckets); persistent
   rows are shared.
 - **Tests:** `test/postgres-dialect.test.ts` (translator/schema) and
   `test/pg-sync-bridge.test.ts` (bridge mechanics against Bun.SQL's in-memory
@@ -674,5 +673,5 @@ Both features were added after the §1–§7 roadmap items. Detailed guides:
 - PostgreSQL live integration test is optional/gated, not in CI; no SQLite →
   PostgreSQL data migration helper; PostgreSQL backups are external
   (`pg_dump`/managed/PITR).
-- Multi-instance OIDC signing-key cache/rate-limit buckets and device-flow
-  state remain per process (shared database rows aside).
+- Multi-instance OIDC signing-key cache and rate-limit buckets remain per
+  process; device-flow state is stored in the shared database.

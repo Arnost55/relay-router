@@ -392,6 +392,55 @@ describe("device-flow policy propagation and refresh hardening", () => {
     );
   });
 
+  test("pending device authorization and refresh tokens survive a process restart", async () => {
+    deviceFlow.resetDeviceFlow();
+    const device = await startDevice();
+
+    // Simulate a server restart: a fresh module instance has no in-memory
+    // device-flow state and must continue the flow from the database.
+    const restarted = await import(
+      `../src/device-flow?restart=${Date.now()}`
+    );
+    restarted.approveDevice(device.user_code, {
+      sub: "admin",
+      name: "Admin device session",
+      groups: [],
+      allowedModels: [],
+      scope: "inference",
+    });
+    const tokens = restarted.pollDeviceToken(device.device_code);
+    expect(keys.resolveApiKey(tokens.access_token)).not.toBeNull();
+
+    // Refresh after another restart must rotate and revoke the old key.
+    const restartedAgain = await import(
+      `../src/device-flow?restart=${Date.now()}-2`
+    );
+    const refreshed = restartedAgain.refreshAccessToken(tokens.refresh_token);
+    expect(refreshed.access_token).not.toBe(tokens.access_token);
+    expect(refreshed.refresh_token).not.toBe(tokens.refresh_token);
+    expect(keys.resolveApiKey(refreshed.access_token)).not.toBeNull();
+    expect(keys.resolveApiKey(tokens.access_token)).toBeNull();
+
+    // Reuse detection still spans restarts: replaying the consumed refresh
+    // token must revoke the whole family, including the rotated key.
+    let reuseError: unknown = null;
+    try {
+      restartedAgain.refreshAccessToken(tokens.refresh_token);
+    } catch (caught) {
+      reuseError = caught;
+    }
+    expect((reuseError as any)?.code).toBe("invalid_grant");
+    expect(String((reuseError as any)?.message)).toContain("reuse");
+    expect(keys.resolveApiKey(refreshed.access_token)).toBeNull();
+    let revokedError: unknown = null;
+    try {
+      restartedAgain.refreshAccessToken(refreshed.refresh_token);
+    } catch (caught) {
+      revokedError = caught;
+    }
+    expect((revokedError as any)?.code).toBe("invalid_grant");
+  });
+
   test("device authorization endpoint is rate limited per client IP", async () => {
     limits.resetRateLimits();
     try {

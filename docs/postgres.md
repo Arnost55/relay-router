@@ -159,17 +159,15 @@ checkpoint on exit.
 ### In-process state and multiple instances
 
 PostgreSQL is a shared database, so persistent rows (providers, keys, logs,
-spend ledger, accounts, OIDC provider state, sessions) are visible to every
-Relay process pointed at the same database. Each Relay process still has its
-own single connection and its own in-process state, including:
+spend ledger, accounts, OIDC provider state, device-flow state, sessions) are
+visible to every Relay process pointed at the same database. Each Relay process
+still has its own single connection and its own in-process state, including:
 
 - model catalog cache (60 s), settings/pricing caches, the 30 s client-key
   resolver cache (invalidated locally on key mutations), and the 5 s spend
   cache;
 - response cache, circuit-breaker state, provider key cooldowns, concurrency
   slots;
-- device-flow pending requests and refresh-family state that is kept in
-  memory in the existing device-flow implementation;
 - built-in OIDC Provider signing-key cache, and per-process OIDC
   login/register/waitlist rate-limit buckets;
 - OIDC provider configuration and registration policy are stored in the
