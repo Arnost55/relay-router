@@ -26,9 +26,15 @@ import { dashboard } from "./routes/dashboard";
 import { oauth } from "./routes/oauth";
 import { managed } from "./routes/managed";
 import { mcp } from "./routes/mcp";
+import { migrateWebSearchMcpUrlToken } from "./web-search-mcp";
 
 seedDefaultProvider();
 warnAboutSecretEncryption();
+try {
+  migrateWebSearchMcpUrlToken();
+} catch (error) {
+  console.warn("[router] web-search MCP URL migration failed:", error);
+}
 
 const app = new Hono();
 

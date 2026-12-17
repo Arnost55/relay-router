@@ -63,6 +63,8 @@ import {
 } from "../keys";
 import { getPriceOverrides, setPriceOverrides } from "../pricing";
 import {
+  ensureWebSearchMcpToken,
+  getWebSearchMcpToken,
   saveWebSearchConfig,
   webSearchPublicInfo,
 } from "../server-tools";
@@ -1834,20 +1836,23 @@ admin.post("/oauth/revoke-all", (c) => {
 });
 
 function webSearchAdminView(c: Context) {
-  const mcpServerUrl = webSearchMcpUrl(publicOrigin(c));
+  const info = webSearchPublicInfo();
+  const token = info.mcpEnabled ? getWebSearchMcpToken() : null;
+  const mcpServerUrl = webSearchMcpUrl(publicOrigin(c), token);
   const server = getEnterprisePolicy().mcp.servers.find(
     (entry) => entry.name === WEB_SEARCH_MCP_SERVER_NAME,
   );
   const headers = server?.headers;
-  const mcpAuthConfigured = !!(
+  const headerAuth = !!(
     headers &&
     Object.keys(headers).some((name) => /^(authorization|x-api-key)$/i.test(name))
   );
   return {
-    ...webSearchPublicInfo(),
+    ...info,
     mcpServerName: WEB_SEARCH_MCP_SERVER_NAME,
     mcpServerUrl,
-    mcpAuthConfigured,
+    mcpTokenConfigured: !!token,
+    mcpAuthConfigured: !!token || headerAuth,
     mcpUrlHttps: mcpServerUrl.startsWith("https://"),
     mcpBootstrapConfigured: !!getDesktopBootstrapConfig().updatedAt,
   };
@@ -1918,7 +1923,8 @@ admin.post("/settings", async (c) => {
         !Array.isArray(raw) &&
         typeof raw.mcpEnabled === "boolean"
       ) {
-        syncWebSearchEnterpriseMcp(saved.mcpEnabled, publicOrigin(c));
+        const token = saved.mcpEnabled ? ensureWebSearchMcpToken() : null;
+        syncWebSearchEnterpriseMcp(saved.mcpEnabled, publicOrigin(c), token);
       }
     }
   } catch (error) {

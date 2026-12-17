@@ -48,6 +48,7 @@ export interface WebSearchStoredConfig {
   builtinEndpoint?: string;
   builtinFallbackEndpoint?: string;
   mcpEnabled?: boolean;
+  mcpToken?: string;
 }
 
 export interface WebSearchPublicConfig {
@@ -62,6 +63,7 @@ export interface WebSearchPublicConfig {
   hasBraveApiKey: boolean;
   hasTavilyApiKey: boolean;
   mcpEnabled: boolean;
+  mcpTokenConfigured: boolean;
 }
 
 const WEB_SEARCH_SETTING_KEY = "web_search_config";
@@ -96,6 +98,7 @@ function getStoredWebSearchConfig(): WebSearchStoredConfig {
   if (typeof o.builtinEndpoint === "string") out.builtinEndpoint = o.builtinEndpoint.trim();
   if (typeof o.builtinFallbackEndpoint === "string") out.builtinFallbackEndpoint = o.builtinFallbackEndpoint.trim();
   if (typeof o.mcpEnabled === "boolean") out.mcpEnabled = o.mcpEnabled;
+  if (typeof o.mcpToken === "string" && o.mcpToken) out.mcpToken = o.mcpToken;
   return out;
 }
 
@@ -149,6 +152,7 @@ export function getWebSearchConfig(): WebSearchPublicConfig {
     hasBraveApiKey: !!cfgSecret(s.braveApiKey, "BRAVE_SEARCH_API_KEY"),
     hasTavilyApiKey: !!cfgSecret(s.tavilyApiKey, "TAVILY_API_KEY"),
     mcpEnabled: !!s.mcpEnabled,
+    mcpTokenConfigured: !!s.mcpToken,
   };
 }
 
@@ -217,11 +221,41 @@ export function saveWebSearchConfig(input: unknown): WebSearchPublicConfig {
         "web_search_config.mcpEnabled cannot be enabled when web search is disabled (provider none)",
       );
     }
+    if (!next.mcpToken) next.mcpToken = encryptSecret(generateWebSearchMcpToken());
   }
 
   setSetting(WEB_SEARCH_SETTING_KEY, next);
   resetWebSearchCache();
   return getWebSearchConfig();
+}
+
+function generateWebSearchMcpToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  let hex = "";
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, "0");
+  return `relay-mcp-${hex}`;
+}
+
+/** Decrypted token embedded in the managed web-search MCP URL, or null. */
+export function getWebSearchMcpToken(): string | null {
+  const stored = getStoredWebSearchConfig();
+  if (!stored.mcpToken) return null;
+  const token = decryptSecret(stored.mcpToken).trim();
+  return token || null;
+}
+
+/** Reuse the stored URL token or generate and persist a new one. */
+export function ensureWebSearchMcpToken(): string {
+  const existing = getWebSearchMcpToken();
+  if (existing) return existing;
+  const token = generateWebSearchMcpToken();
+  const next: WebSearchStoredConfig = {
+    ...getStoredWebSearchConfig(),
+    mcpToken: encryptSecret(token),
+  };
+  setSetting(WEB_SEARCH_SETTING_KEY, next);
+  return token;
 }
 
 function domainList(value: unknown): string[] | undefined {

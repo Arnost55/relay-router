@@ -1,10 +1,12 @@
 import { Hono } from "hono";
 import { authenticate } from "../auth";
 import { config } from "../config";
+import { timingSafeEqualString } from "../constant-time";
 import { bodyLimitMiddleware, MAX_PUBLIC_JSON_BYTES } from "../body-limit";
 import { checkRateLimitShared } from "../limits";
 import {
   executeWebSearch,
+  getWebSearchMcpToken,
   resolveWebSearchProvider,
   type WebSearchResult,
 } from "../server-tools";
@@ -249,82 +251,97 @@ async function handleRpcRequest(
   throw new RpcError(-32601, `Method not found: ${method}`);
 }
 
-mcp.post(WEB_SEARCH_MCP_PATH, async (c) => {
+const MCP_POST_PATHS = [
+  WEB_SEARCH_MCP_PATH,
+  `${WEB_SEARCH_MCP_PATH}/:token`,
+] as const;
+
+async function resolveMcpAuth(c: any): Promise<{ id: string; rpm: number } | null> {
+  const pathToken = c.req.param("token") || "";
+  if (pathToken) {
+    const expected = getWebSearchMcpToken();
+    if (expected && timingSafeEqualString(pathToken, expected)) {
+      return { id: "url-token", rpm: 0 };
+    }
+  }
   const auth = await authenticate(c);
-  if (!auth) {
-    c.header("www-authenticate", 'Bearer realm="relay"');
-    return c.json(rpcError(null, -32001, "Unauthorized"), 401);
-  }
-  const rate = await checkRateLimitShared(
-    `mcp:web-search:${auth.id}`,
-    auth.rpm ?? 0,
-  );
-  if (!rate.ok) {
-    c.header("retry-after", String(rate.retryAfter ?? 60));
-    return c.json(rpcError(null, -32029, "Rate limit exceeded"), 429);
-  }
+  if (!auth) return null;
+  return { id: auth.id, rpm: auth.rpm ?? 0 };
+}
 
-  const text = await c.req.text().catch(() => "");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    c.header("cache-control", "no-store");
-    return c.json(rpcError(null, -32700, "Parse error"), 400);
-  }
-  if (Array.isArray(parsed) || !parsed || typeof parsed !== "object") {
-    c.header("cache-control", "no-store");
-    return c.json(rpcError(null, -32600, "Invalid Request"), 400);
-  }
-  const message = parsed as JsonRpcMessage;
-  const hasId =
-    Object.prototype.hasOwnProperty.call(message, "id") &&
-    message.id !== undefined;
-  const id: JsonRpcId = hasId
-    ? (message.id as JsonRpcId)
-    : null;
-
-  // JSON-RPC notifications and responses are accepted with no body.
-  if (!hasId) {
-    c.header("cache-control", "no-store");
-    if (message.jsonrpc !== "2.0") {
-      return c.json(rpcError(null, -32600, "Invalid Request"), 400);
+for (const path of MCP_POST_PATHS) {
+  mcp.post(path, async (c) => {
+    const auth = await resolveMcpAuth(c);
+    if (!auth) {
+      c.header("www-authenticate", 'Bearer realm="relay"');
+      return c.json(rpcError(null, -32001, "Unauthorized"), 401);
     }
-    if (typeof message.method !== "string") {
-      if (message.result !== undefined || message.error !== undefined) {
-        return c.body(null, 202);
-      }
-      return c.json(rpcError(null, -32600, "Invalid Request"), 400);
-    }
-    return c.body(null, 202);
-  }
-
-  try {
-    const result = await handleRpcRequest(
-      message,
-      c.req.raw.signal,
+    const rate = await checkRateLimitShared(
+      `mcp:web-search:${auth.id}`,
+      auth.rpm,
     );
-    c.header("cache-control", "no-store");
-    return c.json(rpcResult(id, result));
-  } catch (error) {
-    c.header("cache-control", "no-store");
-    if (error instanceof RpcError) {
-      return c.json(rpcError(id, error.code, error.message), 200);
+    if (!rate.ok) {
+      c.header("retry-after", String(rate.retryAfter ?? 60));
+      return c.json(rpcError(null, -32029, "Rate limit exceeded"), 429);
     }
-    throw error;
-  }
-});
 
-mcp.get(WEB_SEARCH_MCP_PATH, () =>
-  new Response("Method Not Allowed", {
-    status: 405,
-    headers: { allow: "POST" },
-  }),
-);
+    const text = await c.req.text().catch(() => "");
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      c.header("cache-control", "no-store");
+      return c.json(rpcError(null, -32700, "Parse error"), 400);
+    }
+    if (Array.isArray(parsed) || !parsed || typeof parsed !== "object") {
+      c.header("cache-control", "no-store");
+      return c.json(rpcError(null, -32600, "Invalid Request"), 400);
+    }
+    const message = parsed as JsonRpcMessage;
+    const hasId =
+      Object.prototype.hasOwnProperty.call(message, "id") &&
+      message.id !== undefined;
+    const id: JsonRpcId = hasId ? (message.id as JsonRpcId) : null;
 
-mcp.delete(WEB_SEARCH_MCP_PATH, () =>
-  new Response("Method Not Allowed", {
-    status: 405,
-    headers: { allow: "POST" },
-  }),
-);
+    // JSON-RPC notifications and responses are accepted with no body.
+    if (!hasId) {
+      c.header("cache-control", "no-store");
+      if (message.jsonrpc !== "2.0") {
+        return c.json(rpcError(null, -32600, "Invalid Request"), 400);
+      }
+      if (typeof message.method !== "string") {
+        if (message.result !== undefined || message.error !== undefined) {
+          return c.body(null, 202);
+        }
+        return c.json(rpcError(null, -32600, "Invalid Request"), 400);
+      }
+      return c.body(null, 202);
+    }
+
+    try {
+      const result = await handleRpcRequest(message, c.req.raw.signal);
+      c.header("cache-control", "no-store");
+      return c.json(rpcResult(id, result));
+    } catch (error) {
+      c.header("cache-control", "no-store");
+      if (error instanceof RpcError) {
+        return c.json(rpcError(id, error.code, error.message), 200);
+      }
+      throw error;
+    }
+  });
+
+  mcp.get(path, () =>
+    new Response("Method Not Allowed", {
+      status: 405,
+      headers: { allow: "POST" },
+    }),
+  );
+
+  mcp.delete(path, () =>
+    new Response("Method Not Allowed", {
+      status: 405,
+      headers: { allow: "POST" },
+    }),
+  );
+}

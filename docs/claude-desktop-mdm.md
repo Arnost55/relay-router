@@ -391,11 +391,12 @@ Note: bootstrap-delivered MCP URLs are subject to Desktop's URL hygiene
   `inferenceGatewayBaseUrl` and `managedMcpServers[].url`. Set `PUBLIC_URL` to
   the public **HTTPS** origin (tunnel/reverse proxy) before saving bootstrap and
   Web search settings; `http://localhost` MCP entries are dropped by Desktop.
-- For the Relay-hosted `relay-web-search` MCP server, add an `Authorization`
-  header (e.g. `{"Authorization":"Bearer sk-relay-…"}`) under **Enterprise → MCP
-  servers**. Desktop treats a challenged HTTP MCP entry with no `Authorization`,
-  no `headersHelper`, and no `oauth` as OAuth, which Relay's MCP endpoint does
-  not implement; with a Relay client key the header is sent and the server works.
+- The Relay-hosted `relay-web-search` MCP server authenticates via an
+  auto-generated token embedded in its managed URL (`/mcp/web-search/<token>`),
+  persisted encrypted by Relay; users/admins need no API key or `Authorization`
+  header. Existing policies are migrated to the tokenized URL on startup. Direct
+  API callers may still use any active Relay credential via `x-api-key` or
+  `Authorization: Bearer` against `/mcp/web-search`.
 
 ## Enterprise policy (central MCP, skills, plugins, managed settings)
 
@@ -578,15 +579,16 @@ used.
 ## What the gateway cannot do
 
 - **MCP / tools configuration:** Relay hosts its own web-search MCP server at
-  `POST <origin>/mcp/web-search` (`web_search` tool backed by the configured
-  Relay search provider, authenticated with any active Relay credential). The
-  Web search card's **Expose as enterprise MCP server** toggle adds/removes a
-  managed `relay-web-search` entry in enterprise policy so managed Claude Code
-  and Desktop users receive it; add the auth header to that entry under
-  **Enterprise → MCP servers**. Other MCP servers still live in Claude
-  Desktop's `managedMcpServers`, org plugins, or user extensions. A plain
-  custom gateway does not deliver `managed/settings`. Per-MCP-server
-  `headersHelper` is separate from the inference credential helper.
+  `POST <origin>/mcp/web-search` (and the tokenized managed URL
+  `/mcp/web-search/<token>`) with a `web_search` tool backed by the configured
+  Relay search provider. The Web search card's **Expose as enterprise MCP
+  server** toggle adds/removes a managed `relay-web-search` entry in enterprise
+  policy so managed Claude Code and Desktop users receive it; authentication is
+  automatic via the generated URL token (no manual header/API key needed). Other
+  MCP servers still live in Claude Desktop's `managedMcpServers`, org plugins,
+  or user extensions. A plain custom gateway does not deliver
+  `managed/settings`. Per-MCP-server `headersHelper` is separate from the
+  inference credential helper.
 - **Server-side tools** such as `web_search`: native Anthropic upstreams execute
   them unchanged (server tool definitions, `safeguards`, `safeguard_results`,
   and `anthropic-beta` headers pass through). For OpenAI-compatible upstreams,

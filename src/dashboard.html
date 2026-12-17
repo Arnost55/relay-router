@@ -947,10 +947,9 @@
                   <button class="btn sm" type="button" id="ws-mcp-copy">Copy</button>
                 </div>
               </div>
-              <p class="muted" style="font-size:11px;margin:0 0 10px">Clients must send an active Relay credential. Add it to the managed server's Headers under <a href="#ent-panel-mcp" id="ws-mcp-enterprise-link">Enterprise → MCP servers</a>, e.g. <span class="mono">{"Authorization":"Bearer &lt;relay key&gt;"}</span>. Any active client key, OIDC/provider token, or the master key works.</p>
+              <p class="muted" style="font-size:11px;margin:0 0 10px">Authentication is automatic: Relay embeds an instance token in this URL and keeps the managed <span class="mono">relay-web-search</span> entry in sync, so users need no API key or header setup. Adjust tool policy/timeouts under <a href="#ent-panel-mcp" id="ws-mcp-enterprise-link">Enterprise → MCP servers</a>.</p>
               <p class="muted hidden" id="ws-mcp-https-warning" style="font-size:11px;margin:0 0 8px;color:#f0a3a3">Managed MCP URLs must use HTTPS in Claude Desktop / Claude Code (plain HTTP, including localhost, is rejected). Set PUBLIC_URL to your HTTPS origin.</p>
               <p class="muted hidden" id="ws-mcp-bootstrap-warning" style="font-size:11px;margin:0 0 8px;color:#f0a3a3">Claude Desktop is not pulling enterprise policy because no Desktop bootstrap config is saved. Configure Enterprise → Desktop bootstrap server (3P) and apply the minimal local config, or re-apply a Desktop setup config bundle after changes.</p>
-              <p class="muted hidden" id="ws-mcp-auth-warning" style="font-size:11px;margin:0 0 8px;color:#f0a3a3">No Authorization header is configured on relay-web-search. Claude Desktop treats a challenged entry without Authorization or a headersHelper as OAuth; add {"Authorization":"Bearer &lt;relay key&gt;"} under Enterprise → MCP servers.</p>
             </div>
             <p class="muted hidden" id="ws-custom-help" style="font-size:11px;margin:10px 0 0">Custom endpoint receives <span class="mono">POST {"query","max_results"}</span> and returns an array, <span class="mono">{"results":[]}</span>, or <span class="mono">{"web":{"results":[]}}</span>.</p>
             <p class="muted" id="ws-auto-help" style="font-size:11px;margin:10px 0 0"><span class="mono">auto</span> precedence: custom endpoint → SearXNG → Brave → Tavily → builtin.</p>
@@ -3732,7 +3731,6 @@ function applyWebSearchMcpInfo(ws) {
   };
   setHidden('ws-mcp-https-warning', !ws || ws.mcpUrlHttps !== false);
   setHidden('ws-mcp-bootstrap-warning', !ws || ws.mcpBootstrapConfigured !== false);
-  setHidden('ws-mcp-auth-warning', !ws || ws.mcpAuthConfigured !== false);
 }
 
 function syncRegistrationPolicyFields() {

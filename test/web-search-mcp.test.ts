@@ -6,9 +6,13 @@ const { admin } = await import("../src/routes/admin");
 const { managed } = await import("../src/routes/managed");
 const { createApiKey, revokeApiKey } = await import("../src/keys");
 const {
+  ensureWebSearchMcpToken,
   resetWebSearchCache,
   saveWebSearchConfig,
 } = await import("../src/server-tools");
+const {
+  migrateWebSearchMcpUrlToken,
+} = await import("../src/web-search-mcp");
 const {
   clearEnterprisePolicy,
   getEnterprisePolicy,
@@ -172,13 +176,31 @@ describe("Relay web-search MCP endpoint", () => {
     expect(await ok.json()).toEqual({ jsonrpc: "2.0", id: 2, result: {} });
   });
 
+  test("accepts the auto-generated managed URL token without headers", async () => {
+    const token = ensureWebSearchMcpToken();
+    const ok = await app.request(`/mcp/web-search/${token}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 11, method: "ping" }),
+    });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ jsonrpc: "2.0", id: 11, result: {} });
+
+    const bad = await app.request("/mcp/web-search/relay-mcp-wrong", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 12, method: "ping" }),
+    });
+    expect(bad.status).toBe(401);
+  });
+
   test("GET and DELETE are rejected with 405", async () => {
+    const token = ensureWebSearchMcpToken();
     const get = await app.request("/mcp/web-search", { headers: masterHeaders });
     expect(get.status).toBe(405);
     expect(get.headers.get("allow")).toBe("POST");
-    const del = await app.request("/mcp/web-search", {
+    const del = await app.request(`/mcp/web-search/${token}`, {
       method: "DELETE",
-      headers: masterHeaders,
     });
     expect(del.status).toBe(405);
   });
@@ -319,7 +341,9 @@ describe("web search enterprise MCP toggle", () => {
     const enabled = (await enable.json()) as any;
     expect(enabled.web_search.mcpEnabled).toBe(true);
     expect(enabled.web_search.mcpServerName).toBe("relay-web-search");
-    expect(enabled.web_search.mcpServerUrl).toEndWith("/mcp/web-search");
+    expect(enabled.web_search.mcpServerUrl).toMatch(
+      /\/mcp\/web-search\/relay-mcp-[0-9a-f]{48}$/,
+    );
 
     let policy = getEnterprisePolicy();
     expect(policy.mcp.servers).toEqual([
@@ -419,6 +443,48 @@ describe("web search enterprise MCP toggle", () => {
     expect(body.web_search.mcpEnabled).toBe(false);
     expect(body.web_search.provider).toBe("custom");
     expect(getEnterprisePolicy().mcp.servers).toEqual([]);
+  });
+
+  test("startup migration appends the URL token to legacy policy entries", () => {
+    clearEnterprisePolicy();
+    saveWebSearchConfig({
+      provider: "custom",
+      endpoint: `http://127.0.0.1:${searchServer.port}/search`,
+      mcpEnabled: true,
+      cacheTtlMs: 0,
+    });
+    setEnterprisePolicy({
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      mcp: {
+        servers: [
+          {
+            name: "relay-web-search",
+            transport: "http",
+            url: "https://relay.example.com/mcp/web-search",
+          },
+        ],
+        disableLocalMcpServers: false,
+        allowManagedMcpServersOnly: false,
+      },
+      skills: {
+        disableBundledSkills: false,
+        disableSkillShellExecution: false,
+        skillOverrides: {},
+      },
+      plugins: {
+        userPluginMarketplacesEnabled: true,
+        userPluginUploadsEnabled: true,
+      },
+      claudeCodeSettings: {},
+      desktopProfile: {},
+    });
+    expect(migrateWebSearchMcpUrlToken()).toBe(true);
+    const token = ensureWebSearchMcpToken();
+    expect(getEnterprisePolicy().mcp.servers[0]?.url).toBe(
+      `https://relay.example.com/mcp/web-search/${token}`,
+    );
+    expect(migrateWebSearchMcpUrlToken()).toBe(false);
   });
 
   test("rejects non-boolean mcpEnabled values", async () => {
