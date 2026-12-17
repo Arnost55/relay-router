@@ -306,6 +306,53 @@ describe("admin fixes", () => {
     expect(evalCalls).toBe(2);
   });
 
+  test("web search settings round-trip through /admin/settings with masked secrets", async () => {
+    store.setSetting("web_search_config", {});
+    try {
+      const save = await app.request("/admin/settings", {
+        method: "POST",
+        headers: jsonHeaders(),
+        body: JSON.stringify({
+          web_search_config: {
+            provider: "searxng",
+            endpoint: "https://search.example.com/search",
+            searxngUrl: "https://searxng.example.com",
+            apiKey: "search-secret",
+            braveApiKey: "brave-secret",
+            maxUses: 7,
+            cacheTtlMs: 0,
+          },
+        }),
+      });
+      expect(save.status).toBe(200);
+      const saved = (await save.json()) as any;
+      expect(saved.web_search.provider).toBe("searxng");
+      expect(saved.web_search.endpoint).toBe("https://search.example.com/search");
+      expect(saved.web_search.searxngUrl).toBe("https://searxng.example.com");
+      expect(saved.web_search.maxUses).toBe(7);
+      expect(saved.web_search.cacheTtlMs).toBe(0);
+      expect(saved.web_search.hasApiKey).toBe(true);
+      expect(saved.web_search.hasBraveApiKey).toBe(true);
+      expect(JSON.stringify(saved)).not.toContain("search-secret");
+      expect(JSON.stringify(saved)).not.toContain("brave-secret");
+
+      const get = await app.request("/admin/settings", { headers: auth });
+      expect(get.status).toBe(200);
+      const loaded = (await get.json()) as any;
+      expect(loaded.web_search.provider).toBe("searxng");
+      expect(loaded.web_search.hasTavilyApiKey).toBe(false);
+
+      const bad = await app.request("/admin/settings", {
+        method: "POST",
+        headers: jsonHeaders(),
+        body: JSON.stringify({ web_search_config: { provider: "bogus" } }),
+      });
+      expect(bad.status).toBe(400);
+    } finally {
+      store.setSetting("web_search_config", {});
+    }
+  });
+
   test("breaker failure counts decay after the decay window", () => {
     const originalThreshold = config.breakerFailureThreshold;
     const originalCooldown = config.breakerCooldownMs;

@@ -885,6 +885,58 @@
               <span class="muted" id="price-status" style="font-size:12px" aria-live="polite"></span>
             </div>
           </div>
+          <div class="card" id="settings-web-search" style="max-width:720px;margin-top:18px">
+            <div class="card-title"><h3>Web search</h3><span class="hint">Anthropic web_search server tool</span></div>
+            <p class="muted" style="font-size:12px;margin:0 0 12px">Relay executes <span class="mono">web_search</span> itself when routing to OpenAI-compatible upstreams (native Anthropic upstreams run it on their side). Configure the backend here; env vars are used as fallback when a field is empty.</p>
+            <div class="grid-2">
+              <div class="field">
+                <label for="ws-provider">Provider</label>
+                <select id="ws-provider">
+                  <option value="auto">auto (best configured)</option>
+                  <option value="builtin">builtin (DuckDuckGo, keyless)</option>
+                  <option value="searxng">searxng</option>
+                  <option value="brave">brave</option>
+                  <option value="tavily">tavily</option>
+                  <option value="custom">custom endpoint</option>
+                  <option value="none">none (disabled)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ws-max-uses">Max uses per request</label>
+                <input id="ws-max-uses" type="number" min="1" max="20" step="1" placeholder="5" />
+              </div>
+              <div class="field">
+                <label for="ws-searxng-url">SearXNG URL</label>
+                <input id="ws-searxng-url" type="url" placeholder="https://searxng.example.com" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="ws-cache-ttl">Cache TTL (seconds, 0 disables)</label>
+                <input id="ws-cache-ttl" type="number" min="0" step="1" placeholder="300" />
+              </div>
+              <div class="field">
+                <label for="ws-endpoint">Custom endpoint</label>
+                <input id="ws-endpoint" type="url" placeholder="https://search.example.com/search" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="ws-api-key">Custom endpoint API key</label>
+                <input id="ws-api-key" type="password" placeholder="leave blank to keep" autocomplete="new-password" />
+              </div>
+              <div class="field">
+                <label for="ws-brave-key">Brave API key</label>
+                <input id="ws-brave-key" type="password" placeholder="leave blank to keep" autocomplete="new-password" />
+              </div>
+              <div class="field">
+                <label for="ws-tavily-key">Tavily API key</label>
+                <input id="ws-tavily-key" type="password" placeholder="leave blank to keep" autocomplete="new-password" />
+              </div>
+            </div>
+            <p class="muted" style="font-size:11px;margin:10px 0 0">Custom endpoint receives <span class="mono">POST {"query","max_results"}</span> and returns an array, <span class="mono">{"results":[]}</span>, or <span class="mono">{"web":{"results":[]}}</span>. <span class="mono">auto</span> precedence: custom endpoint → SearXNG → Brave → Tavily → builtin.</p>
+            <div class="error-text" id="ws-error" role="alert" aria-live="polite" style="margin-top:6px"></div>
+            <div class="inline-flex" style="margin-top:10px;gap:10px;flex-wrap:wrap;align-items:center">
+              <button class="btn sm" id="ws-save">Save web search</button>
+              <span class="muted" id="ws-status" style="font-size:12px" aria-live="polite"></span>
+            </div>
+          </div>
         </div>
 
         <div class="tab-panel" id="settings-panel-access" data-tab-group="settings" role="tabpanel" aria-labelledby="settings-tab-access" tabindex="0" hidden>
@@ -3667,6 +3719,19 @@ async function loadSettings() {
     $('#oidc-policies').value = JSON.stringify(settings.oidc_policies || [], null, 2);
     $('#oidc-state').textContent = oidc.enabled ? 'active' : 'disabled';
 
+    const ws = settings.web_search || {};
+    $('#ws-provider').value = ws.provider || 'auto';
+    $('#ws-max-uses').value = ws.maxUses != null ? ws.maxUses : '';
+    $('#ws-cache-ttl').value = ws.cacheTtlMs != null ? Math.round(ws.cacheTtlMs / 1000) : '';
+    $('#ws-searxng-url').value = ws.searxngUrl || '';
+    $('#ws-endpoint').value = ws.endpoint || '';
+    $('#ws-api-key').value = '';
+    $('#ws-brave-key').value = '';
+    $('#ws-tavily-key').value = '';
+    $('#ws-api-key').placeholder = ws.hasApiKey ? 'configured — leave blank to keep' : 'optional';
+    $('#ws-brave-key').placeholder = ws.hasBraveApiKey ? 'configured — leave blank to keep' : 'optional';
+    $('#ws-tavily-key').placeholder = ws.hasTavilyApiKey ? 'configured — leave blank to keep' : 'optional';
+
     try {
       const audit = await api('/admin/audit?limit=15');
       const events = audit.events || [];
@@ -3881,6 +3946,53 @@ $('#oidc-save').addEventListener('click', () => withBusy($('#oidc-save'), async 
     setTimeout(() => { $('#oidc-status').textContent = ''; }, 2500);
   } catch (e) {
     $('#oidc-status').textContent = e.message || '';
+    toast(e.message, true);
+  }
+}));
+
+$('#ws-save').addEventListener('click', () => withBusy($('#ws-save'), async () => {
+  const err = $('#ws-error');
+  err.textContent = '';
+  const payload = {};
+  const provider = $('#ws-provider').value;
+  if (provider) payload.provider = provider;
+  const maxUses = $('#ws-max-uses').value.trim();
+  if (maxUses !== '') {
+    const n = Number(maxUses);
+    if (!Number.isFinite(n) || n < 1 || n > 20) { err.textContent = 'Max uses must be between 1 and 20.'; return; }
+    payload.maxUses = Math.floor(n);
+  }
+  const cacheTtl = $('#ws-cache-ttl').value.trim();
+  if (cacheTtl !== '') {
+    const n = Number(cacheTtl);
+    if (!Number.isFinite(n) || n < 0) { err.textContent = 'Cache TTL must be 0 or more seconds.'; return; }
+    payload.cacheTtlMs = Math.floor(n * 1000);
+  }
+  payload.searxngUrl = $('#ws-searxng-url').value.trim();
+  payload.endpoint = $('#ws-endpoint').value.trim();
+  const apiKey = $('#ws-api-key').value.trim();
+  if (apiKey) payload.apiKey = apiKey;
+  const braveKey = $('#ws-brave-key').value.trim();
+  if (braveKey) payload.braveApiKey = braveKey;
+  const tavilyKey = $('#ws-tavily-key').value.trim();
+  if (tavilyKey) payload.tavilyApiKey = tavilyKey;
+  try {
+    const res = await api('/admin/settings', { method: 'POST', body: { web_search_config: payload } });
+    const ws = res.web_search || {};
+    $('#ws-max-uses').value = ws.maxUses != null ? ws.maxUses : '';
+    $('#ws-cache-ttl').value = ws.cacheTtlMs != null ? Math.round(ws.cacheTtlMs / 1000) : '';
+    $('#ws-api-key').value = '';
+    $('#ws-brave-key').value = '';
+    $('#ws-tavily-key').value = '';
+    $('#ws-api-key').placeholder = ws.hasApiKey ? 'configured — leave blank to keep' : 'optional';
+    $('#ws-brave-key').placeholder = ws.hasBraveApiKey ? 'configured — leave blank to keep' : 'optional';
+    $('#ws-tavily-key').placeholder = ws.hasTavilyApiKey ? 'configured — leave blank to keep' : 'optional';
+    loadSettings();
+    $('#ws-status').textContent = 'Saved';
+    toast('Web search settings saved');
+    setTimeout(() => { $('#ws-status').textContent = ''; }, 2500);
+  } catch (e) {
+    err.textContent = e.message || '';
     toast(e.message, true);
   }
 }));

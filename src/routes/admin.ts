@@ -61,6 +61,10 @@ import {
   type UpdateKeyInput,
 } from "../keys";
 import { getPriceOverrides, setPriceOverrides } from "../pricing";
+import {
+  saveWebSearchConfig,
+  webSearchPublicInfo,
+} from "../server-tools";
 import { cacheClear, cacheStats } from "../cache";
 import { getRequestClassModels, setRequestClassModels } from "../routing";
 import {
@@ -1793,6 +1797,7 @@ admin.get("/settings", (c) => {
     claude_alias_tier: getAliasTier(),
     oidc: oidcPublicInfo(),
     oidc_policies: getOidcPolicies(),
+    web_search: webSearchPublicInfo(),
     generated_master_key: config.generatedMasterKey,
   });
 });
@@ -1806,6 +1811,7 @@ admin.post("/settings", async (c) => {
     claude_alias_tier?: unknown;
     oidc_config?: unknown;
     oidc_policies?: unknown;
+    web_search_config?: unknown;
   } | null;
   if (!body) return c.json({ error: { message: "invalid body" } }, 400);
   if (Array.isArray(body.fallback_chain)) {
@@ -1835,6 +1841,9 @@ admin.post("/settings", async (c) => {
     if (body.oidc_policies !== undefined) {
       setOidcPolicies(body.oidc_policies);
     }
+    if (body.web_search_config !== undefined) {
+      saveWebSearchConfig(body.web_search_config);
+    }
   } catch (error) {
     return c.json(
       {
@@ -1854,6 +1863,7 @@ admin.post("/settings", async (c) => {
     claude_alias_tier: getAliasTier(),
     oidc: oidcPublicInfo(),
     oidc_policies: getOidcPolicies(),
+    web_search: webSearchPublicInfo(),
   });
 });
 

@@ -129,14 +129,15 @@ For the full first-run walkthrough (provider → catalog → model exposure → 
 | `COOKIE_SECURE` / `TRUST_PROXY` | — | `1` sends the session cookie with `Secure`. `TRUST_PROXY=1` also trusts `X-Forwarded-*` for login-throttle/audit IPs and `redirect_uri` origin. |
 | `LOGIN_MAX_FAILURES` | `5` | Failed admin logins per IP before blocking. |
 | `LOGIN_WINDOW_MS` | `300000` | Login-throttle window. |
-| `WEB_SEARCH_PROVIDER` | `auto` | Search backend for Anthropic `web_search` server tools on translated OpenAI upstreams: `auto`, `builtin` (`duckduckgo`), `searxng`, `brave`, `tavily`, `custom`, `none`. `auto` picks `custom` when `WEB_SEARCH_ENDPOINT` is set, else `searxng`, then `brave`, then `tavily`, otherwise `builtin` (keyless DuckDuckGo HTML with Lite fallback). |
-| `WEB_SEARCH_ENDPOINT` | — | Custom search endpoint: POST JSON `{query,max_results}`, response array, `{results:[…]}`, or `{web:{results:[…]}}`. |
-| `WEB_SEARCH_API_KEY` | — | Bearer token for the custom search endpoint. |
-| `SEARXNG_URL` | — | Self-hosted SearXNG base URL (uses `/search?format=json&categories=general`). Also accepted as `WEB_SEARCH_SEARXNG_URL`. |
-| `BRAVE_SEARCH_API_KEY` | — | Brave Search API key. |
-| `TAVILY_API_KEY` | — | Tavily API key. |
-| `WEB_SEARCH_MAX_USES` | `5` | Default `web_search` calls per request when the tool omits `max_uses` (capped at 20). |
-| `WEB_SEARCH_BUILTIN_ENDPOINT` / `WEB_SEARCH_BUILTIN_FALLBACK_ENDPOINT` | DuckDuckGo HTML / Lite | Optional overrides for the keyless builtin search endpoint (self-hosting/testing). |
+| `WEB_SEARCH_PROVIDER` | `auto` | Search backend for Anthropic `web_search` server tools that Relay executes locally (only when routing to an OpenAI-compatible upstream; native Anthropic upstreams execute `web_search` themselves). `auto`, `builtin` (`duckduckgo`), `searxng`, `brave`, `tavily`, `custom`, `none`. `auto` picks `custom` when `WEB_SEARCH_ENDPOINT` is set, else `searxng`, then `brave`, then `tavily`, otherwise `builtin` (keyless DuckDuckGo HTML with Lite fallback). |
+| `WEB_SEARCH_ENDPOINT` | �?" | Custom search endpoint (used when provider is `custom`, or selected by `auto`). POST body: `{"query":"�?�","max_results":5}`. Response: a JSON array of result objects, or `{ "results": [...] }`, or `{ "web": { "results": [...] } }`. Each result may include `title`/`name`, `url`/`link`/`href`, `snippet`/`description`/`content`, `page_age`/`age`/`published`/`date`. |
+| `WEB_SEARCH_API_KEY` | �?" | Optional Bearer token sent as `Authorization: Bearer <key>` to the custom search endpoint. |
+| `SEARXNG_URL` | �?" | Self-hosted SearXNG base URL (Relay calls `/search?q=�?�&format=json&categories=general`). Also accepted as `WEB_SEARCH_SEARXNG_URL`. |
+| `BRAVE_SEARCH_API_KEY` | �?" | Brave Search API key (`X-Subscription-Token`). |
+| `TAVILY_API_KEY` | �?" | Tavily API key (Bearer). |
+| `WEB_SEARCH_MAX_USES` | `5` | Default `web_search` tool calls per request when the Anthropic tool omits `max_uses` (clamped to 1�?"20). |
+| `WEB_SEARCH_CACHE_TTL_MS` | `300000` | Cache successful search results for this many ms (`0` disables). Transient provider errors are not cached. |
+| `WEB_SEARCH_BUILTIN_ENDPOINT` / `WEB_SEARCH_BUILTIN_FALLBACK_ENDPOINT` | DuckDuckGo HTML / Lite | Optional overrides for the keyless builtin search endpoints (self-hosting/testing). |
 | `OIDC_ISSUER` | — | OIDC issuer URL (without `/.well-known/...`) for the **relying-party** feature. Enables external-IdP SSO when set with an audience; separate from the built-in OIDC Provider. Discovery and JWKS fetches reject redirects, and OIDC endpoints (authorization/token/userinfo) must be HTTPS — loopback `http://127.0.0.1` is allowed for local dev. |
 | `OIDC_AUDIENCE` | — | Allowed token audience(s), comma/space-separated. If unset, defaults to `OIDC_CLIENT_ID`. |
 | `OIDC_CLIENT_ID` | — | Client ID used for external-IdP **dashboard SSO** authorization-code + PKCE login (`rc_session`). Local dashboard login does not use it. |
@@ -1038,6 +1039,63 @@ src/
   routes/dashboard.ts  serves the UI at /
   dashboard.html    dark monochrome dashboard
 ```
+
+## Web search (server tool)
+
+Relay supports Anthropic `web_search` / `web_search_*` server tools in `/v1/messages` requests.
+
+- **Native Anthropic upstreams** (`provider.type: "anthropic"`, or a `commandcode` provider whose upstream model resolves to a Claude model): the tool is forwarded upstream and executed by the provider. The `WEB_SEARCH_*` settings below do **not** apply.
+- **OpenAI-compatible upstreams**: Relay executes the search itself, then continues the model loop with `server_tool_use` + `web_search_tool_result` blocks (streaming and non-streaming). Results are not cached in the response cache; retries/fallbacks stop once a search has run.
+
+### Setup
+
+**Dashboard (preferred): Settings → Pricing & cache → Web search.** Pick the provider, fill the URL/keys, set max uses and cache TTL, and press **Save web search**. Changes apply immediately (no restart). Secrets are stored encrypted at rest (when `ROUTER_ENCRYPTION_KEY` is set) and never returned by the API — only `hasApiKey` / `hasBraveApiKey` / `hasTavilyApiKey` booleans are exposed; leaving a secret field blank keeps the existing value.
+
+**Admin API:** `POST /admin/settings` with `web_search_config` (partial object; fields: `provider`, `endpoint`, `apiKey`, `searxngUrl`, `braveApiKey`, `tavilyApiKey`, `maxUses`, `cacheTtlMs`, `builtinEndpoint`, `builtinFallbackEndpoint`). `GET /admin/settings` returns the current `web_search` view (no secret values).
+
+**Environment variables** remain supported as fallback: a stored setting wins when present, otherwise the env var is used. Dashboard/API changes apply immediately, no restart needed.
+
+| Mode | Settings / env | Notes |
+| --- | --- | --- |
+| Default (keyless) | Provider `auto` (default) | Uses DuckDuckGo HTML, with Lite fallback. No API key. |
+| Self-hosted SearXNG | Provider `searxng` (or `auto`) + `SEARXNG_URL=https://searxng.example.com` | Relay calls `GET <SEARXNG_URL>/search?q=...&format=json&categories=general`. `WEB_SEARCH_SEARXNG_URL` is also accepted. |
+| Brave Search | Provider `brave` (or `auto`) + `BRAVE_SEARCH_API_KEY=...` | Calls Brave web search API. |
+| Tavily | Provider `tavily` (or `auto`) + `TAVILY_API_KEY=...` | Calls Tavily search API. |
+| Custom endpoint | Provider `custom` (or `auto`) + `WEB_SEARCH_ENDPOINT=https://...` | See contract below. Optional `WEB_SEARCH_API_KEY` is sent as `Authorization: Bearer <key>`. |
+| Disabled | Provider `none` | Requests return a `web_search_tool_result_error` (`unavailable`). |
+
+`auto` precedence: `custom` (`WEB_SEARCH_ENDPOINT` set) > `searxng` (`SEARXNG_URL` set) > `brave` > `tavily` > `builtin`.
+
+Tuning (also in the card and in `web_search_config`):
+
+- `maxUses` / `WEB_SEARCH_MAX_USES` (default `5`, max `20`) — default per-request tool-call limit when the Anthropic tool omits `max_uses`.
+- `cacheTtlMs` / `WEB_SEARCH_CACHE_TTL_MS` (default `300000`) — caches successful search results; set `0` to disable. Provider errors are not cached.
+- `builtinEndpoint` / `builtinFallbackEndpoint` (or `WEB_SEARCH_BUILTIN_ENDPOINT` / `WEB_SEARCH_BUILTIN_FALLBACK_ENDPOINT`) — override the built-in DuckDuckGo endpoints (self-hosting/testing).
+
+### Custom endpoint contract
+
+When `WEB_SEARCH_PROVIDER=custom` (or `auto` selects it), Relay POSTs:
+
+```json
+{ "query": "latest bun release", "max_results": 5 }
+```
+
+Headers: `content-type: application/json`, plus `Authorization: Bearer <WEB_SEARCH_API_KEY>` when configured.
+
+The endpoint must return JSON in one of these shapes:
+
+- `[{ "title": "...", "url": "https://...", "snippet": "...", "page_age": "..." }, ...]`
+- `{ "results": [ ...same items... ] }`
+- `{ "web": { "results": [ ...same items... ] } }`
+
+Accepted field aliases: `title`/`name`, `url`/`link`/`href`, `snippet`/`description`/`content`/`text`, `page_age`/`age`/`published`/`date`/`published_date`. Invalid/empty URLs are dropped; results are deduped by URL.
+
+### Behavior and limits
+
+- Domain filters: Anthropic tool `allowed_domains` / `blocked_domains` are enforced by Relay (blocked wins).
+- Query validation: empty queries return `invalid_input`; queries longer than 2000 chars return `query_too_long`.
+- Provider failures/rate limits surface as `web_search_tool_result_error` codes (`unavailable`, `too_many_requests`, `max_uses_exceeded`).
+- Search requests time out after 15 seconds. Outbound search fetches do not follow redirects.
 
 ## Notes
 

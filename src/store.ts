@@ -476,6 +476,9 @@ const KNOWN_SETTINGS_SECRET_PATHS = new Set<string>([
   "desktop_bootstrap_config.api_key_encrypted",
   "desktop_bootstrap_config.token_encrypted",
   "oidc_config.clientSecret",
+  "web_search_config.apiKey",
+  "web_search_config.braveApiKey",
+  "web_search_config.tavilyApiKey",
 ]);
 
 export interface SecretEncryptionStatus {

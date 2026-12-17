@@ -4,9 +4,12 @@ import {
   collectClientToolNames,
   executeWebSearch,
   extractWebSearchTools,
+  getWebSearchConfig,
   hasWebSearchTools,
   newServerToolUseId,
   resetWebSearchCache,
+  resolveWebSearchProvider,
+  saveWebSearchConfig,
   serverToolUseBlock,
   toOpenAIFunctionTool,
   webSearchResultBlock,
@@ -1473,5 +1476,50 @@ describe("server tool hardening", () => {
       (message) => message.role === "assistant",
     );
     expect(streamAssistant.reasoning_content).toBe("stream plan");
+  });
+});
+
+describe("web search settings storage", () => {
+  afterAll(() => {
+    // Restore/clear the stored web-search settings so other tests see env defaults.
+    store.setSetting("web_search_config", {});
+    resetWebSearchCache();
+  });
+
+  test("settings config overrides env and takes precedence in provider resolution", async () => {
+    saveWebSearchConfig({
+      provider: "custom",
+      endpoint: `http://127.0.0.1:${searchServer.port}/search`,
+      apiKey: "settings-search-key",
+      maxUses: 3,
+      cacheTtlMs: 0,
+    });
+    // Env points elsewhere; settings must win.
+    process.env.WEB_SEARCH_PROVIDER = "none";
+    process.env.WEB_SEARCH_ENDPOINT = "http://127.0.0.1:1/other";
+
+    const cfg = getWebSearchConfig();
+    expect(cfg.provider).toBe("custom");
+    expect(cfg.endpoint).toBe(`http://127.0.0.1:${searchServer.port}/search`);
+    expect(cfg.maxUses).toBe(3);
+    expect(cfg.hasApiKey).toBe(true);
+    expect(resolveWebSearchProvider()).toBe("custom");
+
+    searchRequests = [];
+    const outcome = await executeWebSearch("settings path query", {
+      name: "web_search",
+      type: "web_search_20250305",
+      maxUses: 5,
+    });
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.results.length).toBeGreaterThan(0);
+    expect(searchRequests).toHaveLength(1);
+    expect(searchRequests[0]!.authorization).toBe("Bearer settings-search-key");
+
+    // max_uses falls back to the stored maxUses when the tool omits it.
+    const tools = extractWebSearchTools({
+      tools: [{ type: "web_search_20250305", name: "web_search" }],
+    });
+    expect(tools[0]!.maxUses).toBe(3);
   });
 });

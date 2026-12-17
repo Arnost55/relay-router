@@ -226,12 +226,12 @@ The complete endpoint table is in **[docs/reference.md → Admin API](docs/refer
 | `BACKUP_RETENTION_COUNT` | `7` | Snapshots kept under `DATA_DIR/backups` (`0` disables pruning). |
 | `RESPONSE_CACHE_TTL_MS` | `0` | Exact response-cache TTL (`0` disables caching). |
 | `OIDC_ISSUER` · `OIDC_AUDIENCE` | — | Enable external-IdP OIDC API auth and dashboard SSO (relying party — separate from the built-in OIDC Provider). |
-| `WEB_SEARCH_PROVIDER` | `auto` | `auto`, `builtin` (DuckDuckGo), `searxng`, `brave`, `tavily`, `custom`, `none`. |
+| `WEB_SEARCH_PROVIDER` | `auto` | Web search backend for Anthropic `web_search` on OpenAI-compatible upstreams: `auto`, `builtin` (DuckDuckGo), `searxng`, `brave`, `tavily`, `custom`, `none`. Fallback only — configure in **Settings → Pricing & cache → Web search** (`web_search_config`). |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | — | Enable OTLP/HTTP trace export. |
 
 Built-in OIDC Provider settings (issuer, TTLs, registration policy, clients) are stored in the database and managed from the **Identity** view or the admin API — no extra environment variable is required beyond `PUBLIC_URL`, `ROUTER_ENCRYPTION_KEY`, and the proxy/cookie settings. The one exception is password-reset email: set `SMTP_HOST` (plus `SMTP_TLS`/`SMTP_FROM` and credentials as needed) and Relay sends reset links over SMTP with its built-in dependency-free client; leave it unset and only `/forgot-password` is disabled. See **[docs/oidc-provider.md](docs/oidc-provider.md)**.
 
-See **[docs/reference.md → Environment](docs/reference.md#environment)** for every variable, including OIDC, retries, breakers, web search, metrics auth, Redis, proxy/cookie settings, and `PG_BRIDGE_TIMEOUT_MS`.
+See **[docs/reference.md → Environment](docs/reference.md#environment)** for every variable, including OIDC, retries, breakers, metrics auth, Redis, proxy/cookie settings, and `PG_BRIDGE_TIMEOUT_MS`. For web search setup (providers, custom endpoint contract, limits), see **[docs/reference.md · Web search (server tool)](docs/reference.md#web-search-server-tool)**.
 
 ## Operations
 

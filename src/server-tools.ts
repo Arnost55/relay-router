@@ -1,3 +1,6 @@
+import { getSetting, setSetting } from "./store";
+import { decryptSecret, encryptSecret } from "./secrets";
+
 type Dict = Record<string, any>;
 
 export interface WebSearchToolConfig {
@@ -33,11 +36,172 @@ const MAX_QUERY_LENGTH = 2000;
 const SEARCH_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_RESULTS = 5;
 
-function envInt(name: string, fallback: number): number {
-  const raw = process.env[name];
-  if (raw === undefined || raw === "") return fallback;
-  const value = Number.parseInt(raw, 10);
-  return Number.isFinite(value) ? value : fallback;
+export interface WebSearchStoredConfig {
+  provider?: string;
+  endpoint?: string;
+  apiKey?: string;
+  searxngUrl?: string;
+  braveApiKey?: string;
+  tavilyApiKey?: string;
+  maxUses?: number;
+  cacheTtlMs?: number;
+  builtinEndpoint?: string;
+  builtinFallbackEndpoint?: string;
+}
+
+export interface WebSearchPublicConfig {
+  provider: string;
+  endpoint: string;
+  searxngUrl: string;
+  maxUses: number;
+  cacheTtlMs: number;
+  builtinEndpoint: string;
+  builtinFallbackEndpoint: string;
+  hasApiKey: boolean;
+  hasBraveApiKey: boolean;
+  hasTavilyApiKey: boolean;
+}
+
+const WEB_SEARCH_SETTING_KEY = "web_search_config";
+const WEB_SEARCH_PROVIDERS = new Set([
+  "auto",
+  "builtin",
+  "duckduckgo",
+  "searxng",
+  "brave",
+  "tavily",
+  "custom",
+  "none",
+]);
+
+function trimStr(v: unknown): string {
+  return typeof v === "string" ? v.trim() : "";
+}
+
+function getStoredWebSearchConfig(): WebSearchStoredConfig {
+  const raw = getSetting<unknown>(WEB_SEARCH_SETTING_KEY, {});
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const o = raw as Record<string, unknown>;
+  const out: WebSearchStoredConfig = {};
+  if (typeof o.provider === "string") out.provider = o.provider.trim().toLowerCase();
+  if (typeof o.endpoint === "string") out.endpoint = o.endpoint.trim();
+  if (typeof o.apiKey === "string") out.apiKey = o.apiKey;
+  if (typeof o.searxngUrl === "string") out.searxngUrl = o.searxngUrl.trim();
+  if (typeof o.braveApiKey === "string") out.braveApiKey = o.braveApiKey;
+  if (typeof o.tavilyApiKey === "string") out.tavilyApiKey = o.tavilyApiKey;
+  if (typeof o.maxUses === "number" && Number.isFinite(o.maxUses)) out.maxUses = Math.floor(o.maxUses);
+  if (typeof o.cacheTtlMs === "number" && Number.isFinite(o.cacheTtlMs)) out.cacheTtlMs = Math.floor(o.cacheTtlMs);
+  if (typeof o.builtinEndpoint === "string") out.builtinEndpoint = o.builtinEndpoint.trim();
+  if (typeof o.builtinFallbackEndpoint === "string") out.builtinFallbackEndpoint = o.builtinFallbackEndpoint.trim();
+  return out;
+}
+
+function cfgStr(setting: string | undefined, ...envNames: string[]): string {
+  const s = trimStr(setting);
+  if (s) return s;
+  for (const name of envNames) {
+    const e = (process.env[name] || "").trim();
+    if (e) return e;
+  }
+  return "";
+}
+
+function cfgSecret(setting: string | undefined, ...envNames: string[]): string {
+  const s = typeof setting === "string" ? setting : "";
+  if (s) {
+    const dec = decryptSecret(s);
+    if (dec.trim()) return dec.trim();
+  }
+  for (const name of envNames) {
+    const e = (process.env[name] || "").trim();
+    if (e) return e;
+  }
+  return "";
+}
+
+export function getWebSearchConfig(): WebSearchPublicConfig {
+  const s = getStoredWebSearchConfig();
+  const providerRaw = cfgStr(s.provider, "WEB_SEARCH_PROVIDER").toLowerCase() || "auto";
+  const provider = WEB_SEARCH_PROVIDERS.has(providerRaw) ? providerRaw : "auto";
+  const maxUsesEnv = Number.parseInt(process.env.WEB_SEARCH_MAX_USES ?? "", 10);
+  const maxUsesRaw = s.maxUses ?? (Number.isFinite(maxUsesEnv) ? maxUsesEnv : undefined);
+  const maxUses = Number.isFinite(maxUsesRaw as number)
+    ? Math.max(1, Math.min(MAX_USES_CAP, Math.floor(maxUsesRaw as number)))
+    : DEFAULT_MAX_USES;
+  const cacheEnv = Number.parseInt(process.env.WEB_SEARCH_CACHE_TTL_MS ?? "", 10);
+  const cacheRaw = s.cacheTtlMs ?? (Number.isFinite(cacheEnv) ? cacheEnv : undefined);
+  const cacheTtlMs =
+    typeof cacheRaw === "number" && Number.isFinite(cacheRaw)
+      ? Math.max(0, Math.floor(cacheRaw))
+      : DEFAULT_WEB_SEARCH_CACHE_TTL_MS;
+  return {
+    provider,
+    endpoint: cfgStr(s.endpoint, "WEB_SEARCH_ENDPOINT"),
+    searxngUrl: cfgStr(s.searxngUrl, "SEARXNG_URL", "WEB_SEARCH_SEARXNG_URL"),
+    maxUses,
+    cacheTtlMs,
+    builtinEndpoint: cfgStr(s.builtinEndpoint, "WEB_SEARCH_BUILTIN_ENDPOINT"),
+    builtinFallbackEndpoint: cfgStr(s.builtinFallbackEndpoint, "WEB_SEARCH_BUILTIN_FALLBACK_ENDPOINT"),
+    hasApiKey: !!cfgSecret(s.apiKey, "WEB_SEARCH_API_KEY"),
+    hasBraveApiKey: !!cfgSecret(s.braveApiKey, "BRAVE_SEARCH_API_KEY"),
+    hasTavilyApiKey: !!cfgSecret(s.tavilyApiKey, "TAVILY_API_KEY"),
+  };
+}
+
+export function webSearchPublicInfo(): WebSearchPublicConfig {
+  return getWebSearchConfig();
+}
+
+export function saveWebSearchConfig(input: unknown): WebSearchPublicConfig {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("web_search_config must be an object");
+  }
+  const obj = input as Record<string, unknown>;
+  const next: WebSearchStoredConfig = { ...getStoredWebSearchConfig() };
+
+  if ("provider" in obj) {
+    const p = trimStr(obj.provider).toLowerCase();
+    if (!WEB_SEARCH_PROVIDERS.has(p)) throw new Error("web_search_config.provider is invalid");
+    next.provider = p;
+  }
+  if ("endpoint" in obj) next.endpoint = trimStr(obj.endpoint);
+  if ("searxngUrl" in obj) next.searxngUrl = trimStr(obj.searxngUrl);
+  if ("builtinEndpoint" in obj) next.builtinEndpoint = trimStr(obj.builtinEndpoint);
+  if ("builtinFallbackEndpoint" in obj) next.builtinFallbackEndpoint = trimStr(obj.builtinFallbackEndpoint);
+  if ("maxUses" in obj) {
+    const n = Number(obj.maxUses);
+    if (!Number.isFinite(n) || n < 1 || n > MAX_USES_CAP) {
+      throw new Error("web_search_config.maxUses must be between 1 and 20");
+    }
+    next.maxUses = Math.floor(n);
+  }
+  if ("cacheTtlMs" in obj) {
+    const n = Number(obj.cacheTtlMs);
+    if (!Number.isFinite(n) || n < 0 || n > 86_400_000) {
+      throw new Error("web_search_config.cacheTtlMs must be between 0 and 86400000");
+    }
+    next.cacheTtlMs = Math.floor(n);
+  }
+  const setSecret = (key: "apiKey" | "braveApiKey" | "tavilyApiKey", value: unknown) => {
+    if (value === null) {
+      next[key] = "";
+      return;
+    }
+    if (value === undefined) return;
+    if (typeof value !== "string") {
+      throw new Error("web_search_config secret must be a string or null");
+    }
+    const v = value.trim();
+    if (!v) return;
+    next[key] = encryptSecret(v);
+  };
+  if ("apiKey" in obj) setSecret("apiKey", obj.apiKey);
+  if ("braveApiKey" in obj) setSecret("braveApiKey", obj.braveApiKey);
+  if ("tavilyApiKey" in obj) setSecret("tavilyApiKey", obj.tavilyApiKey);
+
+  setSetting(WEB_SEARCH_SETTING_KEY, next);
+  resetWebSearchCache();
+  return getWebSearchConfig();
 }
 
 function domainList(value: unknown): string[] | undefined {
@@ -73,7 +237,7 @@ export function extractWebSearchTools(body: Dict): WebSearchToolConfig[] {
     const maxUsesRaw =
       Number.isFinite(rawMax) && rawMax > 0
         ? Math.floor(rawMax)
-        : envInt("WEB_SEARCH_MAX_USES", DEFAULT_MAX_USES);
+        : getWebSearchConfig().maxUses;
     const maxUses = Math.max(1, Math.min(MAX_USES_CAP, Math.floor(maxUsesRaw)));
     const config: WebSearchToolConfig = {
       name,
@@ -281,17 +445,16 @@ export type WebSearchProvider =
   | "custom"
   | "none";
 
-function searxngBaseUrl(): string {
-  const raw = (process.env.SEARXNG_URL || process.env.WEB_SEARCH_SEARXNG_URL || "").trim();
-  return raw.replace(/\/+$/, "");
+function searxngBaseUrl(cfg = getWebSearchConfig()): string {
+  return cfg.searxngUrl.replace(/\/+$/, "");
 }
 
-export function resolveWebSearchProvider(): WebSearchProvider {
-  const configured = (process.env.WEB_SEARCH_PROVIDER || "auto").trim().toLowerCase();
-  const endpoint = (process.env.WEB_SEARCH_ENDPOINT || "").trim();
-  const braveKey = (process.env.BRAVE_SEARCH_API_KEY || "").trim();
-  const tavilyKey = (process.env.TAVILY_API_KEY || "").trim();
-  const searxngUrl = searxngBaseUrl();
+export function resolveWebSearchProvider(cfg = getWebSearchConfig()): WebSearchProvider {
+  const configured = (cfg.provider || "auto").trim().toLowerCase();
+  const endpoint = cfg.endpoint;
+  const braveKey = cfg.hasBraveApiKey;
+  const tavilyKey = cfg.hasTavilyApiKey;
+  const searxngUrl = searxngBaseUrl(cfg);
 
   const auto = (): WebSearchProvider => {
     if (endpoint) return "custom";
@@ -614,11 +777,10 @@ async function fetchBuiltin(
   _maxResults: number,
   signal?: AbortSignal,
 ): Promise<WebSearchOutcome> {
-  const primaryEndpoint =
-    (process.env.WEB_SEARCH_BUILTIN_ENDPOINT || "").trim() || BUILTIN_DEFAULT_ENDPOINT;
+  const cfg = getWebSearchConfig();
+  const primaryEndpoint = cfg.builtinEndpoint || BUILTIN_DEFAULT_ENDPOINT;
   const fallbackEndpoint =
-    (process.env.WEB_SEARCH_BUILTIN_FALLBACK_ENDPOINT || "").trim() ||
-    BUILTIN_DEFAULT_FALLBACK_ENDPOINT;
+    cfg.builtinFallbackEndpoint || BUILTIN_DEFAULT_FALLBACK_ENDPOINT;
   const headers = {
     "user-agent": BROWSER_USER_AGENT,
     accept: "text/html,application/xhtml+xml",
@@ -709,9 +871,10 @@ async function fetchCustom(
   maxResults: number,
   signal?: AbortSignal,
 ): Promise<WebSearchOutcome> {
-  const endpoint = (process.env.WEB_SEARCH_ENDPOINT || "").trim();
+  const cfg = getWebSearchConfig();
+  const endpoint = cfg.endpoint;
   if (!endpoint) return { results: [], error: "unavailable" };
-  const apiKey = (process.env.WEB_SEARCH_API_KEY || "").trim();
+  const apiKey = cfgSecret(getStoredWebSearchConfig().apiKey, "WEB_SEARCH_API_KEY");
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
   const res = await safeFetch(
@@ -748,7 +911,7 @@ async function fetchBrave(
   maxResults: number,
   signal?: AbortSignal,
 ): Promise<WebSearchOutcome> {
-  const apiKey = (process.env.BRAVE_SEARCH_API_KEY || "").trim();
+  const apiKey = cfgSecret(getStoredWebSearchConfig().braveApiKey, "BRAVE_SEARCH_API_KEY");
   if (!apiKey) return { results: [], error: "unavailable" };
   const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(query)}&count=${maxResults}`;
   const res = await safeFetch(
@@ -781,7 +944,7 @@ async function fetchTavily(
   maxResults: number,
   signal?: AbortSignal,
 ): Promise<WebSearchOutcome> {
-  const apiKey = (process.env.TAVILY_API_KEY || "").trim();
+  const apiKey = cfgSecret(getStoredWebSearchConfig().tavilyApiKey, "TAVILY_API_KEY");
   if (!apiKey) return { results: [], error: "unavailable" };
   const res = await safeFetch(
     "https://api.tavily.com/search",
@@ -825,11 +988,8 @@ export function resetWebSearchCache(): void {
 }
 
 function webSearchCacheTtlMs(): number {
-  const raw = process.env.WEB_SEARCH_CACHE_TTL_MS;
-  if (raw === undefined || raw === "") return DEFAULT_WEB_SEARCH_CACHE_TTL_MS;
-  const value = Number.parseInt(raw, 10);
-  if (!Number.isFinite(value) || value <= 0) return 0;
-  return value;
+  const cfg = getWebSearchConfig();
+  return cfg.cacheTtlMs;
 }
 
 function normalizeSearchQuery(query: string): string {
