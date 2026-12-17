@@ -76,6 +76,14 @@ export const RELAY_OWNED_PROFILE_KEYS = [
   "disableDeploymentModeChooser",
   "inferenceSessionLifetimeSec",
   "inferenceStreamIdleTimeoutSec",
+  "bootstrapEnabled",
+  "bootstrapUrl",
+  "bootstrapHeaders",
+  "bootstrapHeadersHelper",
+  "bootstrapOidc",
+  "trustBootstrapDelivery",
+  "configRecheckIntervalMinutes",
+  "relaunchEnforcementHours",
 ];
 
 /** Keep in sync with src/enterprise-policy.ts DESKTOP_MANAGED_PROFILE_KEYS. */
@@ -137,6 +145,17 @@ const OIDC_KEYS = new Set([
   "scopes",
   "bearerTokenType",
   "authFlow",
+  "additionalRedirectReferrerHosts",
+  "authorizationUrl",
+  "tokenUrl",
+]);
+
+const BOOTSTRAP_OIDC_KEYS = new Set([
+  "clientId",
+  "issuer",
+  "scopes",
+  "redirectPort",
+  "redirectHost",
   "additionalRedirectReferrerHosts",
   "authorizationUrl",
   "tokenUrl",
@@ -301,6 +320,108 @@ function validateOidc(raw) {
       raw.tokenUrl,
       "profile.inferenceIdpOidc.tokenUrl",
     );
+  }
+  return out;
+}
+
+function validateStringRecord(value, label, options = {}) {
+  const maxEntries = options.maxEntries ?? 100;
+  const maxKeyLength = options.maxKeyLength ?? 256;
+  const maxValueLength = options.maxValueLength ?? 8192;
+  if (!isPlainObject(value)) {
+    fail(`${label} must be an object`);
+  }
+  const keys = Object.keys(value);
+  if (keys.length > maxEntries) {
+    fail(`${label} has too many entries (max ${maxEntries})`);
+  }
+  const out = {};
+  for (const key of keys) {
+    if (!key || key.length > maxKeyLength || /[\x00-\x1f\x7f]/.test(key)) {
+      fail(
+        `${label} keys must be non-empty printable strings (max ${maxKeyLength} characters)`,
+      );
+    }
+    const item = value[key];
+    if (typeof item !== "string") {
+      fail(`${label}.${key} must be a string`);
+    }
+    if (item.length > maxValueLength) {
+      fail(`${label}.${key} is too long`);
+    }
+    if (/[\x00]/.test(item)) {
+      fail(`${label}.${key} must not contain NUL characters`);
+    }
+    if (options.forbidHeaderBreaks && /[\r\n]/.test(item)) {
+      fail(`${label}.${key} must not contain CR/LF characters`);
+    }
+    out[key] = item;
+  }
+  return out;
+}
+
+function validateBootstrapOidc(raw, label = "profile.bootstrapOidc") {
+  if (!isPlainObject(raw)) fail(`${label} must be an object`);
+  for (const key of Object.keys(raw)) {
+    if (!BOOTSTRAP_OIDC_KEYS.has(key)) {
+      fail(`${label} has unknown key "${key}"`);
+    }
+  }
+  const clientId = requireNonEmptyString(raw.clientId, `${label}.clientId`);
+  const out = { clientId };
+  if (raw.issuer !== undefined) {
+    out.issuer = normalizeHttpUrl(raw.issuer, `${label}.issuer`);
+  }
+  if (raw.authorizationUrl !== undefined) {
+    out.authorizationUrl = normalizeHttpUrl(
+      raw.authorizationUrl,
+      `${label}.authorizationUrl`,
+    );
+  }
+  if (raw.tokenUrl !== undefined) {
+    out.tokenUrl = normalizeHttpUrl(raw.tokenUrl, `${label}.tokenUrl`);
+  }
+  if (raw.scopes !== undefined) {
+    if (typeof raw.scopes !== "string") {
+      fail(`${label}.scopes must be a string`);
+    }
+    if (/[\x00-\x1f\x7f]/.test(raw.scopes)) {
+      fail(`${label}.scopes must not contain control characters`);
+    }
+    out.scopes = raw.scopes;
+  }
+  if (raw.redirectPort !== undefined) {
+    if (
+      typeof raw.redirectPort !== "number" ||
+      !Number.isInteger(raw.redirectPort) ||
+      raw.redirectPort < 1 ||
+      raw.redirectPort > 65535
+    ) {
+      fail(`${label}.redirectPort must be an integer between 1 and 65535`);
+    }
+    out.redirectPort = raw.redirectPort;
+  }
+  if (raw.redirectHost !== undefined) {
+    if (raw.redirectHost !== "127.0.0.1" && raw.redirectHost !== "localhost") {
+      fail(`${label}.redirectHost must be "127.0.0.1" or "localhost"`);
+    }
+    out.redirectHost = raw.redirectHost;
+  }
+  if (raw.additionalRedirectReferrerHosts !== undefined) {
+    if (typeof raw.additionalRedirectReferrerHosts !== "string") {
+      fail(`${label}.additionalRedirectReferrerHosts must be a string`);
+    }
+    out.additionalRedirectReferrerHosts =
+      raw.additionalRedirectReferrerHosts;
+  }
+  const hasIssuer = out.issuer !== undefined;
+  const hasUrls =
+    out.authorizationUrl !== undefined && out.tokenUrl !== undefined;
+  if (!hasIssuer && !hasUrls) {
+    fail(`${label} requires an issuer or both authorizationUrl and tokenUrl`);
+  }
+  if ((out.authorizationUrl !== undefined) !== (out.tokenUrl !== undefined)) {
+    fail(`${label} must set authorizationUrl and tokenUrl together`);
   }
   return out;
 }
@@ -514,6 +635,56 @@ function validateProfile(raw, credentialKind) {
         break;
       case "deploymentMode":
         if (value !== "3p") fail('profile.deploymentMode must be "3p"');
+        out[key] = value;
+        break;
+      case "bootstrapEnabled":
+      case "trustBootstrapDelivery":
+        if (typeof value !== "boolean") {
+          fail(`profile.${key} must be a boolean`);
+        }
+        out[key] = value;
+        break;
+      case "bootstrapUrl":
+        out[key] = normalizeHttpUrl(value, "profile.bootstrapUrl");
+        break;
+      case "bootstrapHeadersHelper":
+        out[key] = requireNonEmptyString(
+          value,
+          "profile.bootstrapHeadersHelper",
+        );
+        break;
+      case "bootstrapHeaders":
+        out[key] = validateStringRecord(value, "profile.bootstrapHeaders", {
+          forbidHeaderBreaks: true,
+        });
+        break;
+      case "bootstrapOidc":
+        out[key] = validateBootstrapOidc(value);
+        break;
+      case "configRecheckIntervalMinutes":
+        if (
+          typeof value !== "number" ||
+          !Number.isInteger(value) ||
+          value < 2 ||
+          value > 30
+        ) {
+          fail(
+            "profile.configRecheckIntervalMinutes must be an integer between 2 and 30",
+          );
+        }
+        out[key] = value;
+        break;
+      case "relaunchEnforcementHours":
+        if (
+          typeof value !== "number" ||
+          !Number.isInteger(value) ||
+          value < 0 ||
+          value > 336
+        ) {
+          fail(
+            "profile.relaunchEnforcementHours must be an integer between 0 and 336",
+          );
+        }
         out[key] = value;
         break;
       default:

@@ -27,6 +27,10 @@ import {
   clearEnterprisePolicy,
   setEnterprisePolicy,
 } from "../src/enterprise-policy";
+import {
+  DESKTOP_BOOTSTRAP_SETTING_KEY,
+  saveDesktopBootstrapConfig,
+} from "../src/desktop-bootstrap";
 
 const app = new Hono();
 app.route("/admin", admin);
@@ -755,6 +759,33 @@ describe("buildDesktopConfig", () => {
     expect(withLifetimes.profile.inferenceSessionLifetimeSec).toBe(28800);
     expect(withLifetimes.profile.inferenceStreamIdleTimeoutSec).toBe(120);
 
+    const withBootstrap = await buildDesktopConfig(
+      {
+        credential_kind: "interactive",
+        bootstrap_enabled: true,
+        bootstrap_url: `${origin}/desktop/bootstrap`,
+        bootstrap_headers: { "X-Relay-Bootstrap-Token": "relay-boot-test" },
+        bootstrap_headers_helper: "/usr/local/bin/relay-bootstrap-headers",
+        trust_bootstrap_delivery: true,
+        config_recheck_interval_minutes: 10,
+        relaunch_enforcement_hours: 24,
+      },
+      origin,
+    );
+    expect(withBootstrap.profile.bootstrapEnabled).toBe(true);
+    expect(withBootstrap.profile.bootstrapUrl).toBe(`${origin}/desktop/bootstrap`);
+    expect(withBootstrap.profile.bootstrapHeaders).toEqual({
+      "X-Relay-Bootstrap-Token": "relay-boot-test",
+    });
+    expect(withBootstrap.profile.trustBootstrapDelivery).toBe(true);
+    expect(withBootstrap.profile.configRecheckIntervalMinutes).toBe(10);
+    expect(withBootstrap.profile.relaunchEnforcementHours).toBe(24);
+    expect(
+      decodeDesktopConfig(encodeDesktopConfig(withBootstrap)).profile
+        .bootstrapOidc,
+    ).toBeUndefined();
+    expect(withBootstrap.profile.bootstrapOidc).toBeUndefined();
+
     // Empty model selection is allowed and encodes zero entries.
     const noModels = await buildDesktopConfig(
       { credential_kind: "interactive", models: [] },
@@ -813,6 +844,51 @@ describe("buildDesktopConfig", () => {
       () =>
         buildDesktopConfig(
           { credential_kind: "interactive", api_key: "sk-relay-abc123456789" },
+          origin,
+        ),
+      () =>
+        buildDesktopConfig(
+          { credential_kind: "interactive", bootstrap_enabled: "yes" as any },
+          origin,
+        ),
+      () =>
+        buildDesktopConfig(
+          {
+            credential_kind: "interactive",
+            bootstrap_url: "ftp://relay.example.com/desktop/bootstrap",
+          },
+          origin,
+        ),
+      () =>
+        buildDesktopConfig(
+          {
+            credential_kind: "interactive",
+            bootstrap_headers: { Authorization: "Bearer a\r\nB: c" },
+          },
+          origin,
+        ),
+      () =>
+        buildDesktopConfig(
+          {
+            credential_kind: "interactive",
+            bootstrap_oidc: { clientId: "relay-desktop" },
+          },
+          origin,
+        ),
+      () =>
+        buildDesktopConfig(
+          {
+            credential_kind: "interactive",
+            config_recheck_interval_minutes: 1,
+          },
+          origin,
+        ),
+      () =>
+        buildDesktopConfig(
+          {
+            credential_kind: "interactive",
+            relaunch_enforcement_hours: 337,
+          },
           origin,
         ),
       () =>
@@ -1042,6 +1118,44 @@ describe("admin desktop-config API", () => {
       expect(data.key).toBeUndefined();
     } finally {
       keys.revokeApiKey(existing.key.id);
+    }
+  });
+
+  test("auto-includes bootstrap polling keys when bootstrap config is saved", async () => {
+    const original = store.getSetting(DESKTOP_BOOTSTRAP_SETTING_KEY, null);
+    try {
+      const saved = saveDesktopBootstrapConfig({
+        credential_kind: "interactive",
+        models: "visible",
+        require_token: true,
+      });
+      expect(saved.token).toBeTruthy();
+      const res = await postJson("/admin/desktop-config", {
+        credential_kind: "interactive",
+        models: "visible",
+      });
+      expect(res.status).toBe(200);
+      const data = (await res.json()) as any;
+      const profile = data.config.profile;
+      expect(profile.bootstrapEnabled).toBe(true);
+      expect(profile.bootstrapUrl).toMatch(/\/desktop\/bootstrap$/);
+      expect(profile.bootstrapHeaders).toEqual({
+        "X-Relay-Bootstrap-Token": saved.token,
+      });
+      expect(profile.trustBootstrapDelivery).toBe(true);
+      expect(decodeDesktopConfig(data.base64)).toEqual(data.config);
+
+      const skipped = await postJson("/admin/desktop-config", {
+        credential_kind: "interactive",
+        models: "visible",
+        bootstrap_enabled: false,
+      });
+      expect(skipped.status).toBe(200);
+      const skippedProfile = ((await skipped.json()) as any).config.profile;
+      expect(skippedProfile.bootstrapUrl).toBeUndefined();
+      expect(skippedProfile.bootstrapHeaders).toBeUndefined();
+    } finally {
+      store.setSetting(DESKTOP_BOOTSTRAP_SETTING_KEY, original);
     }
   });
 

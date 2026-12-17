@@ -162,7 +162,6 @@ class RpcError extends Error {
 
 async function handleRpcRequest(
   message: JsonRpcMessage,
-  id: JsonRpcId,
   signal: AbortSignal,
 ): Promise<unknown> {
   if (message.jsonrpc !== "2.0" || typeof message.method !== "string") {
@@ -303,7 +302,6 @@ mcp.post(WEB_SEARCH_MCP_PATH, async (c) => {
   try {
     const result = await handleRpcRequest(
       message,
-      id,
       c.req.raw.signal,
     );
     c.header("cache-control", "no-store");

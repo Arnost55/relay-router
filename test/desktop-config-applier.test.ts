@@ -142,6 +142,89 @@ describe("desktop config applier bundle validation", () => {
 });
 
 describe("desktop config applier merge and path resolution", () => {
+  test("applies bootstrap polling keys and removes stale bootstrap fields", () => {
+    const config = makeConfig({
+      profile: {
+        ...staticProfile,
+        bootstrapEnabled: true,
+        bootstrapUrl: "https://relay.example.com/desktop/bootstrap",
+        bootstrapHeaders: { "X-Relay-Bootstrap-Token": "relay-boot-test" },
+        trustBootstrapDelivery: true,
+        configRecheckIntervalMinutes: 10,
+        relaunchEnforcementHours: 24,
+      },
+    });
+    const decoded = applier.decodeDesktopBundle(encodeConfig(config));
+    expect(decoded.profile.bootstrapEnabled).toBe(true);
+    expect(decoded.profile.bootstrapUrl).toBe(
+      "https://relay.example.com/desktop/bootstrap",
+    );
+    expect(decoded.profile.bootstrapHeaders).toEqual({
+      "X-Relay-Bootstrap-Token": "relay-boot-test",
+    });
+    expect(decoded.profile.trustBootstrapDelivery).toBe(true);
+
+    const merged = applier.mergeDesktopProfilePayload(config, {
+      bootstrapUrl: "https://old.example.com/desktop/bootstrap",
+      bootstrapHeadersHelper: "/old/helper",
+      bootstrapOidc: { clientId: "old", issuer: "https://old.example.com" },
+    });
+    expect(merged.bootstrapUrl).toBe("https://relay.example.com/desktop/bootstrap");
+    expect(merged.bootstrapHeadersHelper).toBeUndefined();
+    expect(merged.bootstrapOidc).toBeUndefined();
+    expect(merged.bootstrapHeaders).toEqual({
+      "X-Relay-Bootstrap-Token": "relay-boot-test",
+    });
+
+    const withOidc = applier.decodeDesktopBundle(
+      encodeConfig(
+        makeConfig({
+          profile: {
+            ...staticProfile,
+            bootstrapOidc: {
+              clientId: "relay-desktop",
+              issuer: "https://relay.example.com",
+              scopes: "openid profile email",
+              redirectPort: 53180,
+              redirectHost: "127.0.0.1",
+              additionalRedirectReferrerHosts: "idp.example.com",
+            },
+          },
+        }),
+      ),
+    );
+    expect(withOidc.profile.bootstrapOidc).toMatchObject({
+      clientId: "relay-desktop",
+      issuer: "https://relay.example.com",
+      redirectPort: 53180,
+    });
+
+    const invalidBootstrap = [
+      { bootstrapEnabled: "true" },
+      { bootstrapUrl: "ftp://relay.example.com/desktop/bootstrap" },
+      { bootstrapHeaders: { Authorization: "Bearer x\r\nInjected: y" } },
+      { bootstrapOidc: { clientId: "relay-desktop" } },
+      {
+        bootstrapOidc: {
+          clientId: "relay-desktop",
+          issuer: "https://relay.example.com",
+          redirectHost: "example.com",
+        },
+      },
+      { configRecheckIntervalMinutes: 1 },
+      { relaunchEnforcementHours: 400 },
+    ];
+    for (const extra of invalidBootstrap) {
+      expect(() =>
+        applier.decodeDesktopBundle(
+          encodeConfig(
+            makeConfig({ profile: { ...staticProfile, ...extra } }),
+          ),
+        ),
+      ).toThrow(applier.DesktopConfigError);
+    }
+  });
+
   test("preserves unrelated keys and removes stale credential fields", () => {
     const existing = {
       managedMcpServers: [{ name: "user-mcp" }],

@@ -753,6 +753,14 @@ export function saveDesktopBootstrapConfig(
 /* Verification / building                                                    */
 /* -------------------------------------------------------------------------- */
 
+/** Decrypted bootstrap token for embedding in a local snippet/setup bundle. */
+export function getDesktopBootstrapToken(): string | null {
+  const config = getDesktopBootstrapConfig();
+  if (!config.token_encrypted) return null;
+  const token = decryptSecret(config.token_encrypted);
+  return token || null;
+}
+
 export function verifyBootstrapToken(headerValue: string | undefined): boolean {
   const config = getDesktopBootstrapConfig();
   if (!config.token_encrypted) return false;

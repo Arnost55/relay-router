@@ -1,6 +1,6 @@
 # relay-apply-desktop-config
 
-Standalone applier for [Relay](https://github.com/Arnost55/relay-router) Claude Desktop 3P setup bundles. It decodes and strictly validates a Relay-generated base64/JSON config bundle, then merges the managed profile into Claude Desktop's local `configLibrary` location — preserving unrelated keys and clearing stale Relay credential fields — and sets `deploymentMode: "3p"`.
+Standalone applier for [Relay](https://github.com/Arnost55/relay-router) Claude Desktop 3P setup bundles. It decodes and strictly validates a Relay-generated base64/JSON config bundle, then merges the managed profile into Claude Desktop's local `configLibrary` location — preserving unrelated keys and clearing stale Relay credential fields — and sets `deploymentMode: "3p"`. The profile may also include bootstrap polling keys (`bootstrapEnabled`, `bootstrapUrl`, `bootstrapHeaders` or `bootstrapOidc`, `trustBootstrapDelivery`, `configRecheckIntervalMinutes`, `relaunchEnforcementHours`), so applying a bundle with a configured Relay bootstrap server makes Claude Desktop poll managed configuration automatically.
 
 Zero runtime dependencies: Node.js built-ins only, so it runs with **Node** or **Bun**.
 

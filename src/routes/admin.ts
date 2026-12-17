@@ -114,9 +114,11 @@ import {
 import { revokeAllDeviceTokens } from "../device-flow";
 import {
   buildBootstrapInput,
+  buildMinimalLocalConfig,
   DesktopBootstrapError,
   desktopBootstrapViewForRequest,
   getDesktopBootstrapConfig,
+  getDesktopBootstrapToken,
   saveDesktopBootstrapConfig,
   verifyBootstrapToken,
 } from "../desktop-bootstrap";
@@ -988,6 +990,45 @@ admin.post("/desktop-config", async (c) => {
 
   const input: Record<string, unknown> = { ...raw };
   delete input.create_key;
+
+  // When a Desktop bootstrap server is configured, generated setup bundles
+  // also enable polling (bootstrap keys) unless the caller supplied explicit
+  // bootstrap fields.
+  const explicitBootstrap = [
+    "bootstrap_enabled",
+    "bootstrap_url",
+    "bootstrap_headers",
+    "bootstrap_headers_helper",
+    "bootstrap_oidc",
+  ].some((key) => raw[key] !== undefined);
+  if (!explicitBootstrap) {
+    const bootstrapConfig = getDesktopBootstrapConfig();
+    if (bootstrapConfig.updatedAt) {
+      const endpoint = `${publicOrigin(c)}/desktop/bootstrap`;
+      const token = getDesktopBootstrapToken();
+      const minimal = buildMinimalLocalConfig(endpoint, token ?? undefined);
+      let include = true;
+      if (minimal.bootstrapOidc) {
+        input.bootstrap_oidc = minimal.bootstrapOidc;
+      } else if (minimal.bootstrapHeaders) {
+        const headerValues = Object.values(
+          minimal.bootstrapHeaders as Record<string, unknown>,
+        );
+        if (headerValues.some((value) => value === "<bootstrap-token>")) {
+          include = false;
+        } else {
+          input.bootstrap_headers = minimal.bootstrapHeaders;
+        }
+      } else if (bootstrapConfig.require_token) {
+        include = false;
+      }
+      if (include) {
+        input.bootstrap_enabled = true;
+        input.bootstrap_url = minimal.bootstrapUrl;
+        input.trust_bootstrap_delivery = true;
+      }
+    }
+  }
 
   let createdKey: {
     id: string;

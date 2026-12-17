@@ -4,9 +4,13 @@ All notable changes to Relay are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow the
 `1.0.0` line in `package.json`.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-17
 
 ### Added
+- **Web search MCP server:** `POST /mcp/web-search` (Streamable HTTP MCP, stateless) exposes a `web_search` tool backed by the configured search provider, with `allowed_domains`/`blocked_domains` filtering, any active Relay credential auth, per-credential rate limiting, and engagement with existing search caching/limits. Dashboard Web search adds an **Expose as enterprise MCP server** toggle that upserts/removes a managed `relay-web-search` entry in enterprise policy (preserving headers/tool settings), with sync warnings for HTTPS URLs, missing bootstrap config, and missing Authorization headers.
+- **Desktop bootstrap polling in setup bundles:** `POST /admin/desktop-config` auto-embeds `bootstrapEnabled`, `bootstrapUrl`, `bootstrapHeaders`/`bootstrapOidc`, and `trustBootstrapDelivery` when a Desktop bootstrap config is saved, and accepts explicit bootstrap polling fields (`bootstrap_*`, `trust_bootstrap_delivery`, `config_recheck_interval_minutes`, `relaunch_enforcement_hours`). The standalone applier validates/merges these keys and both key lists stay in sync.
+- Device-flow state (pending authorizations, refresh tokens/families, reuse records, issued-key tracking) is persisted in SQLite/PostgreSQL (`device_flow_*` tables), so sessions survive restarts and instances; rotation/reuse/expiry semantics are unchanged.
+- Dashboard settings only reveal relevant fields: Web search provider-specific fields, Claude exposure sub-fields when enabled, and waitlist auto-approve when public waitlist is enabled.
 - Body-size limits on `/v1/*` (previously only admin, OAuth, and OIDC routes).
 - Process-level `unhandledRejection` / `uncaughtException` handlers that log
   instead of letting a stray background promise kill the process.
@@ -16,6 +20,7 @@ All notable changes to Relay are documented here. Format loosely follows
   uncovered modules, and coverage reporting in CI.
 
 ### Changed
+- Docs cover Desktop bootstrap polling (`configRecheckIntervalMinutes` default 10), HTTPS/loopback URL requirements for bootstrap responses and managed MCP client URLs, and Authorization header requirements for `relay-web-search`.
 - Provider create/update now rejects an unknown `type` with `400` instead of
   casting an arbitrary string.
 - Request-class routing only accepts the known classes
@@ -36,6 +41,7 @@ All notable changes to Relay are documented here. Format loosely follows
 - `bun run release <version|patch|minor|major>` bumps `package.json` and
   `scripts/package.json` together; CI runs `bun run check:versions` and fails
   if the two package versions drift apart.
+- Bumped both published packages to `0.2.0`.
 
 ### Removed
 - Dead exports: `estimateOutputTokens`, `dbDialect`, `encryptionAvailable`,

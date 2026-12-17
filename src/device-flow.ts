@@ -29,29 +29,6 @@ interface DeviceRecord {
   grant?: DeviceGrant;
 }
 
-interface RefreshRecord {
-  grant: DeviceGrant;
-  keyId: string;
-  /** Refresh family id; shared by every rotation descended from one login. */
-  familyId: string;
-  expiresAt: number;
-  /** Original grant time; preserved across rotations for the absolute family cap. */
-  grantedAt: number;
-}
-
-interface ConsumedRefresh {
-  familyId: string;
-  keyId: string;
-  expiresAt: number;
-}
-
-interface FamilyRecord {
-  /** Every access key issued for this family (initial + rotations). */
-  keyIds: Set<string>;
-  /** Absolute family expiry, derived from the original grant time. */
-  expiresAt: number;
-}
-
 interface DeviceRow {
   token_hash: string;
   user_code: string;
@@ -83,11 +60,6 @@ interface FamilyRow {
 interface ConsumedRow {
   token_hash: string;
   family_id: string;
-  key_id: string;
-  expires_at: string;
-}
-
-interface IssuedKeyRow {
   key_id: string;
   expires_at: string;
 }
