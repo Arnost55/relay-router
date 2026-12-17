@@ -42,3 +42,24 @@ this with `scripts/check-dashboard.mjs`).
 
 Use a short imperative subject (e.g. `fix: reject unknown provider type`). Only
 commit when asked to.
+
+## Releasing
+
+The repository publishes two npm packages from a single `v*` tag:
+`@arnost55/relay-router` (root `package.json`) and the standalone
+`relay-apply-desktop-config` applier (`scripts/package.json`). Their versions
+must match — CI runs `bun run check:versions` and fails on drift.
+
+Bump both at once and tag the release:
+
+```bash
+bun run release patch     # or minor|major, or an explicit version (e.g. 0.1.3)
+# updates both package.json files, then:
+git commit -am "chore: release v0.1.3"
+git tag v0.1.3
+git push --follow-tags
+```
+
+Pushing the `v*` tag triggers `.github/workflows/npm-publish.yml`, which
+publishes both packages via npm OIDC trusted publishing (skip-if-already-published,
+so re-runs stay green).

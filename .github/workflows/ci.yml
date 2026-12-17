@@ -45,6 +45,11 @@ jobs:
       - name: Check dashboard scripts
         run: bun run check:dashboard
 
+      # package.json and scripts/package.json are published together from one
+      # v* tag; their versions must stay in lockstep.
+      - name: Check package versions match
+        run: bun run check:versions
+
       - name: Test
         run: bun test --parallel=1 --coverage --coverage-reporter=text
 

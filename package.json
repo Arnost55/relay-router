@@ -29,6 +29,8 @@
     "lint:fix": "biome lint --write src scripts test",
     "format": "biome format --write src scripts test",
     "check:dashboard": "bun scripts/check-dashboard.mjs",
+    "check:versions": "bun scripts/check-versions.mjs",
+    "release": "bun scripts/release.mjs",
     "test": "bun test --parallel=1"
   },
   "dependencies": {

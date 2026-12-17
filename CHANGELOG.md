@@ -33,6 +33,9 @@ All notable changes to Relay are documented here. Format loosely follows
   applier version from the checked-out tag (including `workflow_dispatch` with
   a tag ref), and skips packages whose version is already on npm so re-running
   a release stays green.
+- `bun run release <version|patch|minor|major>` bumps `package.json` and
+  `scripts/package.json` together; CI runs `bun run check:versions` and fails
+  if the two package versions drift apart.
 
 ### Removed
 - Dead exports: `estimateOutputTokens`, `dbDialect`, `encryptionAvailable`,
