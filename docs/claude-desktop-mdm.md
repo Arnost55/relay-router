@@ -369,6 +369,34 @@ snippet. The token and any static key in the delivered profile are secrets.
 Note: bootstrap-delivered MCP URLs are subject to Desktop's URL hygiene
 (HTTPS/non-loopback in packaged builds).
 
+**How Desktop polls and applies changes:**
+
+- Desktop fetches `GET <bootstrapUrl>` at launch, caches the response for up to
+  an hour (or `expiresAt` when returned), and re-checks in the background every
+  `configRecheckIntervalMinutes` (**default 10**, allowed 2–30) with
+  `If-None-Match`; Relay answers `304` when the profile is unchanged.
+- The bootstrap response is the **effective configuration**: keys it omits are
+  treated as unset rather than inherited from the local profile. Enterprise
+  policy changes (including managed MCP servers from the Web search toggle) are
+  therefore picked up on the next re-check/launch; most changes still require
+  fully quitting and reopening Desktop to apply, and MCP servers load after the
+  restart.
+- A **locally configured Desktop profile** (the in-app "Configure Third-Party
+  Inference" gateway settings with no `bootstrapUrl`) does not poll enterprise
+  policy at all. To enable polling, add the minimal bootstrap keys
+  (`deploymentMode`, `bootstrapEnabled: true`, `bootstrapUrl`,
+  `bootstrapHeaders` or `bootstrapOidc`, `trustBootstrapDelivery`) via MDM or
+  the in-app **Import configuration**, then restart Desktop.
+- Bootstrap responses drop loopback and non-HTTPS URL-valued keys, including
+  `inferenceGatewayBaseUrl` and `managedMcpServers[].url`. Set `PUBLIC_URL` to
+  the public **HTTPS** origin (tunnel/reverse proxy) before saving bootstrap and
+  Web search settings; `http://localhost` MCP entries are dropped by Desktop.
+- For the Relay-hosted `relay-web-search` MCP server, add an `Authorization`
+  header (e.g. `{"Authorization":"Bearer sk-relay-…"}`) under **Enterprise → MCP
+  servers**. Desktop treats a challenged HTTP MCP entry with no `Authorization`,
+  no `headersHelper`, and no `oauth` as OAuth, which Relay's MCP endpoint does
+  not implement; with a Relay client key the header is sent and the server works.
+
 ## Enterprise policy (central MCP, skills, plugins, managed settings)
 
 Configure org-wide controls in **Dashboard → Enterprise** or via `GET/POST/DELETE /admin/enterprise-policy`. The policy contains:

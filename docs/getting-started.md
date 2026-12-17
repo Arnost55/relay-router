@@ -266,7 +266,10 @@ base URL → the token is returned once → paste the minimal local snippet
 into devices once via MDM/script. Press **Test as device**
 (`POST /admin/bootstrap-config/test`) to simulate exactly what a device will
 receive (token check, profile key list, model count, credential kind, base
-URL, warnings).
+URL, warnings). Desktop fetches at launch and re-checks every ~10 minutes
+(`configRecheckIntervalMinutes`, default 10); most changes apply after a
+restart. Bootstrap responses and managed MCP client URLs must be HTTPS and
+non-loopback — set `PUBLIC_URL` to your public HTTPS origin before saving.
 
 **Interactive device-flow sign-in** (`/device`) is approved in a browser by a
 signed-in **local admin Relay account** (or enterprise SSO). Unauthenticated

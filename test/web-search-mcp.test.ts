@@ -377,6 +377,14 @@ describe("web search enterprise MCP toggle", () => {
       headers: { "x-api-key": "sk-relay-example" },
     });
 
+    const viewRes = await app.request("/admin/settings", {
+      headers: masterHeaders,
+    });
+    const view = ((await viewRes.json()) as any).web_search;
+    expect(view.mcpAuthConfigured).toBe(true);
+    expect(view.mcpUrlHttps).toBe(enabled.web_search.mcpServerUrl.startsWith("https://"));
+    expect(typeof view.mcpBootstrapConfigured).toBe("boolean");
+
     const disable = await app.request("/admin/settings", {
       method: "POST",
       headers: jsonHeaders,

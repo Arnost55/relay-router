@@ -102,6 +102,7 @@ import {
   clearEnterprisePolicy,
   EnterprisePolicyError,
   enterprisePolicyView,
+  getEnterprisePolicy,
   setEnterprisePolicy,
 } from "../enterprise-policy";
 import {
@@ -1792,10 +1793,22 @@ admin.post("/oauth/revoke-all", (c) => {
 });
 
 function webSearchAdminView(c: Context) {
+  const mcpServerUrl = webSearchMcpUrl(publicOrigin(c));
+  const server = getEnterprisePolicy().mcp.servers.find(
+    (entry) => entry.name === WEB_SEARCH_MCP_SERVER_NAME,
+  );
+  const headers = server?.headers;
+  const mcpAuthConfigured = !!(
+    headers &&
+    Object.keys(headers).some((name) => /^(authorization|x-api-key)$/i.test(name))
+  );
   return {
     ...webSearchPublicInfo(),
     mcpServerName: WEB_SEARCH_MCP_SERVER_NAME,
-    mcpServerUrl: webSearchMcpUrl(publicOrigin(c)),
+    mcpServerUrl,
+    mcpAuthConfigured,
+    mcpUrlHttps: mcpServerUrl.startsWith("https://"),
+    mcpBootstrapConfigured: !!getDesktopBootstrapConfig().updatedAt,
   };
 }
 
