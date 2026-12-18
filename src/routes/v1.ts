@@ -17,7 +17,10 @@ import {
   type FamilyMetadata,
 } from "../model-exposure";
 import { matchesAnyModel, type ResolvedAuth } from "../keys";
-import { captureMemoriesFromRequestBody } from "../account-sync";
+import {
+  captureMemoriesFromRequestBody,
+  captureToolActionsFromRequestBody,
+} from "../account-sync";
 import type { CatalogModel } from "../types";
 
 type Dict = Record<string, any>;
@@ -201,6 +204,7 @@ v1.post("/messages", async (c) => {
   if (auth?.localUserId) {
     try {
       captureMemoriesFromRequestBody(auth.localUserId, body);
+      captureToolActionsFromRequestBody(auth.localUserId, body);
     } catch {
       /* memory capture must never break inference */
     }

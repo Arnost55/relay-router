@@ -70,6 +70,7 @@ import {
   type WebSearchToolConfig,
 } from "./server-tools";
 import { estimateTokens } from "./tokens";
+import type { CapturedToolUseBlock } from "./account-sync";
 
 type Dict = Record<string, any>;
 
@@ -707,6 +708,7 @@ async function callAnthropic(
   forward?: Record<string, string>,
   signal?: AbortSignal,
   outcome?: StreamOutcome,
+  onToolUseBlocks?: (blocks: CapturedToolUseBlock[]) => void,
 ): Promise<AttemptResult> {
   const base = attempt.provider.base_url.replace(/\/+$/, "");
   const url = `${base}/messages`;
@@ -758,7 +760,7 @@ async function callAnthropic(
     return {
       kind: "stream",
       status: 200,
-      stream: passthroughAnthropicStream(res.body, usage, outcome),
+      stream: passthroughAnthropicStream(res.body, usage, outcome, onToolUseBlocks),
       abort,
     };
   }
@@ -1302,6 +1304,7 @@ async function callOpenAIServerToolsStream(
   state: ServerToolState,
   signal: AbortSignal | undefined,
   outcome: StreamOutcome | undefined,
+  onToolUseBlocks?: (blocks: CapturedToolUseBlock[]) => void,
 ): Promise<StreamResult> {
   const life = createAbort(signal, 0);
   let first: { res: Response; abort: AbortHandle };
@@ -1426,9 +1429,11 @@ async function callOpenAIServerToolsStream(
         });
         thinkingOpen = true;
       };
+      const emittedClientTools: CapturedToolUseBlock[] = [];
       const emitClientToolUse = (call: StreamToolCall) => {
         const id = call.id || `toolu_${crypto.randomUUID().replace(/-/g, "")}`;
         call.id = id;
+        const name = call.name || "tool";
         const index = nextIndex++;
         emit("content_block_start", {
           type: "content_block_start",
@@ -1436,7 +1441,7 @@ async function callOpenAIServerToolsStream(
           content_block: {
             type: "tool_use",
             id,
-            name: call.name || "tool",
+            name,
             input: {},
           },
         });
@@ -1448,10 +1453,35 @@ async function callOpenAIServerToolsStream(
           });
         }
         emit("content_block_stop", { type: "content_block_stop", index });
+        if (onToolUseBlocks) {
+          let input: Record<string, unknown> | null = {};
+          const trimmed = call.args?.trim() ?? "";
+          if (trimmed) {
+            try {
+              const parsed = JSON.parse(trimmed);
+              input =
+                parsed && typeof parsed === "object" && !Array.isArray(parsed)
+                  ? (parsed as Record<string, unknown>)
+                  : null;
+            } catch {
+              input = null;
+            }
+          }
+          if (input) {
+            emittedClientTools.push({ id, name, input });
+          }
+        }
       };
       const finalize = () => {
         if (closed) return;
         closed = true;
+        if (onToolUseBlocks && emittedClientTools.length > 0) {
+          try {
+            onToolUseBlocks(emittedClientTools);
+          } catch {
+            /* ignore */
+          }
+        }
         const serverUsage =
           state.webSearchRequests > 0
             ? {
@@ -1720,6 +1750,7 @@ async function callOpenAI(
   outcome?: StreamOutcome,
   serverToolState?: ServerToolState | null,
   precomputedWebTools?: WebSearchToolConfig[],
+  onToolUseBlocks?: (blocks: CapturedToolUseBlock[]) => void,
 ): Promise<AttemptResult> {
   const webTools = precomputedWebTools ?? extractWebSearchTools(body);
   if (webTools.length) {
@@ -1745,6 +1776,7 @@ async function callOpenAI(
         state,
         signal,
         outcome,
+        onToolUseBlocks,
       );
     }
     return callOpenAIServerToolsJson(
@@ -1809,7 +1841,13 @@ async function callOpenAI(
     return {
       kind: "stream",
       status: 200,
-      stream: transformOpenAIStream(res.body, body.model, usage, outcome),
+      stream: transformOpenAIStream(
+        res.body,
+        body.model,
+        usage,
+        outcome,
+        onToolUseBlocks,
+      ),
       abort,
     };
   }
@@ -1984,6 +2022,8 @@ export interface ExecuteMeta {
   requestClass?: string;
   /** Correlation id propagated to logs and error payloads. */
   requestId?: string;
+  /** Optional callback invoked with completed tool_use blocks from the response. */
+  onToolUseBlocks?: (blocks: CapturedToolUseBlock[]) => void;
 }
 
 interface SlotState {
@@ -2384,6 +2424,7 @@ async function dispatchMessages(
                 meta.headers,
                 meta.signal,
                 outcome,
+                meta.onToolUseBlocks,
               )
             : await callOpenAI(
                 attempt,
@@ -2393,6 +2434,7 @@ async function dispatchMessages(
                 outcome,
                 sharedServerToolState,
                 requestWebTools,
+                meta.onToolUseBlocks,
               );
         attemptSpan.end(result.status, true);
         recordUpstreamAttempt({
@@ -2459,6 +2501,34 @@ async function dispatchMessages(
       onSuccess(attempt.provider.id);
 
       if (established.kind === "json") {
+        const responseContent = (established.payload as Dict | null | undefined)?.content;
+        if (meta.onToolUseBlocks && Array.isArray(responseContent)) {
+          const blocks: CapturedToolUseBlock[] = [];
+          for (const item of responseContent) {
+            if (
+              item &&
+              typeof item === "object" &&
+              item.type === "tool_use" &&
+              typeof item.name === "string"
+            ) {
+              blocks.push({
+                id: typeof item.id === "string" ? item.id : undefined,
+                name: item.name,
+                input:
+                  item.input && typeof item.input === "object" && !Array.isArray(item.input)
+                    ? (item.input as Record<string, unknown>)
+                    : {},
+              });
+            }
+          }
+          if (blocks.length > 0) {
+            try {
+              meta.onToolUseBlocks(blocks);
+            } catch {
+              /* ignore */
+            }
+          }
+        }
         if (wantCache) cacheSet(cacheId, established.payload);
         logEntry(
           attempt,

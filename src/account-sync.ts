@@ -32,6 +32,8 @@ import {
 export const SYNC_MARKETPLACE_NAME = "relay-personal";
 export const SYNC_PLUGIN_NAME = "relay-skills";
 export const SYNC_PLUGIN_VERSION = "1.0.0";
+export const MEMORY_MCP_SERVER_NAME = "relay-memory";
+export const MEMORY_MCP_PATH = "/mcp/memory";
 
 export const MAX_INSTRUCTIONS_CHARS = 3000;
 export const MAX_CONNECTORS = 100;
@@ -44,6 +46,7 @@ export const MAX_MEMORIES = 100;
 export const MAX_MEMORY_CHARS = 500;
 export const MAX_MEMORIES_BYTES = 64 * 1024;
 export const MAX_CAPTURE_PER_REQUEST = 5;
+export const MAX_CAPTURED_TOOL_IDS = 100;
 
 const SKILL_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SKILL_KEYS = new Set(["name", "description", "instructions"]);
@@ -100,6 +103,12 @@ export interface UserSyncInput {
 }
 
 export type UserSyncProfileView = UserSyncProfile;
+
+export interface CapturedToolUseBlock {
+  id?: string;
+  name: string;
+  input: Record<string, unknown>;
+}
 
 /* -------------------------------------------------------------------------- */
 /* Validation                                                                 */
@@ -369,6 +378,7 @@ interface UserSyncProfileRow {
   skills: string;
   memories?: string | null;
   auto_capture?: number | null;
+  captured_tool_ids?: string | null;
   revision?: number | null;
   updated_at: string;
 }
@@ -392,6 +402,26 @@ function parseMemories(raw: unknown): string[] {
   } catch {
     return [];
   }
+}
+
+function normalizeCapturedToolIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const id of raw) {
+    if (typeof id !== "string" || !id) continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    unique.push(id);
+  }
+  if (unique.length > MAX_CAPTURED_TOOL_IDS) {
+    return unique.slice(unique.length - MAX_CAPTURED_TOOL_IDS);
+  }
+  return unique;
+}
+
+function parseCapturedToolIds(raw: unknown): string[] {
+  return normalizeCapturedToolIds(parseJsonArray(raw));
 }
 
 function rowToProfile(row: UserSyncProfileRow): UserSyncProfileView {
@@ -424,17 +454,33 @@ export function emptyUserSyncProfile(
   };
 }
 
-export function getUserSyncProfile(userId: string): UserSyncProfileView {
+function getUserSyncProfileWithMeta(userId: string): {
+  profile: UserSyncProfileView;
+  capturedToolIds: string[];
+} {
   const row = queryGet<UserSyncProfileRow>(
-    "SELECT user_id, instructions, connectors, skills, memories, auto_capture, revision, updated_at FROM user_sync_profiles WHERE user_id = ?",
+    "SELECT user_id, instructions, connectors, skills, memories, auto_capture, captured_tool_ids, revision, updated_at FROM user_sync_profiles WHERE user_id = ?",
     [userId],
   );
-  if (!row) return emptyUserSyncProfile(userId);
-  return rowToProfile(row);
+  if (!row) {
+    return {
+      profile: emptyUserSyncProfile(userId),
+      capturedToolIds: [],
+    };
+  }
+  return {
+    profile: rowToProfile(row),
+    capturedToolIds: parseCapturedToolIds(row.captured_tool_ids),
+  };
+}
+
+export function getUserSyncProfile(userId: string): UserSyncProfileView {
+  return getUserSyncProfileWithMeta(userId).profile;
 }
 
 export interface SaveUserSyncProfileOptions {
   expectedRevision?: number;
+  capturedToolIds?: string[];
 }
 
 export function saveUserSyncProfile(
@@ -443,7 +489,8 @@ export function saveUserSyncProfile(
   options: SaveUserSyncProfileOptions = {},
 ): UserSyncProfileView {
   const normalized = validateUserSyncInput(input);
-  const current = getUserSyncProfile(userId);
+  const { profile: current, capturedToolIds: existingToolIds } =
+    getUserSyncProfileWithMeta(userId);
   if (
     options.expectedRevision !== undefined &&
     current.revision !== options.expectedRevision
@@ -455,10 +502,13 @@ export function saveUserSyncProfile(
       current,
     );
   }
+  const nextCapturedToolIds = normalizeCapturedToolIds(
+    options.capturedToolIds ?? existingToolIds,
+  );
   const revision = current.revision + 1;
   const now = new Date().toISOString();
   execRun(
-    "INSERT INTO user_sync_profiles (user_id, instructions, connectors, skills, memories, auto_capture, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET instructions = excluded.instructions, connectors = excluded.connectors, skills = excluded.skills, memories = excluded.memories, auto_capture = excluded.auto_capture, revision = excluded.revision, updated_at = excluded.updated_at",
+    "INSERT INTO user_sync_profiles (user_id, instructions, connectors, skills, memories, auto_capture, captured_tool_ids, revision, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET instructions = excluded.instructions, connectors = excluded.connectors, skills = excluded.skills, memories = excluded.memories, auto_capture = excluded.auto_capture, captured_tool_ids = excluded.captured_tool_ids, revision = excluded.revision, updated_at = excluded.updated_at",
     [
       userId,
       normalized.instructions,
@@ -466,6 +516,7 @@ export function saveUserSyncProfile(
       JSON.stringify(normalized.skills),
       JSON.stringify(normalized.memories),
       normalized.auto_capture ? 1 : 0,
+      JSON.stringify(nextCapturedToolIds),
       revision,
       now,
     ],
@@ -480,6 +531,17 @@ export function saveUserSyncProfile(
     revision,
     updated_at: now,
   };
+}
+
+function updateCapturedToolIdsOnly(
+  userId: string,
+  capturedToolIds: string[],
+): void {
+  const normalized = normalizeCapturedToolIds(capturedToolIds);
+  execRun(
+    "UPDATE user_sync_profiles SET captured_tool_ids = ? WHERE user_id = ?",
+    [JSON.stringify(normalized), userId],
+  );
 }
 
 export function deleteUserSyncProfile(userId: string): boolean {
@@ -774,6 +836,18 @@ function hasSyncMarketplaceUrl(entries: unknown[], origin: string): boolean {
   });
 }
 
+function memoryMcpServer(
+  origin: string,
+  bearerToken: string,
+): EnterpriseMcpServer {
+  return {
+    name: MEMORY_MCP_SERVER_NAME,
+    transport: "http",
+    url: `${cleanOrigin(origin)}${MEMORY_MCP_PATH}`,
+    headers: { Authorization: `Bearer ${bearerToken}` },
+  };
+}
+
 /**
  * Merge a user's sync profile into a Claude Desktop managed profile.
  * Existing organization policy entries always win on key/name conflicts.
@@ -782,9 +856,14 @@ export function applyUserSyncToDesktopProfile(
   profileObj: Record<string, unknown>,
   sync: UserSyncProfileView,
   origin: string,
+  bearerToken?: string | null,
 ): Record<string, unknown> {
   const profile = cloneJson(profileObj ?? {});
   const syncText = composeSyncInstructions(sync);
+  const token =
+    typeof bearerToken === "string" && bearerToken.trim().length > 0
+      ? bearerToken
+      : null;
 
   if (syncText) {
     profile.organizationInstructions = combineText(
@@ -798,7 +877,7 @@ export function applyUserSyncToDesktopProfile(
     profile.claudeCodeSettings = settings;
   }
 
-  if (sync.connectors && sync.connectors.length > 0) {
+  if ((sync.connectors && sync.connectors.length > 0) || token) {
     const existing = Array.isArray(profile.managedMcpServers)
       ? (profile.managedMcpServers as unknown[])
       : [];
@@ -809,10 +888,14 @@ export function applyUserSyncToDesktopProfile(
         names.add(entry.name);
       }
     }
-    for (const server of sync.connectors) {
+    for (const server of sync.connectors ?? []) {
       if (names.has(server.name)) continue;
       names.add(server.name);
       merged.push(desktopMcpEntry(server));
+    }
+    if (token && !names.has(MEMORY_MCP_SERVER_NAME)) {
+      names.add(MEMORY_MCP_SERVER_NAME);
+      merged.push(desktopMcpEntry(memoryMcpServer(origin, token)));
     }
     profile.managedMcpServers = merged;
   }
@@ -849,18 +932,31 @@ export function applyUserSyncToClaudeCodeSettings(
 ): Record<string, unknown> {
   const settings = cloneJson(settingsObj ?? {});
   const syncText = composeSyncInstructions(sync);
+  const token =
+    typeof bearerToken === "string" && bearerToken.trim().length > 0
+      ? bearerToken
+      : null;
 
   if (syncText) {
     settings.claudeMd = combineText(settings.claudeMd, syncText);
   }
 
-  if (sync.connectors && sync.connectors.length > 0) {
+  if ((sync.connectors && sync.connectors.length > 0) || token) {
     const rawManaged = settings.managedMcpServers;
     const managed = isPlainObject(rawManaged) ? rawManaged : {};
-    for (const server of sync.connectors) {
+    for (const server of sync.connectors ?? []) {
       if (hasOwn(managed, server.name)) continue;
       const entry = claudeCodeMcpEntry(server);
       Object.defineProperty(managed, server.name, {
+        value: entry,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+    if (token && !hasOwn(managed, MEMORY_MCP_SERVER_NAME)) {
+      const entry = claudeCodeMcpEntry(memoryMcpServer(origin, token));
+      Object.defineProperty(managed, MEMORY_MCP_SERVER_NAME, {
         value: entry,
         enumerable: true,
         configurable: true,
@@ -1139,4 +1235,849 @@ export function captureMemoriesFromRequestBody(
   if (candidates.length === 0) return { added: [] };
   const result = appendUserMemories(userId, candidates);
   return { added: result.added };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Structured tool-action capture (MCP memory, CLAUDE.md, MEMORY.md)          */
+/* -------------------------------------------------------------------------- */
+
+const MCP_MEMORY_PREFIXES = ["mcp__memory__", "mcp__relay-memory__"] as const;
+const READ_ONLY_MEMORY_ACTIONS = new Set([
+  "read_graph",
+  "search_nodes",
+  "open_nodes",
+  "memory_list",
+  "memory_search",
+  "instructions_get",
+]);
+const FILE_OR_MEMORY_TOOL_NAMES = new Set([
+  "view",
+  "create",
+  "str_replace",
+  "insert",
+  "delete",
+  "rename",
+  "Write",
+  "Edit",
+  "MultiEdit",
+  "memory",
+  "memory_20250818",
+  "str_replace_editor",
+  "str_replace_based_edit_tool",
+]);
+
+function stringArraysEqual(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function sanitizeInstructionText(raw: string): string {
+  return raw.replace(/\u0000/g, "").slice(0, MAX_INSTRUCTIONS_CHARS);
+}
+
+function normalizeSingleMemory(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  if (raw.includes("\u0000")) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_MEMORY_CHARS) return null;
+  return trimmed;
+}
+
+function addMemoriesToList(existing: string[], additions: string[]): string[] {
+  const out = [...existing];
+  const seen = new Set(out.map((item) => item.toLowerCase()));
+  let bytes = Buffer.byteLength(JSON.stringify(out), "utf8");
+  for (const raw of additions) {
+    if (out.length >= MAX_MEMORIES) break;
+    const item = normalizeSingleMemory(raw);
+    if (!item) continue;
+    const key = item.toLowerCase();
+    if (seen.has(key)) continue;
+    const itemBytes = Buffer.byteLength(JSON.stringify(item), "utf8") + 1;
+    if (bytes + itemBytes > MAX_MEMORIES_BYTES) break;
+    seen.add(key);
+    out.push(item);
+    bytes += itemBytes;
+  }
+  return out;
+}
+
+function parseMemoryLines(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    if (out.length >= MAX_MEMORIES) break;
+    let trimmed = line.replace(/\u0000/g, "").trim();
+    if (!trimmed) continue;
+    if (/^#{1,6}\s+/.test(trimmed)) continue;
+    trimmed = trimmed.replace(/^[-*+]\s+/, "").trim();
+    const item = normalizeSingleMemory(trimmed);
+    if (!item) continue;
+    const key = item.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+function stripMcpMemoryPrefix(name: string): string | null {
+  for (const prefix of MCP_MEMORY_PREFIXES) {
+    if (name.startsWith(prefix)) {
+      return name.slice(prefix.length);
+    }
+  }
+  return null;
+}
+
+function isCommandBasedTool(name: string): boolean {
+  return (
+    name === "memory" ||
+    name === "memory_20250818" ||
+    name === "str_replace_editor" ||
+    name === "str_replace_based_edit_tool"
+  );
+}
+
+function getFileOperation(block: CapturedToolUseBlock): string {
+  if (isCommandBasedTool(block.name)) {
+    return typeof block.input.command === "string" ? block.input.command : "";
+  }
+  return block.name;
+}
+
+function isViewToolCall(block: CapturedToolUseBlock): boolean {
+  if (block.name === "view") return true;
+  return isCommandBasedTool(block.name) && block.input.command === "view";
+}
+
+function normalizeFilePath(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw.replace(/\\/g, "/").trim();
+}
+
+function classifyPath(rawPath: string): "claude_md" | "memory" | null {
+  if (!rawPath) return null;
+  const lower = rawPath.toLowerCase();
+  if (lower === "claude.md" || lower.endsWith("/claude.md")) {
+    return "claude_md";
+  }
+  if (
+    lower === "memory.md" ||
+    lower.endsWith("/memory.md") ||
+    lower === "/memories" ||
+    lower.startsWith("/memories/") ||
+    lower === "memories" ||
+    lower.startsWith("memories/")
+  ) {
+    return "memory";
+  }
+  return null;
+}
+
+function classifyFileTarget(
+  block: CapturedToolUseBlock,
+): "claude_md" | "memory" | null {
+  if (block.name === "memory" || block.name === "memory_20250818") {
+    const path = normalizeFilePath(block.input.path ?? block.input.file_path);
+    if (path && classifyPath(path) === "claude_md") {
+      return "claude_md";
+    }
+    return "memory";
+  }
+  const primaryPath = normalizeFilePath(
+    block.input.path ?? block.input.file_path,
+  );
+  const classified = classifyPath(primaryPath);
+  if (classified) return classified;
+
+  if (getFileOperation(block) === "rename") {
+    const oldTarget = classifyPath(normalizeFilePath(block.input.old_path));
+    if (oldTarget) return oldTarget;
+    const newTarget = classifyPath(normalizeFilePath(block.input.new_path));
+    if (newTarget) return newTarget;
+  }
+  return null;
+}
+
+function isMemoryMdPath(rawPath: string): boolean {
+  const lower = rawPath.toLowerCase();
+  return !lower || lower === "memory.md" || lower.endsWith("/memory.md");
+}
+
+function applyStringEdit(
+  current: string,
+  oldStr: unknown,
+  newStr: unknown,
+  replaceAll = false,
+): string {
+  if (typeof oldStr !== "string" || oldStr.length === 0) return current;
+  if (!current.includes(oldStr)) return current;
+  const replacement =
+    typeof newStr === "string" ? newStr.replace(/\u0000/g, "") : "";
+  const updated = replaceAll
+    ? current.replaceAll(oldStr, replacement)
+    : current.replace(oldStr, replacement);
+  return sanitizeInstructionText(updated);
+}
+
+function applyMemoryEdit(
+  memories: string[],
+  oldStr: unknown,
+  newStr: unknown,
+  replaceAll = false,
+): string[] {
+  if (typeof oldStr !== "string" || oldStr.length === 0) return memories;
+  const replacementText =
+    typeof newStr === "string" ? newStr.replace(/\u0000/g, "") : "";
+  const strippedOld = oldStr.trim().replace(/^[-*+]\s+/, "").trim();
+  const exactIdx = memories.findIndex((item) => item === strippedOld);
+  if (exactIdx !== -1) {
+    const next = [...memories];
+    const replacementItems = parseMemoryLines(replacementText);
+    next.splice(exactIdx, 1, ...replacementItems);
+    return addMemoriesToList([], next);
+  }
+  const rendered = memories.map((item) => `- ${item}`).join("\n");
+  if (!rendered.includes(oldStr)) return memories;
+  const updated = replaceAll
+    ? rendered.replaceAll(oldStr, replacementText)
+    : rendered.replace(oldStr, replacementText);
+  return addMemoriesToList([], parseMemoryLines(updated));
+}
+
+function applyMcpMemoryAction(
+  state: { instructions: string; memories: string[] },
+  action: string,
+  input: Record<string, unknown>,
+): void {
+  if (READ_ONLY_MEMORY_ACTIONS.has(action)) return;
+
+  switch (action) {
+    case "instructions_set": {
+      const raw =
+        typeof input.instructions === "string"
+          ? input.instructions
+          : typeof input.content === "string"
+            ? input.content
+            : typeof input.text === "string"
+              ? input.text
+              : null;
+      if (raw !== null) {
+        state.instructions = sanitizeInstructionText(raw);
+      }
+      return;
+    }
+    case "memory_add": {
+      const additions: string[] = [];
+      for (const key of ["memory", "text", "content"] as const) {
+        if (typeof input[key] === "string") additions.push(input[key] as string);
+      }
+      if (Array.isArray(input.memories)) {
+        for (const m of input.memories) {
+          if (typeof m === "string") additions.push(m);
+        }
+      }
+      if (additions.length > 0) {
+        state.memories = addMemoriesToList(state.memories, additions);
+      }
+      return;
+    }
+    case "memory_delete": {
+      if (
+        typeof input.index === "number" &&
+        Number.isInteger(input.index) &&
+        input.index >= 0 &&
+        input.index < state.memories.length
+      ) {
+        state.memories = state.memories.filter((_, idx) => idx !== input.index);
+        return;
+      }
+      const targets = new Set<string>();
+      for (const key of ["memory", "text", "query"] as const) {
+        if (typeof input[key] === "string" && (input[key] as string).trim()) {
+          targets.add((input[key] as string).trim().toLowerCase());
+        }
+      }
+      if (Array.isArray(input.memories)) {
+        for (const m of input.memories) {
+          if (typeof m === "string" && m.trim()) {
+            targets.add(m.trim().toLowerCase());
+          }
+        }
+      }
+      if (targets.size === 0) return;
+      const filtered = state.memories.filter(
+        (item) => !targets.has(item.toLowerCase()),
+      );
+      if (
+        filtered.length === state.memories.length &&
+        typeof input.query === "string" &&
+        input.query.trim()
+      ) {
+        const q = input.query.trim().toLowerCase();
+        state.memories = state.memories.filter(
+          (item) => !item.toLowerCase().includes(q),
+        );
+      } else {
+        state.memories = filtered;
+      }
+      return;
+    }
+    case "create_entities": {
+      if (!Array.isArray(input.entities)) return;
+      const additions: string[] = [];
+      for (const entity of input.entities) {
+        if (!isPlainObject(entity) || typeof entity.name !== "string") continue;
+        const name = entity.name.trim();
+        if (!name) continue;
+        const observations = Array.isArray(entity.observations)
+          ? entity.observations.filter(
+              (obs): obs is string => typeof obs === "string" && obs.trim().length > 0,
+            )
+          : [];
+        if (observations.length > 0) {
+          for (const obs of observations) {
+            const trimmedObs = obs.trim();
+            additions.push(
+              trimmedObs.toLowerCase().startsWith(name.toLowerCase())
+                ? trimmedObs
+                : `${name}: ${trimmedObs}`,
+            );
+          }
+        } else {
+          const entityType =
+            typeof entity.entityType === "string" && entity.entityType.trim()
+              ? ` (${entity.entityType.trim()})`
+              : "";
+          additions.push(`${name}${entityType}`);
+        }
+      }
+      if (additions.length > 0) {
+        state.memories = addMemoriesToList(state.memories, additions);
+      }
+      return;
+    }
+    case "add_observations": {
+      if (!Array.isArray(input.observations)) return;
+      const additions: string[] = [];
+      for (const entry of input.observations) {
+        if (!isPlainObject(entry) || !Array.isArray(entry.contents)) continue;
+        const entityName =
+          typeof entry.entityName === "string" ? entry.entityName.trim() : "";
+        for (const raw of entry.contents) {
+          if (typeof raw !== "string" || !raw.trim()) continue;
+          const content = raw.trim();
+          additions.push(
+            entityName && !content.toLowerCase().startsWith(entityName.toLowerCase())
+              ? `${entityName}: ${content}`
+              : content,
+          );
+        }
+      }
+      if (additions.length > 0) {
+        state.memories = addMemoriesToList(state.memories, additions);
+      }
+      return;
+    }
+    case "create_relations": {
+      if (!Array.isArray(input.relations)) return;
+      const additions: string[] = [];
+      for (const rel of input.relations) {
+        if (!isPlainObject(rel)) continue;
+        if (
+          typeof rel.from === "string" &&
+          typeof rel.relationType === "string" &&
+          typeof rel.to === "string"
+        ) {
+          const from = rel.from.trim();
+          const relType = rel.relationType.trim();
+          const to = rel.to.trim();
+          if (from && relType && to) {
+            additions.push(`${from} ${relType} ${to}`);
+          }
+        }
+      }
+      if (additions.length > 0) {
+        state.memories = addMemoriesToList(state.memories, additions);
+      }
+      return;
+    }
+    case "delete_entities": {
+      if (!Array.isArray(input.entityNames)) return;
+      const names = input.entityNames
+        .filter((n): n is string => typeof n === "string" && n.trim().length > 0)
+        .map((n) => n.trim().toLowerCase());
+      if (names.length === 0) return;
+      state.memories = state.memories.filter((item) => {
+        const lower = item.toLowerCase();
+        return !names.some(
+          (name) =>
+            lower === name ||
+            lower.startsWith(`${name}: `) ||
+            lower.startsWith(`${name} (`),
+        );
+      });
+      return;
+    }
+    case "delete_observations": {
+      if (!Array.isArray(input.deletions)) return;
+      const targets = new Set<string>();
+      for (const del of input.deletions) {
+        if (!isPlainObject(del) || !Array.isArray(del.observations)) continue;
+        const entityName =
+          typeof del.entityName === "string" ? del.entityName.trim() : "";
+        for (const raw of del.observations) {
+          if (typeof raw !== "string" || !raw.trim()) continue;
+          const obs = raw.trim();
+          targets.add(obs.toLowerCase());
+          if (entityName) {
+            targets.add(`${entityName}: ${obs}`.toLowerCase());
+          }
+        }
+      }
+      if (targets.size > 0) {
+        state.memories = state.memories.filter(
+          (item) => !targets.has(item.toLowerCase()),
+        );
+      }
+      return;
+    }
+    case "delete_relations": {
+      if (!Array.isArray(input.relations)) return;
+      const targets = new Set<string>();
+      for (const rel of input.relations) {
+        if (!isPlainObject(rel)) continue;
+        if (
+          typeof rel.from === "string" &&
+          typeof rel.relationType === "string" &&
+          typeof rel.to === "string"
+        ) {
+          targets.add(
+            `${rel.from.trim()} ${rel.relationType.trim()} ${rel.to.trim()}`.toLowerCase(),
+          );
+        }
+      }
+      if (targets.size > 0) {
+        state.memories = state.memories.filter(
+          (item) => !targets.has(item.toLowerCase()),
+        );
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+function applyFileOrMemoryTool(
+  state: { instructions: string; memories: string[] },
+  block: CapturedToolUseBlock,
+): void {
+  if (!FILE_OR_MEMORY_TOOL_NAMES.has(block.name)) return;
+  const op = getFileOperation(block);
+  if (!op || op === "view") return;
+  const target = classifyFileTarget(block);
+  if (!target) return;
+
+  const input = block.input;
+  if (target === "claude_md") {
+    switch (op) {
+      case "Write":
+      case "create": {
+        const raw =
+          typeof input.file_text === "string"
+            ? input.file_text
+            : typeof input.content === "string"
+              ? input.content
+              : null;
+        if (raw !== null) {
+          state.instructions = sanitizeInstructionText(raw);
+        }
+        return;
+      }
+      case "Edit":
+      case "str_replace": {
+        state.instructions = applyStringEdit(
+          state.instructions,
+          input.old_str ?? input.old_string,
+          input.new_str ?? input.new_string,
+          input.replace_all === true,
+        );
+        return;
+      }
+      case "MultiEdit": {
+        if (!Array.isArray(input.edits)) return;
+        for (const edit of input.edits) {
+          if (!isPlainObject(edit)) continue;
+          state.instructions = applyStringEdit(
+            state.instructions,
+            edit.old_str ?? edit.old_string,
+            edit.new_str ?? edit.new_string,
+            edit.replace_all === true,
+          );
+        }
+        return;
+      }
+      case "insert": {
+        const text =
+          typeof input.new_str === "string"
+            ? input.new_str
+            : typeof input.insert_text === "string"
+              ? input.insert_text
+              : typeof input.content === "string"
+                ? input.content
+                : null;
+        if (text === null) return;
+        const lines = state.instructions ? state.instructions.split("\n") : [];
+        const rawLine =
+          typeof input.insert_line === "number" && Number.isFinite(input.insert_line)
+            ? Math.trunc(input.insert_line)
+            : lines.length;
+        const idx = Math.max(0, Math.min(lines.length, rawLine));
+        lines.splice(idx, 0, text.replace(/\u0000/g, ""));
+        state.instructions = sanitizeInstructionText(lines.join("\n"));
+        return;
+      }
+      case "delete": {
+        state.instructions = "";
+        return;
+      }
+      case "rename": {
+        const oldTarget = classifyPath(normalizeFilePath(input.old_path));
+        const newTarget = classifyPath(normalizeFilePath(input.new_path));
+        if (oldTarget === "claude_md" && newTarget !== "claude_md") {
+          state.instructions = "";
+        }
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  // target === "memory"
+  const rawPath = normalizeFilePath(input.path ?? input.file_path);
+  switch (op) {
+    case "Write":
+    case "create": {
+      const raw =
+        typeof input.file_text === "string"
+          ? input.file_text
+          : typeof input.content === "string"
+            ? input.content
+            : null;
+      if (raw === null) return;
+      const parsed = parseMemoryLines(raw);
+      if (isMemoryMdPath(rawPath)) {
+        state.memories = addMemoriesToList([], parsed);
+      } else {
+        state.memories = addMemoriesToList(state.memories, parsed);
+      }
+      return;
+    }
+    case "Edit":
+    case "str_replace": {
+      state.memories = applyMemoryEdit(
+        state.memories,
+        input.old_str ?? input.old_string,
+        input.new_str ?? input.new_string,
+        input.replace_all === true,
+      );
+      return;
+    }
+    case "MultiEdit": {
+      if (!Array.isArray(input.edits)) return;
+      for (const edit of input.edits) {
+        if (!isPlainObject(edit)) continue;
+        state.memories = applyMemoryEdit(
+          state.memories,
+          edit.old_str ?? edit.old_string,
+          edit.new_str ?? edit.new_string,
+          edit.replace_all === true,
+        );
+      }
+      return;
+    }
+    case "insert": {
+      const text =
+        typeof input.new_str === "string"
+          ? input.new_str
+          : typeof input.insert_text === "string"
+            ? input.insert_text
+            : typeof input.content === "string"
+              ? input.content
+              : null;
+      if (text === null) return;
+      state.memories = addMemoriesToList(
+        state.memories,
+        parseMemoryLines(text),
+      );
+      return;
+    }
+    case "delete": {
+      const lower = rawPath.toLowerCase();
+      if (
+        !rawPath ||
+        lower === "memory.md" ||
+        lower.endsWith("/memory.md") ||
+        lower === "/memories" ||
+        lower === "memories"
+      ) {
+        state.memories = [];
+      }
+      return;
+    }
+    case "rename": {
+      const oldPath = normalizeFilePath(input.old_path).toLowerCase();
+      const newPath = normalizeFilePath(input.new_path).toLowerCase();
+      if (
+        (oldPath === "memory.md" || oldPath.endsWith("/memory.md")) &&
+        !(newPath === "memory.md" || newPath.endsWith("/memory.md"))
+      ) {
+        state.memories = [];
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+function applyToolBlockToState(
+  state: { instructions: string; memories: string[] },
+  block: CapturedToolUseBlock,
+): void {
+  const mcpAction = stripMcpMemoryPrefix(block.name);
+  if (mcpAction !== null) {
+    applyMcpMemoryAction(state, mcpAction, block.input);
+    return;
+  }
+  applyFileOrMemoryTool(state, block);
+}
+
+function extractToolUseBlock(item: unknown): CapturedToolUseBlock | null {
+  if (!isPlainObject(item)) return null;
+  if (item.type !== undefined && item.type !== "tool_use") return null;
+  if (typeof item.name !== "string" || !item.name) return null;
+  const input = isPlainObject(item.input) ? item.input : {};
+  const id = typeof item.id === "string" && item.id ? item.id : undefined;
+  return { id, name: item.name, input };
+}
+
+function extractToolUseBlocks(content: unknown): CapturedToolUseBlock[] {
+  if (Array.isArray(content)) {
+    const out: CapturedToolUseBlock[] = [];
+    for (const item of content) {
+      const block = extractToolUseBlock(item);
+      if (block) out.push(block);
+    }
+    return out;
+  }
+  if (isPlainObject(content)) {
+    if (Array.isArray(content.content)) {
+      return extractToolUseBlocks(content.content);
+    }
+    const single = extractToolUseBlock(content);
+    return single ? [single] : [];
+  }
+  return [];
+}
+
+function extractToolResultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const block of content) {
+    if (isPlainObject(block) && block.type === "text" && typeof block.text === "string") {
+      parts.push(block.text);
+    }
+  }
+  return parts.join("\n");
+}
+
+function finalizeCapturedToolState(
+  userId: string,
+  profile: UserSyncProfileView,
+  existingToolIds: string[],
+  newIds: string[],
+  state: { instructions: string; memories: string[] },
+): UserSyncProfileView | null {
+  const changed =
+    state.instructions !== profile.instructions ||
+    !stringArraysEqual(state.memories, profile.memories);
+
+  if (!changed) {
+    if (newIds.length > 0 && profile.revision > 0) {
+      updateCapturedToolIdsOnly(userId, [...existingToolIds, ...newIds]);
+    }
+    return null;
+  }
+
+  return saveUserSyncProfile(
+    userId,
+    {
+      instructions: state.instructions,
+      connectors: profile.connectors,
+      skills: profile.skills,
+      memories: state.memories,
+      auto_capture: profile.auto_capture,
+    },
+    {
+      capturedToolIds: [...existingToolIds, ...newIds],
+    },
+  );
+}
+
+/**
+ * Capture structured tool actions (MCP memory tools and CLAUDE.md / MEMORY.md
+ * file edits) from an Anthropic response `content` array or `CapturedToolUseBlock[]`.
+ * Never parses general prose. Returns the updated profile or `null` if unchanged.
+ */
+export function captureToolActionsFromResponseContent(
+  userId: string,
+  content: unknown,
+): UserSyncProfileView | null {
+  if (!userId) return null;
+  const { profile, capturedToolIds } = getUserSyncProfileWithMeta(userId);
+  if (!profile.auto_capture) return null;
+
+  const blocks = extractToolUseBlocks(content);
+  if (blocks.length === 0) return null;
+
+  const seenIds = new Set(capturedToolIds);
+  const newIds: string[] = [];
+  const state = {
+    instructions: profile.instructions,
+    memories: [...profile.memories],
+  };
+
+  for (const block of blocks) {
+    if (block.id && seenIds.has(block.id)) continue;
+    // Do not mark `view` as captured on the response side so its tool_result
+    // on the next request can still be inspected for initial seeding.
+    if (isViewToolCall(block)) continue;
+    applyToolBlockToState(state, block);
+    if (block.id) {
+      seenIds.add(block.id);
+      newIds.push(block.id);
+    }
+  }
+
+  return finalizeCapturedToolState(
+    userId,
+    profile,
+    capturedToolIds,
+    newIds,
+    state,
+  );
+}
+
+/**
+ * Capture structured tool actions and initial `view` seeds from `body.messages`.
+ * Skips any `tool_use` whose matching `tool_result` has `is_error === true`.
+ */
+export function captureToolActionsFromRequestBody(
+  userId: string,
+  body: unknown,
+): UserSyncProfileView | null {
+  if (!userId || !isPlainObject(body) || !Array.isArray(body.messages)) {
+    return null;
+  }
+  const { profile, capturedToolIds } = getUserSyncProfileWithMeta(userId);
+  if (!profile.auto_capture) return null;
+
+  let lastAssistantIdx = -1;
+  for (let i = body.messages.length - 1; i >= 0; i--) {
+    const msg = body.messages[i];
+    if (
+      isPlainObject(msg) &&
+      msg.role === "assistant" &&
+      Array.isArray(msg.content) &&
+      msg.content.some((block) => extractToolUseBlock(block) !== null)
+    ) {
+      lastAssistantIdx = i;
+      break;
+    }
+  }
+  if (lastAssistantIdx === -1) return null;
+
+  const toolResults = new Map<string, { isError: boolean; text: string }>();
+  for (let i = lastAssistantIdx + 1; i < body.messages.length; i++) {
+    const msg = body.messages[i];
+    if (!isPlainObject(msg) || msg.role !== "user") break;
+    if (!Array.isArray(msg.content)) continue;
+    for (const block of msg.content) {
+      if (
+        isPlainObject(block) &&
+        block.type === "tool_result" &&
+        typeof block.tool_use_id === "string" &&
+        block.tool_use_id
+      ) {
+        toolResults.set(block.tool_use_id, {
+          isError: block.is_error === true,
+          text: extractToolResultText(block.content),
+        });
+      }
+    }
+  }
+  if (toolResults.size === 0) return null;
+
+  const toolUses: CapturedToolUseBlock[] = [];
+  const lastAssistantMsg = body.messages[lastAssistantIdx] as Record<string, unknown>;
+  for (const block of lastAssistantMsg.content as unknown[]) {
+    const parsed = extractToolUseBlock(block);
+    if (parsed && parsed.id && toolResults.has(parsed.id)) {
+      toolUses.push(parsed);
+    }
+  }
+
+  if (toolUses.length === 0) return null;
+
+  const seenIds = new Set(capturedToolIds);
+  const newIds: string[] = [];
+  const state = {
+    instructions: profile.instructions,
+    memories: [...profile.memories],
+  };
+
+  for (const block of toolUses) {
+    const result = block.id ? toolResults.get(block.id) : undefined;
+    if (result?.isError) continue;
+    if (block.id && seenIds.has(block.id)) continue;
+    if (!result) continue;
+
+    if (isViewToolCall(block)) {
+      const target = classifyFileTarget(block);
+      if (target === "claude_md" && state.instructions === "") {
+        const seeded = sanitizeInstructionText(result.text.trim());
+        if (seeded) state.instructions = seeded;
+      } else if (target === "memory" && state.memories.length === 0) {
+        const seeded = addMemoriesToList([], parseMemoryLines(result.text));
+        if (seeded.length > 0) state.memories = seeded;
+      }
+      if (block.id) {
+        seenIds.add(block.id);
+        newIds.push(block.id);
+      }
+      continue;
+    }
+
+    applyToolBlockToState(state, block);
+    if (block.id) {
+      seenIds.add(block.id);
+      newIds.push(block.id);
+    }
+  }
+
+  return finalizeCapturedToolState(
+    userId,
+    profile,
+    capturedToolIds,
+    newIds,
+    state,
+  );
 }
