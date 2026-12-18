@@ -610,10 +610,13 @@ Both features were added after the §1–§7 roadmap items. Detailed guides:
   quoted `If-Match: "<revision>"` optimistic concurrency (`409 conflict` returns
   `current`); every save increments `revision`; `GET` returns `ETag` and
   supports `If-None-Match`.
-- **Automatic memory capture:** `/v1/messages` and `/v1/chat/completions`
-  requests resolved to a local user inspect the latest user message for
-  explicit `remember ...` / `memory: ...` lines (max 5 per request) and append
-  them when `auto_capture` is true; duplicates/invalid/over-limit entries are
+- **Automatic memory capture & chat-based account sync (experimental, off by default):**
+  gated by `chat_sync_enabled` (default `false`, toggled in **Settings → Experimental**),
+  which controls prompt capture, passive tool-action capture on `/v1/messages`, and
+  `relay-memory` (`/mcp/memory`). When enabled, `/v1/messages` and
+  `/v1/chat/completions` requests resolved to a local user inspect the latest user
+  message for explicit `remember ...` / `memory: ...` lines (max 5 per request) and
+  append them when `auto_capture` is true; duplicates/invalid/over-limit entries are
   skipped; memories are delivered as bullet lines in instructions/`claudeMd`/
   `organizationInstructions`. Rule-based only (no background LLM extraction),
   ignores assistant/tool content, never logs content, failures never break
@@ -628,7 +631,7 @@ Both features were added after the §1–§7 roadmap items. Detailed guides:
   `no-store`; invalid token `401`; wrong hash/no skills `404`.
 - **Claude Desktop delivery:** optional `bootstrap_oidc: {clientId, scopes?}`
   in `desktop_bootstrap_config` (default scopes
-  `openid profile email offline_access`); minimal snippet emits `bootstrapOidc`
+  `openid profile email offline_access account_sync`); minimal snippet emits `bootstrapOidc`
   with `issuer` = public origin and omits static `bootstrapHeaders`. Register a
   public OIDC client in Identity with redirect `http://127.0.0.1/callback`.
   `/desktop/bootstrap` accepts a provider Bearer token even with

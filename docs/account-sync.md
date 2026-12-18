@@ -176,7 +176,15 @@ written to audit events or logs.
 
 ## Automatic memory capture
 
-When a Relay inference request is authenticated as a local Relay user (a Relay
+> **Experimental (off by default):** All three chat-sync features — explicit
+> `"remember ..."` capture, passive `CLAUDE.md`/`MEMORY.md`/`mcp__memory__*`
+> tool-action capture, and `relay-memory` / `POST /mcp/memory` delivery and tool
+> execution — are experimental and disabled by default (`chat_sync_enabled: false`
+> in `GET`/`POST /admin/settings`). Enable them via **Settings → Experimental →
+> Chat-based account sync** or `POST /admin/settings` with
+> `{"chat_sync_enabled": true}`.
+
+When `chat_sync_enabled` is `true` and a Relay inference request is authenticated as a local Relay user (a Relay
 OIDC Provider JWT via `Authorization: Bearer` or `x-api-key`, a device-flow
 token or API key linked to a local user, or, when `ACCOUNT_SYNC_EMAIL_MATCH=1`
 is set, an external OIDC relying-party principal whose email matches an active
@@ -204,10 +212,14 @@ commands and appends them to that user's `memories`:
   `/memories/...` (skipping failed `tool_result`s and ignoring
   `mcp__relay-memory__*` calls, which already mutate `user_sync_profiles`
   directly via `/mcp/memory`).
-- **Built-in MCP memory endpoint (`POST /mcp/memory`):** Relay delivers a
-  `relay-memory` MCP server in managed config for provider-authenticated users
-  so clients can read/write memories and instructions directly (writes require
-  the `account_sync` scope).
+- **Built-in MCP memory endpoint (`POST /mcp/memory`):** when `chat_sync_enabled`
+  is `true`, Relay delivers a `relay-memory` MCP server in managed config for
+  provider-authenticated users so clients can read/write memories and
+  instructions directly (writes require the `account_sync` scope). `POST
+  /mcp/memory` accepts Relay provider JWTs (`Authorization: Bearer` or
+  `x-api-key`), device-flow tokens/keys bound to a local user (`localUserId`),
+  and local-user API keys (plus email-matched OIDC relying-party tokens when
+  `ACCOUNT_SYNC_EMAIL_MATCH=1`).
 - Capture happens after authentication/rate limiting/body validation and
   before the upstream call (or on streamed/non-streamed tool-use responses);
   failures are ignored and never break inference. Memory content is not logged.
@@ -287,7 +299,7 @@ curl -s -X POST http://localhost:4000/admin/oidc-clients \
     "name": "Claude Desktop bootstrap",
     "confidential": false,
     "redirect_uris": ["http://127.0.0.1/callback"],
-    "scopes": "openid profile email offline_access"
+    "scopes": "openid profile email offline_access account_sync"
   }'
 ```
 
@@ -331,7 +343,7 @@ bootstrap endpoint (`new URL(endpoint).origin`), so set `PUBLIC_URL` correctly:
   "bootstrapOidc": {
     "clientId": "relay-…",
     "issuer": "https://relay.example.com",
-    "scopes": "openid profile email offline_access"
+    "scopes": "openid profile email offline_access account_sync"
   },
   "trustBootstrapDelivery": true
 }
@@ -525,7 +537,7 @@ Deleting a local user cascades and removes their sync profile.
 | `/account-sync/marketplace.json` or `/account-sync/plugins/<hash>.zip` returns `401 {"error":"invalid_token"}` | Missing/invalid/expired provider Bearer token; token sent as `x-api-key`; user disabled/deleted; client disabled; provider disabled; no signing key. | Send `Authorization: Bearer <access_or_id_token>` from a token issued by this Relay provider; enable the OIDC client and provider; re-authenticate. Only Bearer header is accepted. |
 | Archive returns `404` after marketplace listed it | Skills changed (hash mismatch), no skills, path not `<64 hex>.zip`, or another user's hash. | Refetch marketplace.json and use the new `sha256`; archives are per-user. |
 | `GET /desktop/bootstrap` returns `401` with `bootstrapOidc` | Desktop token rejected (issuer/origin mismatch, disabled client, expired token, inactive user), or `PUBLIC_URL` wrong so issuer in the snippet differs from provider issuer. | Set `PUBLIC_URL` to the public origin; ensure the snippet `bootstrapOidc.issuer` equals the provider issuer; keep the OIDC client enabled and public with redirect `http://127.0.0.1/callback`; re-sign in. |
-| Desktop bootstrap sign-in fails at the IdP | Public client not registered with Desktop's loopback redirect, or scopes missing/unsupported (`openid` required). | Register `http://127.0.0.1/callback` (and Desktop's redirect) on a public client; use scopes subset of the client's, e.g. `openid profile email offline_access`. |
+| Desktop bootstrap sign-in fails at the IdP | Public client not registered with Desktop's loopback redirect, or scopes missing/unsupported (`openid` required). | Register `http://127.0.0.1/callback` (and Desktop's redirect) on a public client; use scopes subset of the client's, e.g. `openid profile email offline_access account_sync`. |
 | Desktop receives config but no personal instructions/connectors/skills | Static bootstrap token/admin credential used (no per-user identity); or `bootstrap_oidc` not set; or profile empty. | Use `bootstrap_oidc` and sign Desktop in as the local user; check `/account/sync` profile has content. Static token mode returns global profile only. |
 | Org connector/instruction not replaced by user's | Expected: organization policy wins name conflicts and prefixes instructions (combined text truncated at 3000 chars). | Rename the user connector; keep user additions additive. |
 | Save fails `instructions must be at most 3000 characters` | Instructions limit exceeded. | Shorten instructions; org instructions may already consume part of the 3000-char Desktop budget. |
@@ -537,5 +549,5 @@ Deleting a local user cascades and removes their sync profile.
 | Admin `PUT /admin/users/:id/sync` returns `404 not_found` | Unknown user ID. | Use an ID from `GET /admin/users`. |
 | `PUT`/`PATCH`/`POST` `/account-sync/*` returns `403 insufficient_scope` | Token was issued without the `account_sync` scope. | Re-authorize with `scope=... account_sync`, or use `/account/sync` with a local session. |
 | `PUT`/`PATCH /account-sync/profile` returns `409 conflict` | `expected_revision` or `If-Match` is stale. | Merge with the returned `current` profile and retry using its `revision`. |
-| Memories are not captured from an inference prompt | User's `auto_capture` is `false`; prompt lacks an explicit anchor (`remember ...` / `memory: ...`); prompt used by an API key with no local-user match; quota already at 100 memories; line was a question or >500 chars. | Enable automatic capture at `/account/sync`; use the Relay provider Bearer token (or OIDC principal with matching local email); phrase an explicit memory line. |
+| Memories are not captured from an inference prompt | `chat_sync_enabled` is `false` (default); user's `auto_capture` is `false`; prompt lacks an explicit anchor (`remember ...` / `memory: ...`); prompt used by an API key with no local-user match; quota already at 100 memories; line was a question or >500 chars. | Enable **Settings → Experimental → Chat-based account sync** (`POST /admin/settings` `{"chat_sync_enabled": true}`); enable automatic capture at `/account/sync`; use a Relay provider JWT (`Authorization: Bearer` or `x-api-key`), device-flow token, or local-user API key (or OIDC principal with matching local email when `ACCOUNT_SYNC_EMAIL_MATCH=1`); phrase an explicit memory line. |
 | Save fails `invalid_memories` / `invalid_auto_capture` | >100 memories, >500 chars each, empty/duplicate/NUL entry, >64 KB total, or non-boolean `auto_capture`. | Fix per the limits table; the error message names the index/field. |

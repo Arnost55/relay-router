@@ -110,7 +110,7 @@ policies.
   "inferenceIdpOidc": {
     "clientId": "<desktop-public-client-id>",
     "issuer": "https://idp.example.com",
-    "scopes": "openid profile email offline_access"
+    "scopes": "openid profile email offline_access account_sync"
   },
   "inferenceIdpAuthFlow": "browser"
 }
@@ -297,7 +297,7 @@ from Claude Desktop 3P, configure `bootstrap_oidc` on the bootstrap server:
 
 1. In **Identity → OIDC clients**, create a **public** OIDC client
    (`confidential: false`) with redirect URI `http://127.0.0.1/callback` and
-   scopes that include `openid profile email offline_access`.
+   scopes that include `openid profile email offline_access account_sync`.
 2. In **Enterprise → Desktop bootstrap server (3P)**, set **Bootstrap OIDC
    client ID** (and optional scopes), or `POST /admin/bootstrap-config` with
    `"bootstrap_oidc": { "clientId": "relay-…" }`.
@@ -313,7 +313,7 @@ from Claude Desktop 3P, configure `bootstrap_oidc` on the bootstrap server:
   "bootstrapOidc": {
     "clientId": "relay-…",
     "issuer": "https://relay.example.com",
-    "scopes": "openid profile email offline_access"
+    "scopes": "openid profile email offline_access account_sync"
   },
   "trustBootstrapDelivery": true
 }

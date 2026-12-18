@@ -378,7 +378,7 @@ When Claude Desktop is configured with `inferenceCredentialKind: "interactive"` 
 
 - `GET /.well-known/oauth-authorization-server` — advertises `device_authorization_endpoint`, `token_endpoint`, and `revocation_endpoint`.
 - `POST /oauth/device_authorization` — returns `device_code`, `user_code`, `verification_uri` (`<PUBLIC_URL>/device`), `verification_uri_complete`, `expires_in` (600 s), and `interval` (5 s).
-- Open `/device` and approve or deny the code while signed in as a **local admin Relay account** (or enterprise SSO). Unauthenticated visitors are redirected to `/login?return_to=<encoded device path>`; the master key is API-only and cannot sign in on the device page. After approve/deny the page attempts to close the browser tab automatically and shows a **Close tab** fallback if the browser blocks programmatic closing. Approval issues a scoped Relay client key (`sk-relay-…`, 1 h expiry) with the approver's model allow-list; `POST /oauth/token` returns `access_token` + `refresh_token` (30 d).
+- Open `/device` and approve or deny the code while signed in as a **local admin Relay account** (or enterprise SSO). Unauthenticated visitors are redirected to `/login?return_to=<encoded device path>`; the master key is API-only and cannot sign in on the device page. After approve/deny the page attempts to close the browser tab automatically and shows a **Close tab** fallback if the browser blocks programmatic closing. Approval issues a scoped Relay client key (`sk-relay-…`, 1 h expiry) with the approver's model allow-list; local-account approvals also bind `localUserId` to the device grant and issued API key for account sync and `/mcp/memory`. `POST /oauth/token` returns `access_token` + `refresh_token` (30 d).
 - `POST /oauth/token` with `grant_type=refresh_token` rotates both tokens and revokes the previous key; `POST /oauth/revoke` revokes an access key or refresh token (and the refresh family it belongs to). Refresh tokens belong to a **family** per login: replaying a rotated token is treated as compromise and revokes every access key and refresh token in that family (`invalid_grant`, "refresh token reuse detected"), and a family expires 30 days after the original login regardless of rotations.
 - Rate limits: `POST /oauth/device_authorization` 30/min per IP, `POST /oauth/token` 120/min per IP → `429` with `{"error":"slow_down","error_description":"too many token requests","retry_after":N}` and a `Retry-After` header. Failed token attempts are audit-sampled to at most one `oauth.token` failure row per IP per minute (issuance/revocation are always audited).
 - Device-flow state (pending authorizations, refresh tokens, refresh families, consumed-refresh records, and issued-key tracking) is persisted in the database (SQLite or PostgreSQL), so restarts and other instances keep sessions alive. Clients only need to sign in again when the 30-day refresh family expires or a token is revoked.
@@ -645,13 +645,18 @@ optimistic concurrency. Full guide: [account-sync.md](./account-sync.md).
   or quoted `If-Match: "<rev>"` and return `409 conflict` with `current` on
   stale revisions; `GET` supports `If-None-Match`/`ETag`. Uploaded memories
   skip duplicates and cap at 100 entries.
-- **Automatic memory capture:** inference requests via `/v1/messages` or
-  `/v1/chat/completions` authenticated as a local user (provider token, or a
-  relying-party principal matched by email only when `ACCOUNT_SYNC_EMAIL_MATCH=1`)
-  inspect the latest user message for explicit `remember ...` / `memory: ...`
-  lines (max 5/request) and append them to `memories` when `auto_capture` is
-  true. Rule-based, ignores assistant/tool content, never logs memory/prompt
-  content, and never breaks inference on failure.
+- **Automatic memory capture & chat-based account sync (experimental, off by default):**
+  gated behind `chat_sync_enabled` (default `false` in `GET`/`POST /admin/settings`,
+  toggled in **Settings → Experimental → Chat-based account sync**), which controls
+  prompt capture, passive tool-action capture on `/v1/messages`, and `relay-memory`
+  (`/mcp/memory`). When enabled, inference requests via `/v1/messages` or
+  `/v1/chat/completions` authenticated as a local user — via a Relay provider JWT
+  (`Authorization: Bearer` or `x-api-key`), a device-flow key bound to `localUserId`,
+  a local-user API key, or a relying-party principal matched by email when
+  `ACCOUNT_SYNC_EMAIL_MATCH=1` — inspect the latest user message for explicit
+  `remember ...` / `memory: ...` lines (max 5/request) and append them to
+  `memories` when `auto_capture` is true. Rule-based, ignores assistant/tool
+  content, never logs memory/prompt content, and never breaks inference on failure.
 - **Admin:** `GET/PUT/PATCH/DELETE /admin/users/:id/sync`; `PATCH` merges
   omitted fields; audit `oidc.user.sync_update` (no content). Unknown user →
   `404 not_found`.
@@ -691,7 +696,7 @@ existing desktop entry shape (org names win); skills append
 `desktop_bootstrap_config` (setting key `desktop_bootstrap_config`, admin
 `GET/POST /admin/bootstrap-config`) now supports optional
 `bootstrap_oidc: { clientId, scopes? }` (`scopes` defaults to
-`openid profile email offline_access`; unknown keys rejected; `clientId` ≤256
+`openid profile email offline_access account_sync`; unknown keys rejected; `clientId` ≤256
 chars). It is stored alongside the rest of the bootstrap config (the static
 `relay-boot-…` token is still stored encrypted when `require_token` is true).
 
@@ -700,7 +705,7 @@ chars). It is stored alongside the rest of the bootstrap config (the static
   (the public origin) and **omits** static `bootstrapHeaders`.
 - Register a **public** OIDC client in Identity → OIDC clients with redirect
   `http://127.0.0.1/callback` and scopes including the bootstrap scopes
-  (default `openid profile email offline_access`).
+  (default `openid profile email offline_access account_sync`).
 - Desktop signs in at the Relay OIDC Provider (browser PKCE flow) and sends
   `Authorization: Bearer <token>` to `GET /desktop/bootstrap`, which overlays
   that user's profile. Full walkthrough:
@@ -755,7 +760,7 @@ dashboard login — see [Admin authentication](#admin-authentication).
 - **Catalog** — every discovered model, grouped by provider; search, per-group **Show all / Hide all**, per-model visibility toggle, and inline **Test** ping.
 - **Logs** — live SSE stream (resumable: `after` / `Last-Event-ID` backfill, `ready` frame with a retry hint so reconnects are lossless) plus server-side search (model/error/key), provider and status filters, "include test traffic", cursor pagination ("Load older"), CSV export, keyboard-navigable detail view with the upstream error body.
 - **Analytics** — request/error volume and average latency charts over 24h / 7d / 30d (with accessible chart summaries), plus **Spend & blocked breakdown** (`GET /admin/stats/breakdown?hours=24&group_by=key|policy|model`).
-- **Settings** — reorderable fallback chain, editable model pricing (USD per 1M tokens, cache read/write tokens priced at 0.1× / 1.25× input by default), response-cache controls, request-class routing (auxiliary/compaction → cheap model), **Model request map** (`/admin/model-map`), **Web search** (provider backend + **Expose as enterprise Web search** toggle syncing Claude Desktop's built-in Web Search connector and `/mcp/web-search` endpoint), and **Desktop setup config** (base64 bundle generator).
+- **Settings** — reorderable fallback chain, editable model pricing (USD per 1M tokens, cache read/write tokens priced at 0.1× / 1.25× input by default), response-cache controls, request-class routing (auxiliary/compaction → cheap model), **Model request map** (`/admin/model-map`), **Web search** (provider backend + **Expose as enterprise Web search** toggle syncing Claude Desktop's built-in Web Search connector and `/mcp/web-search` endpoint), **Experimental** (**Chat-based account sync** / `chat_sync_enabled`), and **Desktop setup config** (base64 bundle generator).
 - **Enterprise** — org-wide managed MCP servers (HTTP/SSE/stdio + tool policies), local-MCP restrictions, skill/plugin controls, advanced Claude Code managed settings, Desktop profile extras, derived preview, the `/managed/settings` endpoint URL, the **Access explainer** (`POST /admin/access/explain`), and the **Desktop bootstrap server (3P)** card (credential kind, models, base URL, token rotation, **Bootstrap OIDC client ID/scopes**, minimal local bootstrap snippet, **Test as device**).
 - Mobile-friendly: the sidebar collapses behind a menu toggle below 820px.
 
@@ -1025,7 +1030,7 @@ src/
   enterprise-policy.ts central MCP/skills/plugins/Claude Code policy + derivation
   web-search-mcp.ts   web-search MCP server constants + enterprise-policy sync
   routes/managed.ts   /managed/settings + /managed/desktop-profile + /desktop/bootstrap
-  routes/mcp.ts       /mcp/web-search MCP endpoint (web_search tool) + built-in Web Search custom-provider endpoint
+  routes/mcp.ts       /mcp/web-search MCP endpoint (web_search tool) + built-in Web Search custom-provider endpoint + /mcp/memory MCP endpoint (relay-memory)
   stream.ts         OpenAI SSE → Anthropic SSE + usage-aware passthrough
   core.ts           routing, dispatch, fallback, budgets, cache, logging
   routes/v1.ts      /v1/models, /v1/messages, count_tokens
