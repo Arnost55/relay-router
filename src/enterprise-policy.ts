@@ -36,7 +36,10 @@ export class EnterprisePolicyError extends Error {
 
 export interface EnterpriseMcpServer {
   name: string;
-  transport: "http" | "sse" | "stdio";
+  transport?: "http" | "sse" | "stdio";
+  server?: "websearch";
+  provider?: "custom";
+  customUrl?: string;
   url?: string;
   headers?: Record<string, string>;
   command?: string;
@@ -287,6 +290,9 @@ function validateMcpUrl(value: unknown, path: string): string {
 const MCP_SERVER_KEYS = new Set([
   "name",
   "transport",
+  "server",
+  "provider",
+  "customUrl",
   "url",
   "headers",
   "command",
@@ -296,6 +302,8 @@ const MCP_SERVER_KEYS = new Set([
   "toolPolicy",
   "defaultState",
 ]);
+
+const BUILTIN_MCP_NAME_RE = /^[A-Za-z0-9_. -]{1,128}$/;
 
 const TOOL_PERMISSIONS = new Set(["allow", "ask", "ask-session", "blocked"]);
 
@@ -308,26 +316,39 @@ function validateMcpServer(
   }
   assertKnownKeys(raw, MCP_SERVER_KEYS, path);
 
+  const isBuiltin = raw.server !== undefined;
   const name = raw.name;
-  if (typeof name !== "string" || !MCP_NAME_RE.test(name)) {
+  if (isBuiltin) {
+    if (raw.server !== "websearch") {
+      fail(`${path}.server must be "websearch"`);
+    }
+    if (typeof name !== "string" || !BUILTIN_MCP_NAME_RE.test(name)) {
+      fail(`${path}.name must match /^[A-Za-z0-9_. -]{1,128}$/`);
+    }
+  } else if (typeof name !== "string" || !MCP_NAME_RE.test(name)) {
     fail(`${path}.name must match /^[A-Za-z0-9_.-]{1,128}$/`);
   }
-  const transport = raw.transport;
-  if (transport !== "http" && transport !== "sse" && transport !== "stdio") {
-    fail(`${path}.transport must be "http", "sse", or "stdio"`);
-  }
 
-  const out: EnterpriseMcpServer = { name, transport };
+  const out: EnterpriseMcpServer = { name };
 
-  if (transport === "http" || transport === "sse") {
+  if (isBuiltin) {
     if (
+      raw.transport !== undefined ||
+      raw.url !== undefined ||
       raw.command !== undefined ||
       raw.args !== undefined ||
       raw.env !== undefined
     ) {
-      fail(`${path} for ${transport} transport cannot include command, args, or env`);
+      fail(
+        `${path} built-in websearch entry cannot include transport, url, command, args, or env`,
+      );
     }
-    out.url = validateMcpUrl(raw.url, `${path}.url`);
+    if (raw.provider !== "custom") {
+      fail(`${path}.provider must be "custom"`);
+    }
+    out.server = "websearch";
+    out.provider = "custom";
+    out.customUrl = validateMcpUrl(raw.customUrl, `${path}.customUrl`);
     if (raw.headers !== undefined) {
       out.headers = validateStringRecord(raw.headers, `${path}.headers`, {
         maxEntries: MAX_HEADER_ENTRIES,
@@ -337,42 +358,72 @@ function validateMcpServer(
       });
     }
   } else {
-    if (raw.url !== undefined || raw.headers !== undefined) {
-      fail(`${path} for stdio transport cannot include url or headers`);
+    if (raw.provider !== undefined || raw.customUrl !== undefined) {
+      fail(
+        `${path} provider and customUrl are only supported for server "websearch"`,
+      );
     }
-    if (typeof raw.command !== "string" || !raw.command.trim()) {
-      fail(`${path}.command must be a non-empty string`);
+    const transport = raw.transport;
+    if (transport !== "http" && transport !== "sse" && transport !== "stdio") {
+      fail(`${path}.transport must be "http", "sse", or "stdio"`);
     }
-    if (raw.command.length > MAX_COMMAND_LENGTH) {
-      fail(`${path}.command is too long (max ${MAX_COMMAND_LENGTH} characters)`);
-    }
-    if (/[\x00-\x1f\x7f]/.test(raw.command)) {
-      fail(`${path}.command must not contain control characters`);
-    }
-    out.command = raw.command;
-    if (raw.args !== undefined) {
-      if (!Array.isArray(raw.args)) {
-        fail(`${path}.args must be an array of strings`);
+    out.transport = transport;
+
+    if (transport === "http" || transport === "sse") {
+      if (
+        raw.command !== undefined ||
+        raw.args !== undefined ||
+        raw.env !== undefined
+      ) {
+        fail(`${path} for ${transport} transport cannot include command, args, or env`);
       }
-      if (raw.args.length > MAX_ARGS) {
-        fail(`${path}.args has too many entries (max ${MAX_ARGS})`);
+      out.url = validateMcpUrl(raw.url, `${path}.url`);
+      if (raw.headers !== undefined) {
+        out.headers = validateStringRecord(raw.headers, `${path}.headers`, {
+          maxEntries: MAX_HEADER_ENTRIES,
+          maxKeyLength: 256,
+          maxValueLength: 8192,
+          forbidHeaderBreaks: true,
+        });
       }
-      out.args = raw.args.map((item, index) => {
-        if (typeof item !== "string") {
-          fail(`${path}.args[${index}] must be a string`);
+    } else {
+      if (raw.url !== undefined || raw.headers !== undefined) {
+        fail(`${path} for stdio transport cannot include url or headers`);
+      }
+      if (typeof raw.command !== "string" || !raw.command.trim()) {
+        fail(`${path}.command must be a non-empty string`);
+      }
+      if (raw.command.length > MAX_COMMAND_LENGTH) {
+        fail(`${path}.command is too long (max ${MAX_COMMAND_LENGTH} characters)`);
+      }
+      if (/[\x00-\x1f\x7f]/.test(raw.command)) {
+        fail(`${path}.command must not contain control characters`);
+      }
+      out.command = raw.command;
+      if (raw.args !== undefined) {
+        if (!Array.isArray(raw.args)) {
+          fail(`${path}.args must be an array of strings`);
         }
-        if (item.length > MAX_ARG_LENGTH) {
-          fail(`${path}.args[${index}] is too long (max ${MAX_ARG_LENGTH} characters)`);
+        if (raw.args.length > MAX_ARGS) {
+          fail(`${path}.args has too many entries (max ${MAX_ARGS})`);
         }
-        return item;
-      });
-    }
-    if (raw.env !== undefined) {
-      out.env = validateStringRecord(raw.env, `${path}.env`, {
-        maxEntries: MAX_ENV_ENTRIES,
-        maxKeyLength: 256,
-        maxValueLength: 8192,
-      });
+        out.args = raw.args.map((item, index) => {
+          if (typeof item !== "string") {
+            fail(`${path}.args[${index}] must be a string`);
+          }
+          if (item.length > MAX_ARG_LENGTH) {
+            fail(`${path}.args[${index}] is too long (max ${MAX_ARG_LENGTH} characters)`);
+          }
+          return item;
+        });
+      }
+      if (raw.env !== undefined) {
+        out.env = validateStringRecord(raw.env, `${path}.env`, {
+          maxEntries: MAX_ENV_ENTRIES,
+          maxKeyLength: 256,
+          maxValueLength: 8192,
+        });
+      }
     }
   }
 
@@ -855,13 +906,22 @@ export function normalizeEnterprisePolicy(input: unknown): EnterprisePolicy {
 /* Storage                                                                    */
 /* -------------------------------------------------------------------------- */
 
+let lastPolicyRaw: unknown = undefined;
+let lastPolicyNormalized: EnterprisePolicy | null = null;
+
 export function getEnterprisePolicy(): EnterprisePolicy {
   const stored = getSetting<unknown>(ENTERPRISE_POLICY_SETTING_KEY, null);
   if (stored === null || stored === undefined) {
     return emptyEnterprisePolicy();
   }
+  if (stored === lastPolicyRaw && lastPolicyNormalized) {
+    return lastPolicyNormalized;
+  }
   try {
-    return normalizeEnterprisePolicy(stored);
+    const normalized = normalizeEnterprisePolicy(stored);
+    lastPolicyRaw = stored;
+    lastPolicyNormalized = normalized;
+    return normalized;
   } catch {
     return emptyEnterprisePolicy();
   }
@@ -887,6 +947,16 @@ export function clearEnterprisePolicy(): void {
 /* -------------------------------------------------------------------------- */
 
 export function claudeCodeMcpEntry(server: EnterpriseMcpServer): Record<string, unknown> {
+  if (server.server === "websearch") {
+    const entry: Record<string, unknown> = {
+      type: "http",
+      url: server.customUrl,
+    };
+    if (server.headers && Object.keys(server.headers).length > 0) {
+      entry.headers = { ...server.headers };
+    }
+    return entry;
+  }
   if (server.transport === "stdio") {
     const entry: Record<string, unknown> = {
       type: "stdio",
@@ -911,6 +981,27 @@ export function claudeCodeMcpEntry(server: EnterpriseMcpServer): Record<string, 
 }
 
 export function desktopMcpEntry(server: EnterpriseMcpServer): Record<string, unknown> {
+  if (server.server === "websearch") {
+    const entry: Record<string, unknown> = {
+      name: server.name,
+      server: "websearch",
+      provider: server.provider,
+      customUrl: server.customUrl,
+    };
+    if (server.headers && Object.keys(server.headers).length > 0) {
+      entry.headers = { ...server.headers };
+    }
+    if (server.toolTimeoutSec !== undefined) {
+      entry.toolTimeoutSec = server.toolTimeoutSec;
+    }
+    if (server.toolPolicy && Object.keys(server.toolPolicy).length > 0) {
+      entry.toolPolicy = { ...server.toolPolicy };
+    }
+    if (server.defaultState !== undefined) {
+      entry.defaultState = server.defaultState;
+    }
+    return entry;
+  }
   const entry: Record<string, unknown> = {
     name: server.name,
     transport: server.transport,

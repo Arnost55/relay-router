@@ -1,4 +1,4 @@
-import { db } from "./db";
+import { db, type DbBatchStatement } from "./db";
 import { config } from "./config";
 import {
   decryptSecret,
@@ -11,9 +11,11 @@ import { invalidateProviderKeyCache } from "./provider-keys";
 import type { Provider, ProviderType, RequestLog } from "./types";
 
 /* Process-local settings cache: avoids a SQLite read + JSON.parse on every
- * request (pricing, routing, hidden models, fallback chain). Single-instance
- * only — external writers to the settings table won't invalidate this. */
-const settingsCache = new Map<string, unknown>();
+ * request (pricing, routing, hidden models, fallback chain). Entries expire
+ * after SETTINGS_CACHE_TTL_MS so a second instance on a shared database sees
+ * external writes within a few seconds instead of never. */
+const SETTINGS_CACHE_TTL_MS = 5000;
+const settingsCache = new Map<string, { value: unknown; at: number }>();
 
 export const PROVIDER_TYPES: ProviderType[] = [
   "commandcode",
@@ -220,21 +222,24 @@ export function seedDefaultProvider(envKey: string = config.commandCodeKey): voi
 /* -------------------------------------------------------------------------- */
 
 export function getSetting<T>(key: string, fallback: T): T {
-  if (settingsCache.has(key)) return settingsCache.get(key) as T;
+  const cached = settingsCache.get(key);
+  if (cached && Date.now() - cached.at < SETTINGS_CACHE_TTL_MS) {
+    return cached.value as T;
+  }
 
   const row = db
     .query<{ value: string }, [string]>("SELECT value FROM settings WHERE key = ?")
     .get(key);
   if (!row) {
-    settingsCache.set(key, fallback);
+    settingsCache.set(key, { value: fallback, at: Date.now() });
     return fallback;
   }
   try {
     const parsed = JSON.parse(row.value) as T;
-    settingsCache.set(key, parsed);
+    settingsCache.set(key, { value: parsed, at: Date.now() });
     return parsed;
   } catch {
-    settingsCache.set(key, fallback);
+    settingsCache.set(key, { value: fallback, at: Date.now() });
     return fallback;
   }
 }
@@ -244,7 +249,7 @@ export function setSetting(key: string, value: unknown): void {
     "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     [key, JSON.stringify(value)],
   );
-  settingsCache.set(key, value);
+  settingsCache.set(key, { value, at: Date.now() });
 }
 
 let hiddenModelsSource: string[] | null = null;
@@ -305,7 +310,15 @@ const providerHealthCache = new Map<
   { at: number; value: ProviderHealth[] }
 >();
 
+let logMaintenanceEpoch = 0;
+
+/** Increments on bulk log clears/prunes so derived caches can key on it. */
+export function getLogMaintenanceEpoch(): number {
+  return logMaintenanceEpoch;
+}
+
 function invalidateAggregates(): void {
+  logMaintenanceEpoch += 1;
   statsCache = null;
   keyUsageCache = null;
   timeseriesCache.clear();
@@ -362,13 +375,6 @@ const UPSERT_KEY_USAGE_SQL = `INSERT INTO key_usage_rollups
     input_tokens = input_tokens + excluded.input_tokens,
     output_tokens = output_tokens + excluded.output_tokens`;
 
-const UPSERT_KEY_SPEND_SQL = `INSERT INTO key_spend_ledger
-  (key_id, bucket, spent_usd, updated_at)
-  VALUES (?, ?, ?, ?)
-  ON CONFLICT(key_id, bucket) DO UPDATE SET
-    spent_usd = spent_usd + excluded.spent_usd,
-    updated_at = excluded.updated_at`;
-
 /** UTC buckets a spend event belongs to (never pruned with logs). */
 function spendBuckets(iso: string): string[] {
   return [
@@ -378,31 +384,45 @@ function spendBuckets(iso: string): string[] {
   ];
 }
 
-const insertLogTx = db.transaction(
-  (entry: {
-    logParams: (string | number | null)[];
-    rollupParams: (string | number)[];
-    keyParams: (string | number)[] | null;
-    ledgerKeyId: string | null;
-    ledgerCostUsd: number;
-    ledgerTs: string;
-  }): number => {
-    const result = db.run(INSERT_LOG_SQL, entry.logParams);
-    db.run(UPSERT_LOG_ROLLUP_SQL, entry.rollupParams);
-    if (entry.keyParams) db.run(UPSERT_KEY_USAGE_SQL, entry.keyParams);
-    if (entry.ledgerKeyId) {
-      for (const bucket of spendBuckets(entry.ledgerTs)) {
-        db.run(UPSERT_KEY_SPEND_SQL, [
-          entry.ledgerKeyId,
-          bucket,
-          entry.ledgerCostUsd,
-          entry.ledgerTs,
-        ]);
-      }
+const insertLogStatements = (entry: {
+  logParams: (string | number | null)[];
+  rollupParams: (string | number)[];
+  keyParams: (string | number)[] | null;
+  ledgerKeyId: string | null;
+  ledgerCostUsd: number;
+  ledgerTs: string;
+}): DbBatchStatement[] => {
+  const statements: DbBatchStatement[] = [
+    { sql: INSERT_LOG_SQL, params: entry.logParams },
+    { sql: UPSERT_LOG_ROLLUP_SQL, params: entry.rollupParams },
+  ];
+  if (entry.keyParams) {
+    statements.push({ sql: UPSERT_KEY_USAGE_SQL, params: entry.keyParams });
+  }
+  if (entry.ledgerKeyId) {
+    const buckets = spendBuckets(entry.ledgerTs);
+    const placeholders = buckets.map(() => "(?, ?, ?, ?)").join(", ");
+    const params: (string | number)[] = [];
+    for (const bucket of buckets) {
+      params.push(
+        entry.ledgerKeyId,
+        bucket,
+        entry.ledgerCostUsd,
+        entry.ledgerTs,
+      );
     }
-    return Number(result.lastInsertRowid);
-  },
-);
+    statements.push({
+      sql: `INSERT INTO key_spend_ledger
+              (key_id, bucket, spent_usd, updated_at)
+            VALUES ${placeholders}
+            ON CONFLICT(key_id, bucket) DO UPDATE SET
+              spent_usd = spent_usd + excluded.spent_usd,
+              updated_at = excluded.updated_at`,
+      params,
+    });
+  }
+  return statements;
+};
 
 export function insertLog(input: LogInput): number {
   const ts = new Date().toISOString();
@@ -418,56 +438,60 @@ export function insertLog(input: LogInput): number {
   const isTest = input.path === "/admin/test" ? 1 : 0;
   const hour = `${ts.slice(0, 13)}:00:00.000Z`;
 
-  const rowId = insertLogTx({
-    logParams: [
-      ts,
-      input.method,
-      input.path,
-      input.model,
-      input.upstreamModel,
-      input.provider,
-      input.status,
-      ok,
-      latencyMs,
-      stream,
-      inputTokens,
-      outputTokens,
-      input.error ?? null,
-      input.attempt ?? 0,
-      keyId,
-      input.keyName ?? null,
-      input.errorBody ?? null,
-      costUsd,
-      input.cached ? 1 : 0,
-      input.requestId ?? null,
-      input.principalSub ?? null,
-      input.principalEmail ?? null,
-      input.principalGroups ?? null,
-      input.policyName ?? null,
-    ],
-    rollupParams: [
-      hour,
-      isTest,
-      input.model,
-      input.provider,
-      input.status,
-      ok,
-      stream,
-      latencyMs,
-      inputTokens,
-      outputTokens,
-      costUsd,
-    ],
-    keyParams: keyId ? [keyId, costUsd, inputTokens, outputTokens] : null,
-    ledgerKeyId: keyId && ledgerCostUsd > 0 ? keyId : null,
-    ledgerCostUsd,
-    ledgerTs: ts,
-  });
+  const rowId = Number(
+    db.batch(
+      insertLogStatements({
+        logParams: [
+          ts,
+          input.method,
+          input.path,
+          input.model,
+          input.upstreamModel,
+          input.provider,
+          input.status,
+          ok,
+          latencyMs,
+          stream,
+          inputTokens,
+          outputTokens,
+          input.error ?? null,
+          input.attempt ?? 0,
+          keyId,
+          input.keyName ?? null,
+          input.errorBody ?? null,
+          costUsd,
+          input.cached ? 1 : 0,
+          input.requestId ?? null,
+          input.principalSub ?? null,
+          input.principalEmail ?? null,
+          input.principalGroups ?? null,
+          input.policyName ?? null,
+        ],
+        rollupParams: [
+          hour,
+          isTest,
+          input.model,
+          input.provider,
+          input.status,
+          ok,
+          stream,
+          latencyMs,
+          inputTokens,
+          outputTokens,
+          costUsd,
+        ],
+        keyParams: keyId ? [keyId, costUsd, inputTokens, outputTokens] : null,
+        ledgerKeyId: keyId && ledgerCostUsd > 0 ? keyId : null,
+        ledgerCostUsd,
+        ledgerTs: ts,
+      }),
+    )[0]?.lastInsertRowid ?? 0,
+  );
 
   recordKeySpend(keyId, costUsd, ts);
-  // Rollup tables make these aggregates cheap, so invalidate to keep reads
-  // immediately consistent with just-inserted logs.
-  invalidateAggregates();
+  // Aggregate caches use a short TTL; clearing them on every log write made
+  // them permanently cold under load. Treat them as eventually consistent
+  // (<= AGG_TTL_MS) and invalidate explicitly on bulk clears/prunes.
   return rowId;
 }
 
@@ -1478,6 +1502,7 @@ function parseAuditGroups(raw: unknown): string[] {
   }
 }
 
+let auditWriteFailureLoggedAt = 0;
 export function insertAudit(input: AuditInput): void {
   try {
     db.run(
@@ -1498,8 +1523,15 @@ export function insertAudit(input: AuditInput): void {
         input.ip ?? null,
       ],
     );
-  } catch {
-    /* audit must never break request handling */
+  } catch (err) {
+    const now = Date.now();
+    if (now - auditWriteFailureLoggedAt > 60_000) {
+      auditWriteFailureLoggedAt = now;
+      console.error(
+        "[router] audit write failed:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
   }
 }
 

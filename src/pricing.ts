@@ -93,8 +93,10 @@ export function getPriceOverrides(): Record<string, ModelPrice> {
   const raw = getSetting<Record<string, unknown>>("model_prices", {});
   const out: Record<string, ModelPrice> = {};
   for (const [key, value] of Object.entries(raw)) {
+    const name = key.trim().toLowerCase();
+    if (!name || isDangerousKey(name)) continue;
     const price = sanitizePrice(value);
-    if (price) out[key.toLowerCase()] = price;
+    if (price) out[name] = price;
   }
   cachedOverrides = out;
   return out;
@@ -104,7 +106,7 @@ export function setPriceOverrides(map: Record<string, unknown>): Record<string, 
   const clean: Record<string, ModelPrice> = {};
   for (const [key, value] of Object.entries(map ?? {})) {
     const name = key.trim().toLowerCase();
-    if (!name) continue;
+    if (!name || isDangerousKey(name)) continue;
     const price = sanitizePrice(value);
     if (price) clean[name] = price;
   }
@@ -112,6 +114,10 @@ export function setPriceOverrides(map: Record<string, unknown>): Record<string, 
   cachedOverrides = clean;
   globCache.clear();
   return clean;
+}
+
+function isDangerousKey(key: string): boolean {
+  return key === "__proto__" || key === "constructor" || key === "prototype";
 }
 
 function globMatches(pattern: string, value: string): boolean {
@@ -134,9 +140,11 @@ export function priceFor(
   overrides: Record<string, ModelPrice> = getPriceOverrides(),
 ): ModelPrice | null {
   const name = String(model || "").toLowerCase();
-  if (!name) return null;
+  if (!name || isDangerousKey(name)) return null;
 
-  if (overrides[name]) return overrides[name];
+  if (Object.prototype.hasOwnProperty.call(overrides, name)) {
+    return overrides[name] ?? null;
+  }
   for (const [pattern, price] of Object.entries(overrides)) {
     if (pattern.includes("*") && globMatches(pattern, name)) return price;
   }

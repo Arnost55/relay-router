@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { adminAuth } from "../auth";
 import { db } from "../db";
 import { buildOnboardingStatus } from "../onboarding";
+import { getLogMaintenanceEpoch } from "../store";
 
 /**
  * Admin insights routes, mounted by the parent app at `/admin`:
@@ -27,6 +28,11 @@ const BREAKDOWN_GROUPS: ReadonlySet<string> = new Set([
 
 const MAX_BREAKDOWN_HOURS = 720;
 const MAX_BREAKDOWN_ROWS = 100;
+const BREAKDOWN_CACHE_MS = 5000;
+const breakdownCache = new Map<
+  string,
+  { at: number; value: Record<string, unknown> }
+>();
 
 export interface BreakdownRow {
   group: string;
@@ -114,6 +120,12 @@ adminInsights.get("/stats/breakdown", (c) => {
     );
   }
 
+  const cacheKey = `${hours}:${groupBy}:${getLogMaintenanceEpoch()}`;
+  const cached = breakdownCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < BREAKDOWN_CACHE_MS) {
+    return c.json(cached.value);
+  }
+
   const cutoff = new Date(Date.now() - hours * 3_600_000).toISOString();
   const { labelExpr, groupByExpr } = groupSql(groupBy);
 
@@ -165,7 +177,7 @@ adminInsights.get("/stats/breakdown", (c) => {
     )
     .get(cutoff);
 
-  return c.json({
+  const payload = {
     ok: true,
     hours,
     group_by: groupBy,
@@ -175,5 +187,7 @@ adminInsights.get("/stats/breakdown", (c) => {
       budget: Number(blocked?.budget) || 0,
       policy: Number(blocked?.policy) || 0,
     },
-  });
+  };
+  breakdownCache.set(cacheKey, { at: Date.now(), value: payload });
+  return c.json(payload);
 });

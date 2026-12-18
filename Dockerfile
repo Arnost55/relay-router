@@ -18,6 +18,7 @@ ENV NODE_ENV=production \
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json tsconfig.json ./
 COPY src ./src
+COPY scripts ./scripts
 
 RUN mkdir -p /data && chown -R bun:bun /data /app
 

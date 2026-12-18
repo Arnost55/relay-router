@@ -11,7 +11,7 @@ import { adminAuth } from "../auth";
 import * as dbm from "../oidc-provider-db";
 import * as prov from "../oidc-provider";
 import { hashPassword, randomBytes, randomToken, sha256Hex } from "../oidc-provider-crypto";
-import { publicOrigin } from "../oidc-login";
+import { trustedPublicOrigin } from "../oidc-login";
 import { clientIp } from "../middleware";
 import {
   bodyLimitMiddleware,
@@ -19,6 +19,7 @@ import {
   readJsonObjectLimited,
 } from "../body-limit";
 import { insertAudit } from "../store";
+import { revokeDeviceFlowFamiliesForUser } from "../device-flow";
 import {
   deleteUserSyncProfile,
   getUserSyncProfile,
@@ -705,6 +706,7 @@ adminOidc.patch("/users/:id", async (c) => {
   if (patch.password_hash !== undefined || nextStatus !== "active") {
     dbm.deleteUserSessionsByUser(id);
     dbm.revokeUserOidcGrants(id);
+    revokeDeviceFlowFamiliesForUser(id);
     dbm.deletePasswordResetTokensByUser(id);
   }
   const updated = dbm.getUserViewById(id)!;
@@ -808,6 +810,7 @@ adminOidc.delete("/users/:id", (c) => {
     );
   }
   dbm.deleteUserCascade(id);
+  revokeDeviceFlowFamiliesForUser(id);
   audit(c, "oidc.user.delete", "success", id, { email: existing.email });
   return c.json({ ok: true });
 });
@@ -825,7 +828,15 @@ adminOidc.post("/invites", async (c) => {
   if (!body) return jsonError(c, 400, "invalid_request", "invalid JSON body");
   const parsed = parseInviteInput(body);
   if (!parsed.ok) return jsonError(c, 400, "invalid_request", parsed.error);
-  const origin = publicOrigin(c);
+  const origin = trustedPublicOrigin(c);
+  if (!origin) {
+    return jsonError(
+      c,
+      503,
+      "public_url_required",
+      "PUBLIC_URL must be configured before creating invite links for a non-loopback host",
+    );
+  }
   const issued = prov.issueInvite(
     {
       email: parsed.value.email,
@@ -929,6 +940,15 @@ adminOidc.patch("/waitlist/:id", async (c) => {
     if (!groups.ok) return jsonError(c, 400, "invalid_group", groups.error);
     groupIds = groups.ids;
   }
+  const inviteOrigin = trustedPublicOrigin(c);
+  if (!inviteOrigin) {
+    return jsonError(
+      c,
+      503,
+      "public_url_required",
+      "PUBLIC_URL must be configured before issuing invite links for a non-loopback host",
+    );
+  }
   const issued = prov.issueInvite(
     {
       email: entry.email,
@@ -938,7 +958,7 @@ adminOidc.patch("/waitlist/:id", async (c) => {
       expires_in_days: 7,
       max_uses: 1,
     },
-    publicOrigin(c),
+    inviteOrigin,
   );
   if (!dbm.decideWaitlistRow(id, "approved", issued.invite.id, actor)) {
     dbm.revokeInviteRow(issued.invite.id);

@@ -8,6 +8,7 @@ import {
   warnAboutSecretEncryption,
 } from "./store";
 import { pruneRateLimits } from "./limits";
+import { sharedStateStatus } from "./state";
 import { renderMetrics } from "./metrics";
 import { corsMiddleware, securityHeaders } from "./middleware";
 import { bodyLimitMiddleware, MAX_ADMIN_BODY_BYTES, MAX_PUBLIC_JSON_BYTES } from "./body-limit";
@@ -26,27 +27,35 @@ import { dashboard } from "./routes/dashboard";
 import { oauth } from "./routes/oauth";
 import { managed } from "./routes/managed";
 import { mcp } from "./routes/mcp";
-import { migrateWebSearchMcpUrlToken } from "./web-search-mcp";
+import {
+  closeShutdownStreams,
+  shutdownStreamMiddleware,
+} from "./shutdown-stream";
+import { migrateWebSearchEnterpriseConnector } from "./web-search-mcp";
 
 seedDefaultProvider();
 warnAboutSecretEncryption();
 try {
-  migrateWebSearchMcpUrlToken();
+  migrateWebSearchEnterpriseConnector();
 } catch (error) {
-  console.warn("[router] web-search MCP URL migration failed:", error);
+  console.warn("[router] web-search connector migration failed:", error);
 }
 
 const app = new Hono();
 
 // Correlate requests across logs and responses.
 app.use("*", async (c, next) => {
-  const requestId = c.req.header("x-request-id") || crypto.randomUUID();
+  const incoming = c.req.header("x-request-id") || "";
+  const requestId = /^[A-Za-z0-9._-]{1,128}$/.test(incoming)
+    ? incoming
+    : crypto.randomUUID();
   c.set("requestId", requestId);
   c.header("x-request-id", requestId);
   await next();
 });
 
 app.use("*", otelMiddleware);
+app.use("*", shutdownStreamMiddleware);
 app.use("*", securityHeaders);
 app.use("*", corsMiddleware);
 app.use("/admin/*", bodyLimitMiddleware(MAX_ADMIN_BODY_BYTES));
@@ -62,34 +71,59 @@ app.get("/health", (c) =>
 
 app.get("/livez", (c) => c.json({ status: "ok" }));
 
+let readyzWritableCache: {
+  at: number;
+  result: ReturnType<typeof checkDatabaseWritable>;
+} | null = null;
+
+function cachedWritableProbe(): ReturnType<typeof checkDatabaseWritable> {
+  if (readyzWritableCache && Date.now() - readyzWritableCache.at < 5000) {
+    return readyzWritableCache.result;
+  }
+  const result = checkDatabaseWritable();
+  readyzWritableCache = { at: Date.now(), result };
+  return result;
+}
+
 app.get("/readyz", (c) => {
   try {
     db.query("SELECT 1 AS ok").get();
   } catch (err) {
+    console.error(
+      "[router] readiness database check failed:",
+      err instanceof Error ? err.message : String(err),
+    );
     return c.json(
       {
         status: "unavailable",
-        error: err instanceof Error ? err.message : String(err),
         checks: { database: "error", writable: "unknown" },
       },
       503,
     );
   }
-  const writable = checkDatabaseWritable();
+  const writable = cachedWritableProbe();
   if (!writable.ok) {
+    console.error(
+      "[router] readiness writable check failed:",
+      writable.error ?? "database is not writable",
+    );
     return c.json(
       {
         status: "unavailable",
-        error: writable.error ?? "database is not writable",
         checks: { database: "ok", writable: "error" },
       },
       503,
     );
   }
+  const sharedState = sharedStateStatus();
   return c.json({
     status: "ready",
     version: config.version,
-    checks: { database: "ok", writable: "ok" },
+    checks: {
+      database: "ok",
+      writable: "ok",
+      shared_state: sharedState.degraded ? "degraded" : "ok",
+    },
   });
 });
 
@@ -209,30 +243,17 @@ if (config.generatedMasterKey) {
 }
 
 let shuttingDown = false;
-async function shutdown(signal: string): Promise<void> {
-  if (shuttingDown) return;
-  shuttingDown = true;
-  console.log(`[router] ${signal} received — draining connections…`);
-
-  const force = setTimeout(() => {
-    console.error("[router] graceful shutdown timed out");
+let shutdownFinished = false;
+async function finishShutdown(timedOut: boolean): Promise<void> {
+  if (shutdownFinished) return;
+  shutdownFinished = true;
+  if (timedOut) {
+    console.warn("[router] graceful shutdown timed out — forcing active connections closed");
     try {
-      db.close();
+      void server.stop(true);
     } catch {
       /* ignore */
     }
-    process.exit(1);
-  }, 10_000);
-  (force as { unref?: () => void }).unref?.();
-
-  // Active log SSE streams never end on their own; close them so stop() can
-  // drain rather than waiting for the force timer.
-  closeLogStreams();
-
-  try {
-    await server.stop(false);
-  } catch (err) {
-    console.error("[router] error stopping server:", err);
   }
   try {
     await shutdownOtel();
@@ -257,19 +278,46 @@ async function shutdown(signal: string): Promise<void> {
   } catch {
     /* ignore */
   }
-  clearTimeout(force);
   process.exit(0);
+}
+
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[router] ${signal} received — draining connections…`);
+
+  const force = setTimeout(() => {
+    void finishShutdown(true);
+  }, 10_000);
+  (force as { unref?: () => void }).unref?.();
+
+  // Active SSE streams never end on their own; send a terminal error frame and
+  // close them so stop() can drain rather than waiting for the force timer.
+  closeShutdownStreams();
+  closeLogStreams();
+
+  try {
+    await server.stop(false);
+  } catch (err) {
+    console.error("[router] error stopping server:", err);
+  }
+  clearTimeout(force);
+  await finishShutdown(false);
 }
 
 process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
+if (process.platform === "win32") {
+  process.on("SIGBREAK", () => void shutdown("SIGBREAK"));
+}
 
-// A stray rejection or exception should be visible, not fatal. The request
-// path already catches its own errors; these guard background tasks (maintenance,
-// OTel flushes, stream pumps) so one bad promise cannot silently kill the process.
+// Log unexpected background errors, but exit on a truly uncaught exception so
+// the process can be restarted cleanly instead of continuing with a possibly
+// half-initialized database/transaction state.
 process.on("unhandledRejection", (reason) => {
   console.error("[router] unhandled rejection:", reason);
 });
 process.on("uncaughtException", (err) => {
   console.error("[router] uncaught exception:", err);
+  process.exit(1);
 });

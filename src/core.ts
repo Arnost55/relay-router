@@ -2687,8 +2687,22 @@ export async function countTokens(
           signal: abort.signal,
           redirect: "manual",
         });
-        if (res.status >= 300 && res.status < 400) continue;
-        if (!res.ok) continue;
+        if (res.status >= 300 && res.status < 400) {
+          try {
+            await res.body?.cancel();
+          } catch {
+            /* ignore */
+          }
+          continue;
+        }
+        if (!res.ok) {
+          try {
+            await res.body?.cancel();
+          } catch {
+            /* ignore */
+          }
+          continue;
+        }
         const json = (await res.json()) as Dict;
         if (typeof json?.input_tokens === "number") return json.input_tokens;
       } finally {

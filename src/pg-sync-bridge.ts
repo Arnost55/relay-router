@@ -26,7 +26,8 @@ const READY_OK = 1;
 
 const DEFAULT_DATA_CAP_BYTES = 64 * 1024 * 1024; // 64 MiB
 const DEFAULT_INIT_TIMEOUT_MS = 30_000;
-const DEFAULT_QUERY_TIMEOUT_MS = 120_000;
+const DEFAULT_QUERY_TIMEOUT_MS = 30_000;
+const RECONNECT_INIT_TIMEOUT_MS = 5_000;
 const CLOSE_TIMEOUT_MS = 2_000;
 
 export interface PgBridgeOptions {
@@ -42,7 +43,7 @@ export interface PgBridgeOptions {
   /** Connection pool size; must stay 1 so explicit transactions share a session. */
   max?: number;
   dataCapBytes?: number;
-  /** Per-query timeout in milliseconds (default PG_BRIDGE_TIMEOUT_MS or 120s). */
+  /** Per-query timeout in milliseconds (default PG_BRIDGE_TIMEOUT_MS or 30s). */
   timeoutMs?: number;
   /** Startup/connection handshake timeout in milliseconds (default 30s). */
   initTimeoutMs?: number;
@@ -72,7 +73,8 @@ export class PgSyncBridge {
   private readonly encoder = new TextEncoder();
   private readonly decoder = new TextDecoder();
   private readonly timeoutMs: number;
-  private readonly worker: Worker;
+  private readonly options: PgBridgeOptions;
+  private worker: Worker;
   private closed = false;
   private fatalError: Error | null = null;
   private workerError: Error | null = null;
@@ -83,6 +85,7 @@ export class PgSyncBridge {
       throw new Error("PgSyncBridge requires a url for the postgres adapter");
     }
     this.adapter = adapter;
+    this.options = options;
 
     const dataCap = Math.max(
       1024,
@@ -100,10 +103,26 @@ export class PgSyncBridge {
         ? envTimeout
         : DEFAULT_QUERY_TIMEOUT_MS);
 
+    this.worker = this.createWorker(
+      options.initTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS,
+    );
+  }
+
+  private createWorker(initTimeout: number): Worker {
+    const options = this.options;
+    const adapter = this.adapter;
+    this.workerError = null;
+    this.fatalError = null;
+    Atomics.store(this.ctrl, H_STATE, STATE_IDLE);
+    Atomics.store(this.ctrl, H_REQ_LEN, 0);
+    Atomics.store(this.ctrl, H_RESP_LEN, 0);
+    Atomics.store(this.ctrl, H_ERROR, 0);
+    Atomics.store(this.ctrl, H_READY, 0);
+    Atomics.store(this.ctrl, H_CLOSED, 0);
+
     const worker = new Worker(new URL("./pg-worker.ts", import.meta.url).href, {
       type: "module",
     });
-    this.worker = worker;
     worker.onerror = (event: ErrorEvent) => {
       this.workerError = new Error(
         event?.message || "database worker crashed unexpectedly",
@@ -120,7 +139,6 @@ export class PgSyncBridge {
       bigint: true,
     });
 
-    const initTimeout = options.initTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
     Atomics.wait(this.ctrl, H_READY, 0, initTimeout);
     if (Atomics.load(this.ctrl, H_READY) !== READY_OK) {
       const timedOut = Atomics.load(this.ctrl, H_READY) === 0;
@@ -142,7 +160,8 @@ export class PgSyncBridge {
           /* ignore unreadable init response */
         }
       }
-      if (this.workerError) message = `${message} (${this.workerError.message})`;
+      const workerError = this.workerError as Error | null;
+      if (workerError) message = `${message} (${workerError.message})`;
       try {
         worker.terminate();
       } catch {
@@ -150,6 +169,7 @@ export class PgSyncBridge {
       }
       throw new Error(message);
     }
+    return worker;
   }
 
   private fail(error: Error): void {
@@ -164,6 +184,21 @@ export class PgSyncBridge {
       this.worker.terminate();
     } catch {
       /* ignore */
+    }
+    if (this.closed) return;
+    // Reconnect once quickly so a single timed-out query does not poison the
+    // bridge for the rest of the process lifetime.
+    try {
+      const initTimeout = Math.min(
+        this.options.initTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS,
+        RECONNECT_INIT_TIMEOUT_MS,
+      );
+      this.worker = this.createWorker(initTimeout);
+    } catch (restartError) {
+      this.fatalError =
+        restartError instanceof Error
+          ? new Error(`${error.message}; reconnect failed: ${restartError.message}`)
+          : error;
     }
   }
 
@@ -240,6 +275,45 @@ export class PgSyncBridge {
     const translated = this.translate(sql, "all", params);
     const res = this.send({ op: "all", sql: translated, params });
     return Array.isArray(res.rows) ? res.rows : [];
+  }
+
+  /** Execute a batch of statements in one transaction/worker round-trip. */
+  batch(
+    statements: { sql: string; params?: unknown[] }[],
+  ): PgRunResult[] {
+    const translated = statements.map((statement) => ({
+      op: "run" as const,
+      sql: this.translate(statement.sql, "run", statement.params ?? []),
+      params: statement.params ?? [],
+    }));
+    const res = this.send({ op: "batch", sql: "", statements: translated });
+    const results = Array.isArray(res.rows)
+      ? (res.rows as Record<string, unknown>[])
+      : [];
+    return results.map((entry) => {
+      const rows = Array.isArray(entry.rows)
+        ? (entry.rows as Record<string, unknown>[])
+        : [];
+      const first = rows[0];
+      const returnedId =
+        first && typeof first === "object" && "id" in first
+          ? Number(first.id)
+          : Number.NaN;
+      const metaId =
+        entry.lastInsertRowid !== null && entry.lastInsertRowid !== undefined
+          ? Number(entry.lastInsertRowid)
+          : Number.NaN;
+      const lastInsertRowid = Number.isFinite(returnedId)
+        ? returnedId
+        : Number.isFinite(metaId)
+          ? metaId
+          : 0;
+      const changes = Number(entry.affectedRows ?? entry.count ?? 0);
+      return {
+        changes: Number.isFinite(changes) ? changes : 0,
+        lastInsertRowid,
+      };
+    });
   }
 
   /** Run a DML statement and return bun:sqlite-compatible changes/last id. */

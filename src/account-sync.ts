@@ -1227,10 +1227,15 @@ export function captureMemoriesFromRequestBody(
   body: unknown,
 ): CaptureMemoriesResult {
   if (!userId) return { added: [] };
+  const latestUserText = extractLatestUserText(body);
+  if (
+    !latestUserText ||
+    !/(?:remember|memory\s*:)/i.test(latestUserText)
+  ) {
+    return { added: [] };
+  }
   const profile = getUserSyncProfile(userId);
   if (!profile.auto_capture) return { added: [] };
-  const latestUserText = extractLatestUserText(body);
-  if (!latestUserText) return { added: [] };
   const candidates = extractMemoryCommands(latestUserText);
   if (candidates.length === 0) return { added: [] };
   const result = appendUserMemories(userId, candidates);

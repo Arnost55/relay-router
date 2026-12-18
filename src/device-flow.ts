@@ -14,7 +14,9 @@ export interface DeviceGrant {
   budgetUsd?: number;
   budgetPeriod?: string;
   /** Who approved the grant; set by the approve route, inferred when absent. */
-  grantedBy?: "master" | "oidc";
+  grantedBy?: "master" | "oidc" | "local";
+  /** Local Relay account this grant belongs to, when approved by a local user. */
+  localUserId?: string;
   scope: "inference" | "admin";
 }
 
@@ -55,6 +57,7 @@ interface FamilyRow {
   family_id: string;
   key_ids: string;
   expires_at: string;
+  local_user_id?: string | null;
 }
 
 interface ConsumedRow {
@@ -100,7 +103,8 @@ CREATE TABLE IF NOT EXISTS device_flow_refreshes (
 CREATE TABLE IF NOT EXISTS device_flow_families (
   family_id TEXT PRIMARY KEY,
   key_ids TEXT NOT NULL DEFAULT '[]',
-  expires_at TEXT NOT NULL
+  expires_at TEXT NOT NULL,
+  local_user_id TEXT
 );
 CREATE TABLE IF NOT EXISTS device_flow_consumed_refreshes (
   token_hash TEXT PRIMARY KEY,
@@ -144,7 +148,8 @@ CREATE TABLE IF NOT EXISTS device_flow_refreshes (
 CREATE TABLE IF NOT EXISTS device_flow_families (
   family_id TEXT PRIMARY KEY,
   key_ids TEXT NOT NULL DEFAULT '[]',
-  expires_at TEXT NOT NULL
+  expires_at TEXT NOT NULL,
+  local_user_id TEXT
 );
 CREATE TABLE IF NOT EXISTS device_flow_consumed_refreshes (
   token_hash TEXT PRIMARY KEY,
@@ -165,6 +170,25 @@ CREATE INDEX IF NOT EXISTS idx_dff_issued_expires ON device_flow_issued_keys(exp
 `;
 
 db.exec((db as any).dialect === "postgres" ? SCHEMA_POSTGRES : SCHEMA_SQLITE);
+
+function ensureDeviceFlowSchema(): void {
+  if ((db as any).dialect === "postgres") {
+    db.exec(
+      "ALTER TABLE device_flow_families ADD COLUMN IF NOT EXISTS local_user_id TEXT",
+    );
+  } else {
+    const columns = db
+      .query<{ name: string }, []>("PRAGMA table_info(device_flow_families)")
+      .all();
+    if (!columns.some((column) => column.name === "local_user_id")) {
+      db.exec("ALTER TABLE device_flow_families ADD COLUMN local_user_id TEXT");
+    }
+  }
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_dff_families_user ON device_flow_families(local_user_id)",
+  );
+}
+ensureDeviceFlowSchema();
 
 export class DeviceFlowError extends Error {
   code: string;
@@ -292,8 +316,14 @@ function enforceMaxRows(
   if (excess > 0) deleteOldestRows(table, keyColumn, excess);
 }
 
+let lastCleanupAt = 0;
+const CLEANUP_INTERVAL_MS = 60_000;
+
 function cleanup(): void {
-  const nowIso = iso(Date.now());
+  const now = Date.now();
+  if (now - lastCleanupAt < CLEANUP_INTERVAL_MS) return;
+  lastCleanupAt = now;
+  const nowIso = iso(now);
   db.run("DELETE FROM device_flow_devices WHERE expires_at <= ?", [nowIso]);
   db.run("DELETE FROM device_flow_refreshes WHERE expires_at <= ?", [nowIso]);
   db.run("DELETE FROM device_flow_consumed_refreshes WHERE expires_at <= ?", [
@@ -311,6 +341,19 @@ function cleanup(): void {
     MAX_CONSUMED_REFRESHES,
   );
   enforceMaxRows("device_flow_families", "family_id", MAX_FAMILIES);
+}
+
+function localUserIsActive(userId: string): boolean {
+  try {
+    const row = db
+      .query<{ status: string }, [string]>(
+        "SELECT status FROM users WHERE id = ?",
+      )
+      .get(userId);
+    return !!row && row.status === "active";
+  } catch {
+    return false;
+  }
 }
 
 export interface DeviceAuthorizationResponse {
@@ -462,15 +505,25 @@ function issueTokens(
     .get(familyId);
   if (!family) {
     db.run(
-      "INSERT INTO device_flow_families (family_id, key_ids, expires_at) VALUES (?, ?, ?)",
-      [familyId, JSON.stringify([key.id]), iso(familyExpiresAt)],
+      "INSERT INTO device_flow_families (family_id, key_ids, expires_at, local_user_id) VALUES (?, ?, ?, ?)",
+      [
+        familyId,
+        JSON.stringify([key.id]),
+        iso(familyExpiresAt),
+        grant.localUserId ?? null,
+      ],
     );
   } else {
     const keyIds = parseKeyIds(family.key_ids);
     if (!keyIds.includes(key.id)) keyIds.push(key.id);
     db.run(
-      "UPDATE device_flow_families SET key_ids = ?, expires_at = ? WHERE family_id = ?",
-      [JSON.stringify(keyIds), iso(familyExpiresAt), familyId],
+      "UPDATE device_flow_families SET key_ids = ?, expires_at = ?, local_user_id = ? WHERE family_id = ?",
+      [
+        JSON.stringify(keyIds),
+        iso(familyExpiresAt),
+        grant.localUserId ?? family.local_user_id ?? null,
+        familyId,
+      ],
     );
   }
 
@@ -542,6 +595,18 @@ function revokeFamily(familyId: string): number {
   return revoked;
 }
 
+export function revokeDeviceFlowFamiliesForUser(userId: string): number {
+  if (!userId) return 0;
+  const rows = db
+    .query<{ family_id: string }, [string]>(
+      "SELECT family_id FROM device_flow_families WHERE local_user_id = ?",
+    )
+    .all(userId);
+  let revoked = 0;
+  for (const row of rows) revoked += revokeFamily(row.family_id);
+  return revoked;
+}
+
 export function pollDeviceToken(deviceCode: string): TokenPayload {
   cleanup();
   const hash = hashToken(deviceCode);
@@ -588,6 +653,13 @@ export function pollDeviceToken(deviceCode: string): TokenPayload {
     throw new DeviceFlowError(
       "invalid_grant",
       "device authorization is incomplete",
+    );
+  }
+  if (grant.localUserId && !localUserIsActive(grant.localUserId)) {
+    db.run("DELETE FROM device_flow_devices WHERE token_hash = ?", [hash]);
+    throw new DeviceFlowError(
+      "invalid_grant",
+      "local account is no longer active",
     );
   }
   return db.transaction(() => {
@@ -652,6 +724,10 @@ export function refreshAccessToken(refreshToken: string): TokenPayload {
   if (!grant) {
     db.run("DELETE FROM device_flow_refreshes WHERE token_hash = ?", [hash]);
     throw new DeviceFlowError("invalid_grant", "invalid or expired refresh_token");
+  }
+  if (grant.localUserId && !localUserIsActive(grant.localUserId)) {
+    revokeFamily(record.family_id);
+    throw new DeviceFlowError("invalid_grant", "local account is no longer active");
   }
   if (isOidcDerivedGrant(grant)) {
     const access = resolveOidcAccess(grant.groups, grant.email);
@@ -768,6 +844,7 @@ export function revokeAllDeviceTokens(): number {
 }
 
 export function resetDeviceFlow(): void {
+  lastCleanupAt = 0;
   db.run("DELETE FROM device_flow_devices");
   db.run("DELETE FROM device_flow_refreshes");
   db.run("DELETE FROM device_flow_families");

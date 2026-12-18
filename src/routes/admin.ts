@@ -44,7 +44,14 @@ import {
   revokeDashboardSession,
   revokeDashboardSessionByToken,
 } from "../store";
-import { getCatalog, invalidateCatalog, probeProvider } from "../catalog";
+import {
+  getCatalog,
+  invalidateCatalog,
+  probeProvider,
+  validateProviderUrl,
+} from "../catalog";
+import { timingSafeEqualString } from "../constant-time";
+import { takeToken } from "../limits";
 import { executeMessages } from "../core";
 import {
   addProviderKey,
@@ -69,7 +76,9 @@ import {
   webSearchPublicInfo,
 } from "../server-tools";
 import {
-  syncWebSearchEnterpriseMcp,
+  isManagedWebSearchEntry,
+  syncWebSearchEnterpriseConnector,
+  WEB_SEARCH_CONNECTOR_NAME,
   WEB_SEARCH_MCP_SERVER_NAME,
   webSearchMcpUrl,
 } from "../web-search-mcp";
@@ -198,6 +207,11 @@ admin.get("/auth-methods", (c) => {
 });
 
 admin.get("/oidc/login", async (c) => {
+  const rate = takeToken(`admin:oidc:login:${clientIp(c)}`, 30);
+  if (!rate.ok) {
+    c.header("retry-after", String(rate.retryAfter ?? 60));
+    return c.text("Too many sign-in attempts. Try again later.", 429);
+  }
   try {
     const { url, state } = await startOidcLogin(c, c.req.query("next"));
     setCookie(c, "rc_oidc_state", state, {
@@ -217,6 +231,11 @@ admin.get("/oidc/login", async (c) => {
 });
 
 admin.get("/oidc/callback", async (c) => {
+  const rate = takeToken(`admin:oidc:callback:${clientIp(c)}`, 30);
+  if (!rate.ok) {
+    c.header("retry-after", String(rate.retryAfter ?? 60));
+    return c.text("Too many sign-in attempts. Try again later.", 429);
+  }
   const idpError = c.req.query("error");
   if (idpError) {
     const description = c.req.query("error_description") || idpError;
@@ -241,7 +260,7 @@ admin.get("/oidc/callback", async (c) => {
   }
   const stateCookie = getCookie(c, "rc_oidc_state");
   deleteCookie(c, "rc_oidc_state", { path: "/" });
-  if (!stateCookie || stateCookie !== state) {
+  if (!stateCookie || !timingSafeEqualString(stateCookie, state)) {
     insertAudit({
       event: "oidc.login",
       outcome: "failure",
@@ -403,6 +422,14 @@ admin.post("/providers", async (c) => {
   if (!input.name || !input.base_url) {
     return c.json({ error: { message: "name and base_url are required" } }, 400);
   }
+  try {
+    validateProviderUrl(input.base_url);
+  } catch (err) {
+    return c.json(
+      { error: { message: err instanceof Error ? err.message : "invalid base_url" } },
+      400,
+    );
+  }
   const provider = createProvider(input);
   return c.json({ provider: publicProvider(provider) }, 201);
 });
@@ -410,7 +437,50 @@ admin.post("/providers", async (c) => {
 admin.patch("/providers/:id", async (c) => {
   const input = await readProviderInput(c);
   if (!input) return c.json({ error: { message: "invalid body" } }, 400);
-  const provider = updateProvider(c.req.param("id"), input);
+  const id = c.req.param("id");
+  const existing = getProvider(id);
+  if (!existing) return c.json({ error: { message: "provider not found" } }, 404);
+  if (input.base_url !== undefined) {
+    try {
+      validateProviderUrl(input.base_url);
+    } catch (err) {
+      return c.json(
+        { error: { message: err instanceof Error ? err.message : "invalid base_url" } },
+        400,
+      );
+    }
+    try {
+      const oldUrl = new URL(existing.base_url);
+      const newUrl = new URL(input.base_url);
+      if (oldUrl.origin !== newUrl.origin) {
+        if (listProviderKeys(id).length > 0) {
+          return c.json(
+            {
+              error: {
+                message:
+                  "remove provider keys before changing base_url origin",
+              },
+            },
+            400,
+          );
+        }
+        if (existing.api_key && !input.api_key) {
+          return c.json(
+            {
+              error: {
+                message:
+                  "re-enter api_key when changing base_url origin",
+              },
+            },
+            400,
+          );
+        }
+      }
+    } catch {
+      return c.json({ error: { message: "invalid base_url" } }, 400);
+    }
+  }
+  const provider = updateProvider(id, input);
   if (!provider) return c.json({ error: { message: "provider not found" } }, 404);
   return c.json({ provider: publicProvider(provider) });
 });
@@ -1840,7 +1910,7 @@ function webSearchAdminView(c: Context) {
   const token = info.mcpEnabled ? getWebSearchMcpToken() : null;
   const mcpServerUrl = webSearchMcpUrl(publicOrigin(c), token);
   const server = getEnterprisePolicy().mcp.servers.find(
-    (entry) => entry.name === WEB_SEARCH_MCP_SERVER_NAME,
+    isManagedWebSearchEntry,
   );
   const headers = server?.headers;
   const headerAuth = !!(
@@ -1850,6 +1920,7 @@ function webSearchAdminView(c: Context) {
   return {
     ...info,
     mcpServerName: WEB_SEARCH_MCP_SERVER_NAME,
+    enterpriseConnectorName: WEB_SEARCH_CONNECTOR_NAME,
     mcpServerUrl,
     mcpTokenConfigured: !!token,
     mcpAuthConfigured: !!token || headerAuth,
@@ -1924,7 +1995,11 @@ admin.post("/settings", async (c) => {
         typeof raw.mcpEnabled === "boolean"
       ) {
         const token = saved.mcpEnabled ? ensureWebSearchMcpToken() : null;
-        syncWebSearchEnterpriseMcp(saved.mcpEnabled, publicOrigin(c), token);
+        syncWebSearchEnterpriseConnector(
+          saved.mcpEnabled,
+          publicOrigin(c),
+          token,
+        );
       }
     }
   } catch (error) {

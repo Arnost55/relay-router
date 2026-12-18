@@ -1,8 +1,13 @@
 import type { Context, MiddlewareHandler } from "hono";
+import { config } from "./config";
 
-export const MAX_PUBLIC_JSON_BYTES = 4 * 1024 * 1024;
+export const MAX_PUBLIC_JSON_BYTES = Math.max(
+  1024,
+  Math.min(config.maxBodyBytes, 64 * 1024 * 1024),
+);
 export const MAX_OAUTH_BODY_BYTES = 64 * 1024;
 export const MAX_ADMIN_BODY_BYTES = 4 * 1024 * 1024;
+export const MAX_OIDC_BODY_BYTES = 4 * 1024 * 1024;
 
 export class BodyTooLargeError extends Error {
   constructor(maxBytes: number) {
@@ -74,7 +79,10 @@ export function bodyLimitMiddleware(maxBytes: number): MiddlewareHandler {
       if (Number.isFinite(length) && length > maxBytes) {
         return tooLargeResponse(c);
       }
-    } else if (await cloneExceedsLimit(c.req.raw, maxBytes)) {
+    } else if (
+      maxBytes < config.maxBodyBytes &&
+      (await cloneExceedsLimit(c.req.raw, maxBytes))
+    ) {
       return tooLargeResponse(c);
     }
     await next();

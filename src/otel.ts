@@ -103,6 +103,10 @@ function parseTraceparent(
   return { traceId, parentSpanId };
 }
 
+function redactSensitivePath(path: string): string {
+  return path.replace(/(\/mcp\/web-search\/)[^/?#]+/g, "$1:token");
+}
+
 function isSampled(traceId: string, ratio: number): boolean {
   if (ratio >= 1) return true;
   if (ratio <= 0) return false;
@@ -257,7 +261,10 @@ function wrapSseResponse(
             recentText = (recentText + decoder.decode(value, { stream: true })).slice(
               -8192,
             );
-            if (/(^|\n)event: error(\r?\n)/.test(recentText)) {
+            if (
+              recentText.includes("event: error") &&
+              /(^|\n)event: error(\r?\n)/.test(recentText)
+            ) {
               sawErrorFrame = true;
             }
           } catch {
@@ -314,7 +321,7 @@ export const otelMiddleware: MiddlewareHandler = async (c, next) => {
       const name = `${c.req.method} ${routePath}`;
       const attributes = compress([
         attr("http.request.method", c.req.method),
-        attr("url.path", c.req.path),
+        attr("url.path", redactSensitivePath(c.req.path)),
         attr("http.response.status_code", status),
         attr("relay.request_id", c.res.headers.get("x-request-id")),
         attr("enduser.id", auth?.oidc?.sub),

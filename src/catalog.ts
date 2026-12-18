@@ -12,9 +12,12 @@ const SHARED_CATALOG_KEY = "relay:catalog";
 
 let cache: Catalog | null = null;
 let inflight: Promise<Catalog> | null = null;
+let generation = 0;
 
 export function invalidateCatalog(): void {
+  generation += 1;
   cache = null;
+  inflight = null;
   void getState().del(SHARED_CATALOG_KEY).catch(() => {});
 }
 
@@ -27,7 +30,19 @@ function normalizeBase(url: string): string {
  * javascript:, credential-bearing URLs, and anything fetch could interpret
  * unexpectedly before any credential header is attached.
  */
-function validateProviderUrl(raw: string, label = "provider URL"): URL {
+function isLinkLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    host === "0.0.0.0" ||
+    host === "::" ||
+    host === "metadata.google.internal" ||
+    /^169\.254\./.test(host) ||
+    /^fe80:/.test(host) ||
+    host === "fd00:ec2::254"
+  );
+}
+
+export function validateProviderUrl(raw: string, label = "provider URL"): URL {
   let parsed: URL;
   try {
     parsed = new URL(raw);
@@ -42,6 +57,9 @@ function validateProviderUrl(raw: string, label = "provider URL"): URL {
   }
   if (parsed.username || parsed.password) {
     throw new Error(`${label} must not include credentials`);
+  }
+  if (isLinkLocalHost(parsed.hostname)) {
+    throw new Error(`${label} must not target link-local or metadata addresses`);
   }
   return parsed;
 }
@@ -474,32 +492,56 @@ interface CatalogSource {
   shared: boolean;
 }
 
+async function refreshCatalog(force: boolean, gen: number): Promise<Catalog> {
+  let source: CatalogSource | null = null;
+  if (!force) {
+    const shared = await readSharedCatalog();
+    if (shared) source = { catalog: shared, shared: true };
+  }
+  if (!source) {
+    source = { catalog: await buildCatalog(), shared: false };
+  }
+  const next = source.catalog;
+  if (gen !== generation) return next;
+  const degraded = next.errors.length > 0 && next.models.length === 0;
+  const previous = cache;
+  if (degraded && previous && previous.models.length > 0) {
+    // Keep serving the last known-good models while the provider recovers;
+    // never publish a zero-model catalog to other instances.
+    cache = { ...previous, at: Date.now(), errors: next.errors };
+    return cache;
+  }
+  cache = next;
+  if (!source.shared) await writeSharedCatalog(next);
+  return next;
+}
+
 export async function getCatalog(force = false): Promise<Catalog> {
   if (!force && cache && Date.now() - cache.at < config.modelCacheTtlMs) {
     return cache;
   }
-  if (inflight) return inflight;
+  if (inflight) {
+    if (force || !cache) return inflight;
+    return cache;
+  }
 
-  inflight = (async (): Promise<CatalogSource> => {
-    if (!force) {
-      const shared = await readSharedCatalog();
-      if (shared) return { catalog: shared, shared: true };
-    }
-    return { catalog: await buildCatalog(), shared: false };
-  })()
-    .then(async (source) => {
-      cache = source.catalog;
-      if (!source.shared) await writeSharedCatalog(source.catalog);
-      return source.catalog;
-    })
+  const gen = generation;
+  const request = refreshCatalog(force, gen)
     .catch((err) => {
-      if (cache) return cache;
+      if (gen === generation && cache) return cache;
       throw err;
     })
     .finally(() => {
-      inflight = null;
+      if (inflight === request) inflight = null;
     });
+  inflight = request;
 
+  if (!force && cache) {
+    // Stale-while-revalidate: serve the last good catalog while the refresh
+    // runs in the background so a slow provider cannot stall inference.
+    void inflight;
+    return cache;
+  }
   return inflight;
 }
 

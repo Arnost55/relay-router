@@ -13,6 +13,11 @@ function generateKey(): string {
 }
 
 const envMasterKey = (process.env.ROUTER_MASTER_KEY || "").trim();
+if (!envMasterKey && (process.env.NODE_ENV || "").trim() === "production") {
+  throw new Error(
+    "ROUTER_MASTER_KEY is required when NODE_ENV=production (refusing to start with an ephemeral key)",
+  );
+}
 const masterKey = envMasterKey || generateKey();
 
 function stripTrailingSlash(value: string): string {

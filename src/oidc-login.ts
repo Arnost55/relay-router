@@ -61,17 +61,41 @@ export function publicOrigin(c: Context): string {
   if (configured) return configured;
   const url = new URL(c.req.url);
   if ((process.env.TRUST_PROXY || "").trim() !== "1") return url.origin;
-  const proto = (c.req.header("x-forwarded-proto") || url.protocol.replace(":", ""))
-    .split(",")[0]!
-    .trim();
-  const host = (
-    c.req.header("x-forwarded-host") ||
+  // Match clientIp(): a trusted proxy appends to the end, so take the
+  // rightmost entry, never the client-controlled leftmost value.
+  const forwardedProto = (c.req.header("x-forwarded-proto") || "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const protoCandidate =
+    forwardedProto[forwardedProto.length - 1] ||
+    url.protocol.replace(":", "");
+  const proto = protoCandidate.toLowerCase() === "https" ? "https" : "http";
+  const forwardedHost = (c.req.header("x-forwarded-host") || "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const host =
+    forwardedHost[forwardedHost.length - 1] ||
     c.req.header("host") ||
-    url.host
-  )
-    .split(",")[0]!
-    .trim();
+    url.host;
   return `${proto}://${host}`;
+}
+
+/**
+ * Absolute origin for externally delivered links (password reset, invites).
+ * Requires PUBLIC_URL or a loopback request; returns null for untrusted hosts.
+ */
+export function trustedPublicOrigin(c: Context): string | null {
+  const configured = (process.env.PUBLIC_URL || "").trim().replace(/\/+$/, "");
+  if (configured) return configured;
+  const origin = publicOrigin(c);
+  try {
+    const host = new URL(origin).hostname;
+    return isLoopbackHost(host) ? origin : null;
+  } catch {
+    return null;
+  }
 }
 
 function isLoopbackHost(hostname: string): boolean {

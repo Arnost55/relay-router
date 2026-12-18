@@ -933,22 +933,22 @@
               </div>
             </div>
             <div class="check-row ent-toggle-row" style="margin-top:2px">
-              <label class="switch"><input id="ws-mcp-enabled" type="checkbox" aria-label="Expose web search as an enterprise MCP server"><span class="slider"></span></label>
+              <label class="switch"><input id="ws-mcp-enabled" type="checkbox" aria-label="Expose web search as an enterprise Web Search connector"><span class="slider"></span></label>
               <div>
-                <label class="ent-toggle-label" for="ws-mcp-enabled">Expose as enterprise MCP server</label>
-                <div class="muted" style="font-size:11.5px">Adds a managed MCP server named <span class="mono">relay-web-search</span> to enterprise policy so Claude Code and Claude Desktop users receive it automatically.</div>
+                <label class="ent-toggle-label" for="ws-mcp-enabled">Expose as enterprise Web search</label>
+                <div class="muted" style="font-size:11.5px">Adds Claude Desktop's built-in <span class="mono">Web search</span> connector (custom provider pointed at Relay) to enterprise policy, plus a matching managed HTTP MCP entry for Claude Code. Authentication is automatic.</div>
               </div>
             </div>
             <div id="ws-mcp-details" class="hidden" style="margin-top:10px">
               <div class="field" style="margin-bottom:8px">
-                <label for="ws-mcp-url">MCP endpoint</label>
+                <label for="ws-mcp-url">Web search endpoint</label>
                 <div class="ent-endpoint-row">
-                  <input id="ws-mcp-url" class="mono" type="text" readonly value="" aria-label="Web search MCP endpoint URL" />
+                  <input id="ws-mcp-url" class="mono" type="text" readonly value="" aria-label="Web search endpoint URL" />
                   <button class="btn sm" type="button" id="ws-mcp-copy">Copy</button>
                 </div>
               </div>
-              <p class="muted" style="font-size:11px;margin:0 0 10px">Authentication is automatic: Relay embeds an instance token in this URL and keeps the managed <span class="mono">relay-web-search</span> entry in sync, so users need no API key or header setup. Adjust tool policy/timeouts under <a href="#ent-panel-mcp" id="ws-mcp-enterprise-link">Enterprise → MCP servers</a>.</p>
-              <p class="muted hidden" id="ws-mcp-https-warning" style="font-size:11px;margin:0 0 8px;color:#f0a3a3">Managed MCP URLs must use HTTPS in Claude Desktop / Claude Code (plain HTTP, including localhost, is rejected). Set PUBLIC_URL to your HTTPS origin.</p>
+              <p class="muted" style="font-size:11px;margin:0 0 10px">Authentication is automatic: Relay embeds an instance token in this URL and keeps the managed <span class="mono">Web search</span> connector in sync, so users need no API key or header setup. Adjust tool policy/timeouts under <a href="#ent-panel-mcp" id="ws-mcp-enterprise-link">Enterprise → MCP servers</a>.</p>
+              <p class="muted hidden" id="ws-mcp-https-warning" style="font-size:11px;margin:0 0 8px;color:#f0a3a3">Managed connector URLs must use HTTPS in Claude Desktop / Claude Code (plain HTTP, including localhost, is rejected). Set PUBLIC_URL to your HTTPS origin.</p>
               <p class="muted hidden" id="ws-mcp-bootstrap-warning" style="font-size:11px;margin:0 0 8px;color:#f0a3a3">Claude Desktop is not pulling enterprise policy because no Desktop bootstrap config is saved. Configure Enterprise → Desktop bootstrap server (3P) and apply the minimal local config, or re-apply a Desktop setup config bundle after changes.</p>
             </div>
             <p class="muted hidden" id="ws-custom-help" style="font-size:11px;margin:10px 0 0">Custom endpoint receives <span class="mono">POST {"query","max_results"}</span> and returns an array, <span class="mono">{"results":[]}</span>, or <span class="mono">{"web":{"results":[]}}</span>.</p>
@@ -3961,7 +3961,7 @@ $('#ws-mcp-enabled').addEventListener('change', syncWebSearchFields);
 $('#ws-mcp-copy').addEventListener('click', async () => {
   const el = $('#ws-mcp-url');
   const ok = await copyToClipboard(el.value, el);
-  toast(ok ? 'MCP endpoint copied' : 'Copy failed — select the URL and copy manually', !ok);
+  toast(ok ? 'Web search endpoint copied' : 'Copy failed — select the URL and copy manually', !ok);
 });
 $('#ws-mcp-enterprise-link').addEventListener('click', (e) => {
   e.preventDefault();
@@ -4432,6 +4432,8 @@ function setEnterpriseUi(state, message) {
 }
 
 function syncEntServerTransport(row) {
+  const builtin = row.querySelector('[data-field="server"]');
+  if (builtin && builtin.value === 'websearch') return;
   const sel = row.querySelector('[data-field="transport"]');
   const transport = sel && sel.value ? sel.value : 'http';
   row.querySelectorAll('[data-transport-group]').forEach((group) => {
@@ -4445,33 +4447,48 @@ function syncEntServerTransport(row) {
 function entServerRowHtml(s) {
   const uid = 'ent-srv-' + (++entServerSeq);
   const src = s && typeof s === 'object' ? s : {};
+  const isBuiltin = src.server === 'websearch';
   const transport = ENT_TRANSPORTS.includes(src.transport) ? src.transport : 'http';
   const defState = src.defaultState === 'on' || src.defaultState === 'off' ? src.defaultState : '';
   const timeout = src.toolTimeoutSec != null && src.toolTimeoutSec !== '' ? esc(String(src.toolTimeoutSec)) : '';
-  return '<div class="ent-server" data-ent-server>' +
-    '<div class="ent-server-head">' +
-      '<span class="ent-server-idx" data-ent-server-label>MCP server</span>' +
-      '<button type="button" class="btn sm danger" data-ent-remove-server aria-label="Remove server">Remove</button>' +
-    '</div>' +
-    '<div class="ent-grid">' +
-      '<div class="field"><label for="' + uid + '-name">Name</label><input id="' + uid + '-name" type="text" data-field="name" placeholder="github" value="' + esc(src.name || '') + '" autocomplete="off" /></div>' +
-      '<div class="field"><label for="' + uid + '-transport">Transport</label><select id="' + uid + '-transport" data-field="transport">' +
+  const headersInput = '<div class="field"><label for="' + uid + '-headers">Headers (JSON object, optional)</label><textarea id="' + uid + '-headers" rows="2" spellcheck="false" data-field="headers" placeholder="{&quot;X-Tenant-ID&quot;:&quot;acme&quot;}">' + esc(entJsonValue(src.headers)) + '</textarea></div>';
+  const typeField = isBuiltin
+    ? '<div class="field"><label for="' + uid + '-type">Type</label><input id="' + uid + '-type" type="text" readonly value="Built-in Web search" /><input type="hidden" data-field="server" value="websearch" /></div>'
+    : '<div class="field"><label for="' + uid + '-transport">Transport</label><select id="' + uid + '-transport" data-field="transport">' +
         ENT_TRANSPORTS.map((t) => '<option value="' + t + '"' + (t === transport ? ' selected' : '') + '>' + t + '</option>').join('') +
-      '</select></div>' +
-    '</div>' +
+      '</select></div>';
+  const builtinBody = isBuiltin
+    ? '<div class="ent-grid">' +
+        '<div class="field"><label for="' + uid + '-provider">Search provider</label><input id="' + uid + '-provider" type="text" readonly value="custom" /><input type="hidden" data-field="provider" value="custom" /></div>' +
+        '<div class="field"><label for="' + uid + '-customurl">Custom search URL</label><input id="' + uid + '-customurl" type="url" data-field="customUrl" placeholder="https://relay.example.com/mcp/web-search/token" value="' + esc(src.customUrl || '') + '" /></div>' +
+      '</div>' +
+      '<div style="margin-top:12px">' + headersInput + '</div>'
+    : '';
+  const remoteBody = isBuiltin ? '' :
     '<div data-transport-group="http">' +
       '<div class="ent-grid">' +
         '<div class="field"><label for="' + uid + '-url">URL</label><input id="' + uid + '-url" type="url" data-field="url" placeholder="https://mcp.example.com/mcp" value="' + esc(src.url || '') + '" /></div>' +
-        '<div class="field"><label for="' + uid + '-headers">Headers (JSON object, optional)</label><textarea id="' + uid + '-headers" rows="2" spellcheck="false" data-field="headers" placeholder="{&quot;X-Tenant-ID&quot;:&quot;acme&quot;}">' + esc(entJsonValue(src.headers)) + '</textarea></div>' +
+        headersInput +
       '</div>' +
-    '</div>' +
+    '</div>';
+  const stdioBody = isBuiltin ? '' :
     '<div data-transport-group="stdio" class="hidden">' +
       '<div class="field"><label for="' + uid + '-command">Command</label><input id="' + uid + '-command" type="text" data-field="command" placeholder="npx" value="' + esc(src.command || '') + '" autocomplete="off" /></div>' +
       '<div class="ent-grid">' +
         '<div class="field"><label for="' + uid + '-args">Arguments (JSON array, optional)</label><textarea id="' + uid + '-args" rows="2" spellcheck="false" data-field="args" placeholder="[&quot;-y&quot;,&quot;server&quot;]">' + esc(entJsonValue(src.args)) + '</textarea></div>' +
         '<div class="field"><label for="' + uid + '-env">Environment (JSON object, optional)</label><textarea id="' + uid + '-env" rows="2" spellcheck="false" data-field="env" placeholder="{&quot;KEY&quot;:&quot;value&quot;}">' + esc(entJsonValue(src.env)) + '</textarea></div>' +
       '</div>' +
+    '</div>';
+  return '<div class="ent-server" data-ent-server' + (isBuiltin ? ' data-builtin="websearch"' : '') + '>' +
+    '<div class="ent-server-head">' +
+      '<span class="ent-server-idx" data-ent-server-label>' + (isBuiltin ? 'Web search connector' : 'MCP server') + '</span>' +
+      '<button type="button" class="btn sm danger" data-ent-remove-server aria-label="Remove server">Remove</button>' +
     '</div>' +
+    '<div class="ent-grid">' +
+      '<div class="field"><label for="' + uid + '-name">Name</label><input id="' + uid + '-name" type="text" data-field="name" placeholder="' + (isBuiltin ? 'Web search' : 'github') + '" value="' + esc(src.name || '') + '" autocomplete="off" /></div>' +
+      typeField +
+    '</div>' +
+    builtinBody + remoteBody + stdioBody +
     '<div class="ent-grid" style="margin-top:12px">' +
       '<div class="field"><label for="' + uid + '-timeout">Tool timeout (seconds, optional)</label><input id="' + uid + '-timeout" type="number" min="5" max="3600" step="1" data-field="toolTimeoutSec" placeholder="60" value="' + timeout + '" /></div>' +
       '<div class="field"><label for="' + uid + '-state">Default state</label><select id="' + uid + '-state" data-field="defaultState">' +
@@ -4599,8 +4616,15 @@ function collectEnterpriseServers() {
       return el ? el.value : '';
     };
     const name = val('name').trim();
+    const builtinServer = val('server');
+    const isBuiltin = builtinServer === 'websearch';
     if (!name) { errors.push('Server ' + num + ': name is required'); return; }
-    if (!/^[A-Za-z0-9_.-]{1,128}$/.test(name)) {
+    if (isBuiltin) {
+      if (!/^[A-Za-z0-9_. -]{1,128}$/.test(name)) {
+        errors.push('Server ' + num + ': name may only contain letters, digits, spaces, "_", "." and "-" (max 128 characters)');
+        return;
+      }
+    } else if (!/^[A-Za-z0-9_.-]{1,128}$/.test(name)) {
       errors.push('Server ' + num + ': name may only contain letters, digits, "_", "." and "-" (max 128 characters)');
       return;
     }
@@ -4610,13 +4634,9 @@ function collectEnterpriseServers() {
       return;
     }
     seen.set(key, num);
-    const transport = val('transport') || 'http';
-    const server = { name, transport };
     const ctx = 'Server "' + name + '"';
-    if (transport === 'http' || transport === 'sse') {
-      const url = val('url').trim();
-      if (!url) errors.push(ctx + ': URL is required for ' + transport + ' transport');
-      else server.url = url;
+    let server;
+    const parseHeaders = () => {
       try {
         const headers = parseJsonInput(val('headers'), ctx + ' headers', 'object');
         if (headers !== undefined) {
@@ -4626,25 +4646,43 @@ function collectEnterpriseServers() {
           server.headers = headers;
         }
       } catch (e) { errors.push(e.message); }
-    } else if (transport === 'stdio') {
-      const command = val('command').trim();
-      if (!command) errors.push(ctx + ': command is required for stdio transport');
-      else server.command = command;
-      try {
-        const args = parseJsonInput(val('args'), ctx + ' arguments', 'array');
-        if (args !== undefined) server.args = args;
-      } catch (e) { errors.push(e.message); }
-      try {
-        const env = parseJsonInput(val('env'), ctx + ' environment', 'object');
-        if (env !== undefined) {
-          for (const [ek, ev] of Object.entries(env)) {
-            if (typeof ev !== 'string') { errors.push(ctx + ': environment "' + ek + '" must be a string'); break; }
-          }
-          server.env = env;
-        }
-      } catch (e) { errors.push(e.message); }
+    };
+    if (isBuiltin) {
+      const provider = val('provider') || 'custom';
+      server = { name, server: 'websearch', provider };
+      if (provider !== 'custom') errors.push(ctx + ': built-in Web search provider must be "custom"');
+      const customUrl = val('customUrl').trim();
+      if (!customUrl) errors.push(ctx + ': custom search URL is required');
+      else server.customUrl = customUrl;
+      parseHeaders();
     } else {
-      errors.push(ctx + ': unsupported transport "' + transport + '"');
+      const transport = val('transport') || 'http';
+      server = { name, transport };
+      if (transport === 'http' || transport === 'sse') {
+        const url = val('url').trim();
+        if (!url) errors.push(ctx + ': URL is required for ' + transport + ' transport');
+        else server.url = url;
+        parseHeaders();
+      } else if (transport === 'stdio') {
+        const command = val('command').trim();
+        if (!command) errors.push(ctx + ': command is required for stdio transport');
+        else server.command = command;
+        try {
+          const args = parseJsonInput(val('args'), ctx + ' arguments', 'array');
+          if (args !== undefined) server.args = args;
+        } catch (e) { errors.push(e.message); }
+        try {
+          const env = parseJsonInput(val('env'), ctx + ' environment', 'object');
+          if (env !== undefined) {
+            for (const [ek, ev] of Object.entries(env)) {
+              if (typeof ev !== 'string') { errors.push(ctx + ': environment "' + ek + '" must be a string'); break; }
+            }
+            server.env = env;
+          }
+        } catch (e) { errors.push(e.message); }
+      } else {
+        errors.push(ctx + ': unsupported transport "' + transport + '"');
+      }
     }
     const timeoutRaw = val('toolTimeoutSec').trim();
     if (timeoutRaw !== '') {

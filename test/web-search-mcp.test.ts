@@ -11,7 +11,7 @@ const {
   saveWebSearchConfig,
 } = await import("../src/server-tools");
 const {
-  migrateWebSearchMcpUrlToken,
+  migrateWebSearchEnterpriseConnector,
 } = await import("../src/web-search-mcp");
 const {
   clearEnterprisePolicy,
@@ -194,6 +194,60 @@ describe("Relay web-search MCP endpoint", () => {
     expect(bad.status).toBe(401);
   });
 
+  test("serves Claude Desktop built-in Web Search custom-provider requests", async () => {
+    const token = ensureWebSearchMcpToken();
+    const res = await app.request(`/mcp/web-search/${token}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ q: "built-in web search query" }),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      results: [
+        {
+          title: "Example result",
+          url: "https://example.com/a",
+          snippet: "example snippet",
+        },
+        {
+          title: "Filtered result",
+          url: "https://other.test/b",
+          snippet: "other snippet",
+        },
+      ],
+    });
+    expect(searchRequests[0].query).toBe("built-in web search query");
+
+    searchResults = Array.from({ length: 12 }, (_, index) => ({
+      title: `Result ${index}`,
+      url: `https://example.com/${index}`,
+      description: "x".repeat(700),
+    }));
+    const many = await app.request(`/mcp/web-search/${token}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ q: "many results" }),
+    });
+    expect(many.status).toBe(200);
+    const manyBody = (await many.json()) as any;
+    expect(manyBody.results).toHaveLength(10);
+    expect(manyBody.results[0].snippet).toHaveLength(600);
+
+    const empty = await app.request(`/mcp/web-search/${token}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ q: "   " }),
+    });
+    expect(empty.status).toBe(400);
+
+    const anon = await app.request("/mcp/web-search", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ q: "nope" }),
+    });
+    expect(anon.status).toBe(401);
+  });
+
   test("GET and DELETE are rejected with 405", async () => {
     const token = ensureWebSearchMcpToken();
     const get = await app.request("/mcp/web-search", { headers: masterHeaders });
@@ -321,8 +375,8 @@ describe("Relay web-search MCP endpoint", () => {
   });
 });
 
-describe("web search enterprise MCP toggle", () => {
-  test("saving the toggle adds/removes the managed MCP server and preserves headers", async () => {
+describe("web search enterprise connector toggle", () => {
+  test("saving the toggle adds/removes the built-in connector and strips auth headers", async () => {
     clearEnterprisePolicy();
     const endpoint = `http://127.0.0.1:${searchServer.port}/search`;
     const enable = await app.request("/admin/settings", {
@@ -341,6 +395,7 @@ describe("web search enterprise MCP toggle", () => {
     const enabled = (await enable.json()) as any;
     expect(enabled.web_search.mcpEnabled).toBe(true);
     expect(enabled.web_search.mcpServerName).toBe("relay-web-search");
+    expect(enabled.web_search.enterpriseConnectorName).toBe("Web search");
     expect(enabled.web_search.mcpServerUrl).toMatch(
       /\/mcp\/web-search\/relay-mcp-[0-9a-f]{48}$/,
     );
@@ -348,13 +403,16 @@ describe("web search enterprise MCP toggle", () => {
     let policy = getEnterprisePolicy();
     expect(policy.mcp.servers).toEqual([
       {
-        name: "relay-web-search",
-        transport: "http",
-        url: enabled.web_search.mcpServerUrl,
+        name: "Web search",
+        server: "websearch",
+        provider: "custom",
+        customUrl: enabled.web_search.mcpServerUrl,
+        toolPolicy: { web_search: "allow" },
+        defaultState: "on",
       },
     ]);
 
-    // Admin attaches a Relay credential in Enterprise -> MCP servers.
+    // Legacy credential headers are dropped; unrelated headers are preserved.
     setEnterprisePolicy({
       ...policy,
       mcp: {
@@ -362,13 +420,15 @@ describe("web search enterprise MCP toggle", () => {
         servers: [
           {
             ...policy.mcp.servers[0],
-            headers: { "x-api-key": "sk-relay-example" },
+            headers: {
+              "x-api-key": "sk-relay-example",
+              "X-Tenant-ID": "acme",
+            },
           },
         ],
       },
     });
 
-    // Saving web search again preserves those headers.
     const saveAgain = await app.request("/admin/settings", {
       method: "POST",
       headers: jsonHeaders,
@@ -384,21 +444,39 @@ describe("web search enterprise MCP toggle", () => {
     expect(saveAgain.status).toBe(200);
     policy = getEnterprisePolicy();
     expect(policy.mcp.servers[0]).toMatchObject({
-      name: "relay-web-search",
-      transport: "http",
-      headers: { "x-api-key": "sk-relay-example" },
+      name: "Web search",
+      server: "websearch",
+      provider: "custom",
+      customUrl: enabled.web_search.mcpServerUrl,
+      headers: { "X-Tenant-ID": "acme" },
     });
 
-    // Managed /managed/settings delivers the server to Claude Code sessions.
+    // Managed /managed/settings derives the equivalent MCP entry for Code.
     const managedSettings = await app.request("/managed/settings", {
       headers: masterHeaders,
     });
     expect(managedSettings.status).toBe(200);
     const managedBody = (await managedSettings.json()) as any;
-    expect(managedBody.settings.managedMcpServers["relay-web-search"]).toEqual({
+    expect(managedBody.settings.managedMcpServers["Web search"]).toEqual({
       type: "http",
       url: enabled.web_search.mcpServerUrl,
-      headers: { "x-api-key": "sk-relay-example" },
+      headers: { "X-Tenant-ID": "acme" },
+    });
+
+    // Desktop managed profile receives the native built-in websearch entry.
+    const desktopProfile = await app.request("/managed/desktop-profile", {
+      headers: masterHeaders,
+    });
+    expect(desktopProfile.status).toBe(200);
+    const desktopBody = (await desktopProfile.json()) as any;
+    expect(desktopBody.profile.managedMcpServers[0]).toMatchObject({
+      name: "Web search",
+      server: "websearch",
+      provider: "custom",
+      customUrl: enabled.web_search.mcpServerUrl,
+      toolPolicy: { web_search: "allow" },
+      defaultState: "on",
+      headers: { "X-Tenant-ID": "acme" },
     });
 
     const viewRes = await app.request("/admin/settings", {
@@ -445,7 +523,7 @@ describe("web search enterprise MCP toggle", () => {
     expect(getEnterprisePolicy().mcp.servers).toEqual([]);
   });
 
-  test("startup migration appends the URL token to legacy policy entries", () => {
+  test("startup migration converts the legacy MCP entry to the built-in connector", () => {
     clearEnterprisePolicy();
     saveWebSearchConfig({
       provider: "custom",
@@ -462,6 +540,10 @@ describe("web search enterprise MCP toggle", () => {
             name: "relay-web-search",
             transport: "http",
             url: "https://relay.example.com/mcp/web-search",
+            headers: {
+              Authorization: "Bearer sk-relay-old",
+              "X-Tenant-ID": "acme",
+            },
           },
         ],
         disableLocalMcpServers: false,
@@ -479,12 +561,50 @@ describe("web search enterprise MCP toggle", () => {
       claudeCodeSettings: {},
       desktopProfile: {},
     });
-    expect(migrateWebSearchMcpUrlToken()).toBe(true);
+    expect(migrateWebSearchEnterpriseConnector()).toBe(true);
     const token = ensureWebSearchMcpToken();
-    expect(getEnterprisePolicy().mcp.servers[0]?.url).toBe(
-      `https://relay.example.com/mcp/web-search/${token}`,
+    expect(getEnterprisePolicy().mcp.servers[0]).toEqual({
+      name: "Web search",
+      server: "websearch",
+      provider: "custom",
+      customUrl: `https://relay.example.com/mcp/web-search/${token}`,
+      headers: { "X-Tenant-ID": "acme" },
+      toolPolicy: { web_search: "allow" },
+      defaultState: "on",
+    });
+    expect(migrateWebSearchEnterpriseConnector()).toBe(false);
+  });
+
+  test("startup migration leaves unrelated or removed Web Search entries alone", () => {
+    clearEnterprisePolicy();
+    saveWebSearchConfig({
+      provider: "custom",
+      endpoint: `http://127.0.0.1:${searchServer.port}/search`,
+      mcpEnabled: true,
+      cacheTtlMs: 0,
+    });
+    expect(migrateWebSearchEnterpriseConnector()).toBe(false);
+    expect(getEnterprisePolicy().mcp.servers).toEqual([]);
+
+    const empty = getEnterprisePolicy();
+    setEnterprisePolicy({
+      ...empty,
+      mcp: {
+        ...empty.mcp,
+        servers: [
+          {
+            name: "Web search",
+            server: "websearch",
+            provider: "custom",
+            customUrl: "https://search.other.example/api",
+          },
+        ],
+      },
+    });
+    expect(migrateWebSearchEnterpriseConnector()).toBe(false);
+    expect(getEnterprisePolicy().mcp.servers[0]?.customUrl).toBe(
+      "https://search.other.example/api",
     );
-    expect(migrateWebSearchMcpUrlToken()).toBe(false);
   });
 
   test("rejects non-boolean mcpEnabled values", async () => {

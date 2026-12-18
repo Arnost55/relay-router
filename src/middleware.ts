@@ -28,6 +28,9 @@ export const securityHeaders: MiddlewareHandler = async (c, next) => {
   c.header("referrer-policy", "no-referrer");
   c.header("permissions-policy", "camera=(), microphone=(), geolocation=()");
   c.header("content-security-policy", CONTENT_SECURITY_POLICY);
+  if (isSecureCookieEnabled(c)) {
+    c.header("strict-transport-security", "max-age=31536000");
+  }
   await next();
 };
 
@@ -227,7 +230,11 @@ export function isSecureCookieEnabled(c?: any): boolean {
   if (explicit === "0") return false;
   if (c) {
     if ((process.env.TRUST_PROXY || "").trim() === "1") {
-      const proto = (c.req.header("x-forwarded-proto") || "").split(",")[0]?.trim();
+      const forwarded = (c.req.header("x-forwarded-proto") || "")
+        .split(",")
+        .map((part: string) => part.trim())
+        .filter(Boolean);
+      const proto = forwarded[forwarded.length - 1];
       // A trusted TLS-terminating proxy may omit X-Forwarded-Proto; fail safe.
       if (!proto) return true;
       return proto.toLowerCase() === "https";

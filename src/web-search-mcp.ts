@@ -9,6 +9,7 @@ import {
 } from "./server-tools";
 
 export const WEB_SEARCH_MCP_SERVER_NAME = "relay-web-search";
+export const WEB_SEARCH_CONNECTOR_NAME = "Web search";
 export const WEB_SEARCH_MCP_PATH = "/mcp/web-search";
 
 export function webSearchMcpUrl(origin: string, token?: string | null): string {
@@ -16,102 +17,162 @@ export function webSearchMcpUrl(origin: string, token?: string | null): string {
   return token ? `${base}/${encodeURIComponent(token)}` : base;
 }
 
-function preserveServerFields(
+export function isManagedWebSearchEntry(server: EnterpriseMcpServer): boolean {
+  if (server.server === "websearch") {
+    return (
+      typeof server.customUrl === "string" &&
+      server.customUrl.includes(WEB_SEARCH_MCP_PATH)
+    );
+  }
+  return (
+    server.name === WEB_SEARCH_MCP_SERVER_NAME &&
+    typeof server.url === "string" &&
+    server.url.includes(WEB_SEARCH_MCP_PATH)
+  );
+}
+
+function buildManagedConnector(
   existing: EnterpriseMcpServer | null,
   url: string,
 ): EnterpriseMcpServer {
   const next: EnterpriseMcpServer = {
-    name: WEB_SEARCH_MCP_SERVER_NAME,
-    transport: "http",
-    url,
+    name:
+      existing?.server === "websearch" && existing.name
+        ? existing.name
+        : WEB_SEARCH_CONNECTOR_NAME,
+    server: "websearch",
+    provider: "custom",
+    customUrl: url,
   };
-  if (existing) {
-    if (existing.headers) next.headers = { ...existing.headers };
-    if (existing.toolTimeoutSec !== undefined) {
-      next.toolTimeoutSec = existing.toolTimeoutSec;
-    }
-    if (existing.toolPolicy) next.toolPolicy = { ...existing.toolPolicy };
-    if (existing.defaultState !== undefined) {
-      next.defaultState = existing.defaultState;
-    }
+  if (existing?.headers) {
+    const kept = Object.fromEntries(
+      Object.entries(existing.headers).filter(
+        ([name]) => !/^(authorization|x-api-key)$/i.test(name),
+      ),
+    );
+    if (Object.keys(kept).length > 0) next.headers = kept;
   }
+  if (existing?.toolTimeoutSec !== undefined) {
+    next.toolTimeoutSec = existing.toolTimeoutSec;
+  }
+  next.toolPolicy = {
+    web_search: "allow",
+    ...(existing?.toolPolicy ?? {}),
+  };
+  next.defaultState = existing?.defaultState ?? "on";
   return next;
 }
 
 /**
- * Add or remove the Relay-hosted web-search MCP server from enterprise policy.
- * The managed URL includes the auto-generated URL token so clients do not need
- * manual credential headers. Existing headers/tool settings are preserved.
+ * Add, update, or remove Relay's managed Web Search connector in enterprise
+ * policy. Claude Desktop receives the built-in `server: "websearch"` connector
+ * (custom provider pointed at Relay's tokenized endpoint); Claude Code receives
+ * the equivalent managed HTTP MCP entry derived in enterprise-policy.
  */
-export function syncWebSearchEnterpriseMcp(
+export function syncWebSearchEnterpriseConnector(
   enabled: boolean,
   origin: string,
   token?: string | null,
 ): boolean {
   const policy = getEnterprisePolicy();
   const servers = policy.mcp.servers.map((server) => ({ ...server }));
-  const index = servers.findIndex(
-    (server) => server.name === WEB_SEARCH_MCP_SERVER_NAME,
-  );
+  const managedIndices = servers
+    .map((server, index) => (isManagedWebSearchEntry(server) ? index : -1))
+    .filter((index) => index >= 0);
 
   if (!enabled) {
-    if (index < 0) return false;
-    servers.splice(index, 1);
+    if (managedIndices.length === 0) return false;
     setEnterprisePolicy({
       ...policy,
-      mcp: { ...policy.mcp, servers },
+      mcp: {
+        ...policy.mcp,
+        servers: servers.filter((server) => !isManagedWebSearchEntry(server)),
+      },
     });
     return true;
   }
 
-  const url = webSearchMcpUrl(origin, token);
-  const existing = index >= 0 ? servers[index] : null;
+  const firstIndex = managedIndices.length > 0 ? managedIndices[0]! : -1;
+  const existing = firstIndex >= 0 ? servers[firstIndex]! : null;
+  const next = buildManagedConnector(
+    existing,
+    webSearchMcpUrl(origin, token),
+  );
   if (
-    existing &&
-    existing.transport === "http" &&
-    existing.url === url &&
-    existing.command === undefined &&
-    existing.args === undefined &&
-    existing.env === undefined
+    firstIndex >= 0 &&
+    managedIndices.length === 1 &&
+    JSON.stringify(existing) === JSON.stringify(next)
   ) {
     return false;
   }
 
-  const next = preserveServerFields(existing, url);
-  if (index >= 0) servers[index] = next;
-  else servers.push(next);
+  const updated: EnterpriseMcpServer[] = [];
+  for (let index = 0; index < servers.length; index += 1) {
+    const server = servers[index]!;
+    if (index === firstIndex) updated.push(next);
+    else if (!isManagedWebSearchEntry(server)) updated.push(server);
+  }
+  if (firstIndex < 0) updated.push(next);
   setEnterprisePolicy({
     ...policy,
-    mcp: { ...policy.mcp, servers },
+    mcp: { ...policy.mcp, servers: updated },
   });
   return true;
 }
 
+function tokenizedUrlFromExisting(
+  existingUrl: string | undefined,
+  token: string,
+): string | null {
+  if (!existingUrl) return null;
+  try {
+    const parsed = new URL(existingUrl);
+    const markerAt = parsed.pathname.indexOf(WEB_SEARCH_MCP_PATH);
+    if (markerAt < 0) return null;
+    const basePath = parsed.pathname.slice(
+      0,
+      markerAt + WEB_SEARCH_MCP_PATH.length,
+    );
+    return `${parsed.origin}${basePath}/${encodeURIComponent(token)}`;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * One-time/idempotent startup migration for policies created before URL tokens:
- * appends the persisted MCP token to an existing relay-web-search URL.
+ * Startup migration for policies created before the built-in Web Search
+ * connector: convert the legacy custom MCP entry (or normalize an existing
+ * built-in connector) to the tokenized built-in connector.
  */
-export function migrateWebSearchMcpUrlToken(): boolean {
+export function migrateWebSearchEnterpriseConnector(): boolean {
   const config = getWebSearchConfig();
   if (!config.mcpEnabled) return false;
   const token = ensureWebSearchMcpToken();
   const policy = getEnterprisePolicy();
   const servers = policy.mcp.servers.map((server) => ({ ...server }));
-  const index = servers.findIndex(
-    (server) => server.name === WEB_SEARCH_MCP_SERVER_NAME,
-  );
-  if (index < 0) return false;
-  const current = servers[index]!;
-  if (typeof current.url !== "string") return false;
-  const markerAt = current.url.indexOf(WEB_SEARCH_MCP_PATH);
-  if (markerAt < 0) return false;
-  const base = current.url.slice(0, markerAt + WEB_SEARCH_MCP_PATH.length);
-  const nextUrl = `${base}/${encodeURIComponent(token)}`;
-  if (current.url === nextUrl) return false;
-  servers[index] = preserveServerFields(current, nextUrl);
+  const managedIndices = servers
+    .map((server, index) => (isManagedWebSearchEntry(server) ? index : -1))
+    .filter((index) => index >= 0);
+  if (managedIndices.length === 0) return false;
+
+  const firstIndex = managedIndices[0]!;
+  const existing = servers[firstIndex]!;
+  const existingUrl =
+    existing.server === "websearch" ? existing.customUrl : existing.url;
+  const url = tokenizedUrlFromExisting(existingUrl, token);
+  if (!url) return false;
+  const next = buildManagedConnector(existing, url);
+
+  const updated: EnterpriseMcpServer[] = [];
+  for (let index = 0; index < servers.length; index += 1) {
+    const server = servers[index]!;
+    if (index === firstIndex) updated.push(next);
+    else if (!isManagedWebSearchEntry(server)) updated.push(server);
+  }
+  if (JSON.stringify(updated) === JSON.stringify(servers)) return false;
   setEnterprisePolicy({
     ...policy,
-    mcp: { ...policy.mcp, servers },
+    mcp: { ...policy.mcp, servers: updated },
   });
   return true;
 }

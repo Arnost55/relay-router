@@ -646,6 +646,41 @@ const WEB_SEARCH_MCP_PATHS = [
   `${WEB_SEARCH_MCP_PATH}/:token`,
 ] as const;
 
+async function handleCustomWebSearch(c: Context, query: string) {
+  const outcome = await executeWebSearch(
+    query,
+    { name: "web_search", type: "web_search_20250305", maxUses: 1 },
+    c.req.raw.signal,
+  );
+  c.header("cache-control", "no-store");
+  if (outcome.error) {
+    const status =
+      outcome.error === "invalid_input" || outcome.error === "query_too_long"
+        ? 400
+        : outcome.error === "too_many_requests" ||
+            outcome.error === "max_uses_exceeded"
+          ? 429
+          : 502;
+    return c.json({ error: outcome.error, results: [] }, status);
+  }
+  const results = outcome.results
+    .filter((result) => typeof result.url === "string" && result.url)
+    .slice(0, 10)
+    .map((result) => ({
+      title: result.title || result.url,
+      url: result.url,
+      snippet: (result.snippet ?? "").slice(0, 600),
+    }));
+  return c.json({ results });
+}
+
+const MCP_TOKEN_DEFAULT_RPM = 120;
+
+function mcpTokenRpm(): number {
+  const raw = Number((process.env.WEB_SEARCH_MCP_RPM || "").trim());
+  return Number.isFinite(raw) && raw > 0 ? raw : MCP_TOKEN_DEFAULT_RPM;
+}
+
 async function resolveWebSearchMcpAuth(
   c: Context,
 ): Promise<{ rateKey: string; rpm: number } | null> {
@@ -653,7 +688,11 @@ async function resolveWebSearchMcpAuth(
   if (pathToken) {
     const expected = getWebSearchMcpToken();
     if (expected && timingSafeEqualString(pathToken, expected)) {
-      return { rateKey: "url-token", rpm: 0 };
+      const tokenId = new Bun.CryptoHasher("sha256")
+        .update(pathToken)
+        .digest("hex")
+        .slice(0, 16);
+      return { rateKey: `url-token:${tokenId}`, rpm: mcpTokenRpm() };
     }
   }
   const auth = await authenticate(c);
@@ -671,6 +710,10 @@ function registerMcpEndpoint<TAuth extends { rateKey: string; rpm: number }>(
       c: Context,
       auth: TAuth,
     ) => Promise<unknown>;
+    handleNonRpc?: (
+      rawMessage: Record<string, unknown>,
+      c: Context,
+    ) => Promise<Response | null>;
   },
 ): void {
   for (const path of paths) {
@@ -699,6 +742,14 @@ function registerMcpEndpoint<TAuth extends { rateKey: string; rpm: number }>(
       }
       if (Array.isArray(parsed) || !parsed || typeof parsed !== "object") {
         return c.json(rpcError(null, -32600, "Invalid Request"), 400);
+      }
+      const rawMessage = parsed as Record<string, unknown>;
+      if (
+        !Object.prototype.hasOwnProperty.call(rawMessage, "jsonrpc") &&
+        options.handleNonRpc
+      ) {
+        const res = await options.handleNonRpc(rawMessage, c);
+        if (res) return res;
       }
       const message = parsed as JsonRpcMessage;
       const hasId =
@@ -747,6 +798,10 @@ registerMcpEndpoint(WEB_SEARCH_MCP_PATHS, {
   resolveAuth: resolveWebSearchMcpAuth,
   handleRequest: (message, c) =>
     handleWebSearchRpcRequest(message, c.req.raw.signal),
+  handleNonRpc: async (rawMessage, c) =>
+    typeof rawMessage.q === "string"
+      ? handleCustomWebSearch(c, rawMessage.q)
+      : null,
 });
 
 registerMcpEndpoint([MEMORY_MCP_PATH], {

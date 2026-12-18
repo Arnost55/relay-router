@@ -9,6 +9,8 @@ const keys = await import("../src/keys");
 const limits = await import("../src/limits");
 const store = await import("../src/store");
 const { resolveOidcAccess, setOidcPolicies } = await import("../src/policies");
+const dbm = await import("../src/oidc-provider-db");
+const prov = await import("../src/oidc-provider");
 
 const app = new Hono();
 app.route("/v1", v1);
@@ -439,6 +441,42 @@ describe("device-flow policy propagation and refresh hardening", () => {
       revokedError = caught;
     }
     expect((revokedError as any)?.code).toBe("invalid_grant");
+  });
+
+  test("local-user device grants are revoked when the local account is disabled", async () => {
+    const stamp = `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    const user = await prov.createLocalUser({
+      email: `device-local-${stamp}@example.com`,
+      password: "password123",
+      role_id: dbm.ROLE_ADMIN_ID,
+      status: "active",
+    });
+    const session = prov.createLocalUserSession(user.id);
+    try {
+      const device = await startDevice();
+      const approve = await app.request("/oauth/device/approve", {
+        method: "POST",
+        headers: {
+          cookie: `${prov.USER_SESSION_COOKIE_NAME}=${session.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          user_code: device.user_code,
+          decision: "approve",
+        }),
+      });
+      expect(approve.status).toBe(200);
+      const tokens = await pollToken(device.device_code);
+      expect(keys.resolveApiKey(tokens.access_token)).not.toBeNull();
+
+      dbm.updateUserRow(user.id, { status: "disabled" });
+      expect(() => deviceFlow.refreshAccessToken(tokens.refresh_token)).toThrow(
+        /local account is no longer active/,
+      );
+      expect(keys.resolveApiKey(tokens.access_token)).toBeNull();
+    } finally {
+      dbm.deleteUserCascade(user.id);
+    }
   });
 
   test("device authorization endpoint is rate limited per client IP", async () => {

@@ -118,14 +118,16 @@ function verifySnapshot(path: string): void {
   let handle: Database | null = null;
   try {
     handle = new Database(path, { readonly: true });
-    const rows = handle.query("PRAGMA integrity_check").all() as {
-      integrity_check?: string;
+    // quick_check catches structural corruption with a much smaller scan than
+    // the full integrity_check on large snapshots.
+    const rows = handle.query("PRAGMA quick_check").all() as {
+      quick_check?: string;
     }[];
-    const status = rows[0]?.integrity_check ?? "";
+    const status = rows[0]?.quick_check ?? "";
     if (String(status).toLowerCase() !== "ok") {
       throw new BackupError(
         "create_failed",
-        `backup failed integrity_check: ${String(status).slice(0, 200)}`,
+        `backup failed quick_check: ${String(status).slice(0, 200)}`,
       );
     }
   } finally {

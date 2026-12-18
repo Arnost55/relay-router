@@ -27,6 +27,7 @@ import {
 } from "../oidc-provider-2fa";
 import { isSmtpConfigured, sendPasswordResetEmail } from "../smtp";
 import { SESSION_COOKIE_NAME } from "../auth";
+import { revokeDeviceFlowFamiliesForUser } from "../device-flow";
 import {
   accountPageHtml,
   accountSyncPageHtml,
@@ -41,7 +42,7 @@ import {
   twoFactorPageHtml,
   twoFactorSetupPageHtml,
 } from "../oidc-provider-pages";
-import { publicOrigin } from "../oidc-login";
+import { publicOrigin, trustedPublicOrigin } from "../oidc-login";
 import {
   appendUserMemories,
   buildSyncMarketplaceJson,
@@ -57,7 +58,7 @@ import {
 import { clientIp, isSecureCookieEnabled } from "../middleware";
 import {
   bodyLimitMiddleware,
-  MAX_PUBLIC_JSON_BYTES,
+  MAX_OIDC_BODY_BYTES,
   readRequestTextLimited,
 } from "../body-limit";
 import { takeToken } from "../limits";
@@ -68,7 +69,7 @@ import {
 
 export const oidcProvider = new Hono();
 
-oidcProvider.use("*", bodyLimitMiddleware(MAX_PUBLIC_JSON_BYTES));
+oidcProvider.use("*", bodyLimitMiddleware(MAX_OIDC_BODY_BYTES));
 
 const LOGIN_LIMIT_PER_MINUTE = 30;
 const REGISTER_LIMIT_PER_MINUTE = 10;
@@ -87,7 +88,7 @@ const PASSWORD_RESET_TTL_MINUTES = 30;
 async function readBody(c: Context): Promise<Record<string, unknown>> {
   const contentType = (c.req.header("content-type") || "").toLowerCase();
   try {
-    const text = await readRequestTextLimited(c, MAX_PUBLIC_JSON_BYTES);
+    const text = await readRequestTextLimited(c, MAX_OIDC_BODY_BYTES);
     if (contentType.includes("application/json")) {
       if (!text.trim()) return {};
       const parsed = JSON.parse(text) as unknown;
@@ -1294,6 +1295,24 @@ oidcProvider.post("/forgot-password", async (c) => {
       503 as any,
     );
   }
+  const resetOrigin = trustedPublicOrigin(c);
+  if (!resetOrigin) {
+    console.warn(
+      "[router] password reset link requires PUBLIC_URL when the request host is not loopback",
+    );
+    const message =
+      "Password reset is unavailable because PUBLIC_URL is not configured.";
+    if (json) return jsonError(c, 503, "public_url_required", message);
+    return c.html(
+      forgotPasswordPageHtml({
+        returnTo,
+        email,
+        smtpConfigured: true,
+        error: message,
+      }),
+      503 as any,
+    );
+  }
 
   const user = dbm.getUserRowByEmail(email);
   if (user && user.status === "active") {
@@ -1307,7 +1326,7 @@ oidcProvider.post("/forgot-password", async (c) => {
       expires_at: expiresAt,
       ip,
     });
-    const resetUrl = `${publicOrigin(c)}/reset-password?token=${encodeURIComponent(token)}`;
+    const resetUrl = `${resetOrigin}/reset-password?token=${encodeURIComponent(token)}`;
     try {
       await sendPasswordResetEmail({
         to: user.email,
@@ -1468,6 +1487,7 @@ oidcProvider.post("/reset-password", async (c) => {
   dbm.updateUserRow(user.id, { password_hash: passwordHash });
   dbm.deleteUserSessionsByUser(user.id);
   dbm.revokeUserOidcGrants(user.id);
+  revokeDeviceFlowFamiliesForUser(user.id);
   dbm.deletePasswordResetTokensByUser(user.id);
   insertAudit({
     event: "oidc.password_reset.complete",
@@ -1560,6 +1580,13 @@ oidcProvider.post("/account/2fa/setup", async (c) => {
     if (json) return jsonError(c, 401, "unauthorized", "Sign in required");
     return c.redirect("/login", 302);
   }
+  const setupRate = takeToken(`oidc:2fa:setup:${user.id}:${ip}`, 30);
+  if (!setupRate.ok) {
+    c.header("retry-after", String(setupRate.retryAfter ?? 60));
+    const message = "Too many two-factor attempts. Try again later.";
+    if (json) return jsonError(c, 429, "rate_limited", message);
+    return c.html(errorHtml("Too many attempts", message), 429 as any);
+  }
   if (user.totp_enabled) {
     if (json) {
       return jsonError(
@@ -1647,6 +1674,13 @@ oidcProvider.post("/account/2fa/disable", async (c) => {
   }
   const body = await readBody(c);
   const password = str(body, "password");
+  const disableRate = takeToken(`oidc:2fa:disable:${user.id}:${ip}`, 10);
+  if (!disableRate.ok) {
+    c.header("retry-after", String(disableRate.retryAfter ?? 60));
+    const message = "Too many password attempts. Try again later.";
+    if (json) return jsonError(c, 429, "rate_limited", message);
+    return c.html(errorHtml("Too many attempts", message), 429 as any);
+  }
   const valid = password ? await prov.verifyUserPassword(user, password) : false;
   if (!valid) {
     const message = "Password is incorrect.";
@@ -1688,6 +1722,13 @@ oidcProvider.post("/account/2fa/recovery-codes", async (c) => {
   }
   const body = await readBody(c);
   const password = str(body, "password");
+  const recoveryRate = takeToken(`oidc:2fa:recovery:${user.id}:${ip}`, 10);
+  if (!recoveryRate.ok) {
+    c.header("retry-after", String(recoveryRate.retryAfter ?? 60));
+    const message = "Too many password attempts. Try again later.";
+    if (json) return jsonError(c, 429, "rate_limited", message);
+    return c.html(errorHtml("Too many attempts", message), 429 as any);
+  }
   const valid = password ? await prov.verifyUserPassword(user, password) : false;
   if (!valid) {
     const message = "Password is incorrect.";
@@ -1929,6 +1970,7 @@ oidcProvider.post("/register", async (c) => {
         role_id: dbm.ROLE_ADMIN_ID,
         group_ids: [],
         status: "active",
+        require_no_users: true,
       });
       return completeRegistration(c, json, user, returnTo, ip, "first-admin");
     } catch (error) {

@@ -391,12 +391,15 @@ Note: bootstrap-delivered MCP URLs are subject to Desktop's URL hygiene
   `inferenceGatewayBaseUrl` and `managedMcpServers[].url`. Set `PUBLIC_URL` to
   the public **HTTPS** origin (tunnel/reverse proxy) before saving bootstrap and
   Web search settings; `http://localhost` MCP entries are dropped by Desktop.
-- The Relay-hosted `relay-web-search` MCP server authenticates via an
-  auto-generated token embedded in its managed URL (`/mcp/web-search/<token>`),
-  persisted encrypted by Relay; users/admins need no API key or `Authorization`
-  header. Existing policies are migrated to the tokenized URL on startup. Direct
-  API callers may still use any active Relay credential via `x-api-key` or
-  `Authorization: Bearer` against `/mcp/web-search`.
+- Enabling **Expose as enterprise Web search** creates Claude Desktop's built-in
+  `server: "websearch"` connector (`provider: "custom"`) pointed at Relay's
+  tokenized `/mcp/web-search/<token>` endpoint. Authentication uses that
+  auto-generated token, persisted encrypted by Relay; users/admins need no API
+  key or `Authorization` header. The legacy `relay-web-search` custom MCP policy
+  entry is migrated to the built-in connector on startup, and Claude Code gets
+  the derived managed HTTP MCP entry. Direct API callers may still use any active
+  Relay credential via `x-api-key` or `Authorization: Bearer` against
+  `/mcp/web-search`.
 
 ## Enterprise policy (central MCP, skills, plugins, managed settings)
 
@@ -578,12 +581,14 @@ used.
 
 ## What the gateway cannot do
 
-- **MCP / tools configuration:** Relay hosts its own web-search MCP server at
+- **MCP / tools configuration:** Relay hosts its web-search endpoint at
   `POST <origin>/mcp/web-search` (and the tokenized managed URL
-  `/mcp/web-search/<token>`) with a `web_search` tool backed by the configured
-  Relay search provider. The Web search card's **Expose as enterprise MCP
-  server** toggle adds/removes a managed `relay-web-search` entry in enterprise
-  policy so managed Claude Code and Desktop users receive it; authentication is
+  `/mcp/web-search/<token>`) speaking both MCP JSON-RPC (`web_search` tool) and
+  Claude Desktop's built-in Web Search custom-provider protocol (`{"q"}` →
+  `{"results":[...]}`), backed by the configured Relay search provider. The Web
+  search card's **Expose as enterprise Web search** toggle adds/removes Claude
+  Desktop's built-in `server: "websearch"` connector in enterprise policy (and
+  derives the matching managed HTTP MCP entry for Claude Code); authentication is
   automatic via the generated URL token (no manual header/API key needed). Other
   MCP servers still live in Claude Desktop's `managedMcpServers`, org plugins,
   or user extensions. A plain custom gateway does not deliver

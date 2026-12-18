@@ -73,6 +73,31 @@ describe("PgSyncBridge (worker + Bun.SQL mechanics)", () => {
     expect(res.lastInsertRowid).toBe(2);
   });
 
+  test("batch runs statements in one transaction and returns per-statement metadata", () => {
+    const results = bridge.batch([
+      { sql: "INSERT INTO items (name) VALUES (?)", params: ["batch-a"] },
+      { sql: "INSERT INTO items (name) VALUES (?)", params: ["batch-b"] },
+    ]);
+    expect(results).toHaveLength(2);
+    expect(results[0]!.changes).toBe(1);
+    expect(results[1]!.changes).toBe(1);
+    expect(results[0]!.lastInsertRowid).toBeGreaterThan(0);
+    const names = bridge
+      .all("SELECT name FROM items WHERE name LIKE 'batch-%' ORDER BY id")
+      .map((row) => row.name);
+    expect(names).toEqual(["batch-a", "batch-b"]);
+
+    expect(() =>
+      bridge.batch([
+        { sql: "INSERT INTO items (name) VALUES (?)", params: ["batch-rollback"] },
+        { sql: "INSERT INTO missing_table (name) VALUES (?)", params: ["x"] },
+      ]),
+    ).toThrow();
+    expect(
+      bridge.all("SELECT name FROM items WHERE name = ?", ["batch-rollback"]),
+    ).toEqual([]);
+  });
+
   test("all/get return rows with translated parameters", () => {
     const all = bridge.all(
       "SELECT id, model FROM logs WHERE model = ? OR model = ? ORDER BY id ASC",

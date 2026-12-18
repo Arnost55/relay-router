@@ -532,6 +532,7 @@ export interface CreateLocalUserInput {
   role_id?: string | null;
   group_ids?: string[] | null;
   status?: string;
+  require_no_users?: boolean;
 }
 
 export async function createLocalUser(
@@ -595,6 +596,13 @@ export async function createLocalUser(
   }
 
   const password_hash = await hashPassword(input.password);
+  if (input.require_no_users && dbm.countUsers() > 0) {
+    throw new LocalUserError(
+      "setup_complete",
+      "Initial administrator setup has already been completed",
+      409,
+    );
+  }
   let row: dbm.UserRow;
   try {
     row = dbm.insertUserRow({

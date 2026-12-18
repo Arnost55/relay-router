@@ -167,8 +167,10 @@ managed.get("/desktop/bootstrap", async (c) => {
   let authorized = verifyBootstrapToken(tokenHeader);
   // Per-user OIDC bootstrap: a valid Relay provider bearer token identifies
   // the local user whose sync profile is overlaid onto the managed profile.
+  // Static credential profiles carry a shared API key, so they still require
+  // the bootstrap token or an explicit admin credential.
   const providerUser = await resolveProviderBearerUser(c);
-  if (providerUser) authorized = true;
+  if (providerUser && config.credential_kind !== "static") authorized = true;
   // require_token=false may expose token-less profiles, but never a static
   // inference credential. Static bootstrap still requires token/admin auth.
   if (!authorized && !config.require_token && config.credential_kind !== "static") {

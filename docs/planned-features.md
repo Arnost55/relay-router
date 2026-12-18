@@ -156,7 +156,7 @@ Reality check: **the Gateway panel does not define tools/MCP**. The gateway only
 **Status:** Done (documented) · **Complexity:** n/a
 
 - MCP servers are configured in Claude Desktop (`managedMcpServers`: `http`/`sse`/`stdio`, `toolPolicy` allow/ask/blocked), org plugins, or user extensions.
-- Relay additionally hosts a web-search MCP endpoint (`/mcp/web-search`) backed by its configured search provider; the web-search **Expose as enterprise MCP server** toggle adds a managed `relay-web-search` server to enterprise policy so it syncs to managed clients.
+- Relay hosts a dual-protocol web-search endpoint (`/mcp/web-search`, MCP JSON-RPC + Claude Desktop built-in Web Search custom provider) backed by its configured search provider; the web-search **Expose as enterprise Web search** toggle syncs Claude Desktop's built-in `server: "websearch"` connector (custom provider, auto tokenized URL) and derives a managed HTTP MCP entry for Claude Code.
 - Per-MCP-server `headersHelper` is separate from the inference credential helper.
 - Document this clearly so operators don't expect arbitrary gateway-side MCP configuration beyond Relay's hosted web-search MCP.
 

@@ -43,19 +43,20 @@ Startup prints the active datastore with the password redacted
 ```bash
 export ROUTER_MASTER_KEY=$(openssl rand -hex 24)
 export ROUTER_ENCRYPTION_KEY=$(openssl rand -hex 32)
+export POSTGRES_PASSWORD=$(openssl rand -hex 24)
 docker compose -f docker-compose.postgres.yml up --build
 ```
 
 What the compose file does:
 
 - Starts a `postgres` service with `POSTGRES_USER` / `POSTGRES_PASSWORD` /
-  `POSTGRES_DB` (defaults `relay` / `relay` / `relay`), a persisted named
+  `POSTGRES_DB` (defaults `relay` / **required** / `relay`), a persisted named
   volume (`relay-pgdata`), `no-new-privileges`, JSON-file log rotation, and a
   `pg_isready` health check. Relay waits for `service_healthy`.
-- Sets `DATABASE_URL` (default
-  `postgres://relay:relay@postgres:5432/relay`), `ROUTER_MASTER_KEY`
-  (required — compose fails fast if unset), and the usual Relay tuning
-  variables.
+- Sets `DATABASE_URL` from `POSTGRES_USER` / `POSTGRES_PASSWORD` /
+  `POSTGRES_DB` (`postgres://relay:<password>@postgres:5432/relay`),
+  `ROUTER_MASTER_KEY` (required — compose fails fast if unset), and the usual
+  Relay tuning variables including `PG_BRIDGE_TIMEOUT_MS`.
 - Keeps the relay container hardened: read-only root filesystem, `cap_drop:
   ALL`, `no-new-privileges`, and tmpfs `/tmp` plus `/data`. In PostgreSQL mode
   `/data` holds no database; it exists only because startup still resolves and
@@ -118,7 +119,7 @@ available in PostgreSQL mode:
 - `POST /admin/backups` (and `bun run scripts/backup.ts`) returns an error
   explaining that online SQLite backups are unavailable and to use `pg_dump`
   or your database service's managed backup/PITR. Over the admin API this is a
-  `500` with:
+  `501` with:
   `online SQLite backups are not available in PostgreSQL mode; use pg_dump or your database service's managed backup/PITR`.
 - `DELETE /admin/backups/:name` returns `404` because no snapshots exist.
 
@@ -206,7 +207,7 @@ bridge (restart the process after investigating the query/lock).
 | --- | --- | --- |
 | `DATABASE_URL` | — (SQLite) | Standard `postgres://` URL. Unset selects `DATA_DIR/router.db`. |
 | `DATA_DIR` | `./data` | Required directory; holds no database in PostgreSQL mode, but startup still creates it. |
-| `PG_BRIDGE_TIMEOUT_MS` | `120000` | Per-statement bridge timeout in milliseconds (when not overridden by tests). |
+| `PG_BRIDGE_TIMEOUT_MS` | `30000` | Per-statement bridge timeout in milliseconds. On timeout the worker is terminated and the bridge attempts one quick reconnect. |
 | `TEST_DATABASE_URL` | — | Test-only: enables the optional PostgreSQL integration test. |
 
 ## Testing
@@ -238,7 +239,7 @@ Use a disposable database or a role allowed to create/drop tables.
 | --- | --- | --- |
 | Startup exits with `database connection failed` / `database worker did not become ready within 30000ms` | `DATABASE_URL` unreachable, wrong host/port/database, bad credentials, missing TLS parameter, or the worker crashed. | Check the URL (redacted in startup output), that PostgreSQL is running and reachable from the container/host, URL-encoded password, and `?sslmode=require` if the server requires TLS. In Compose, use host `postgres` (the service name), not `localhost`. |
 | `password authentication failed` / `role "…" does not exist` at startup | Credentials or database name do not match `POSTGRES_*` / your server. | Fix the user/password/database in `DATABASE_URL`; recreate the Compose volume if the Postgres init credentials changed (`docker compose -f docker-compose.postgres.yml down -v` — destroys data). |
-| `database query timed out after Nms: …` | A statement exceeded `PG_BRIDGE_TIMEOUT_MS` (lock wait, slow query, overloaded server). The bridge is terminated. | Investigate PostgreSQL locks/load; raise `PG_BRIDGE_TIMEOUT_MS` if legitimate; restart Relay after a timeout. |
+| `database query timed out after Nms: …` | A statement exceeded `PG_BRIDGE_TIMEOUT_MS` (lock wait, slow query, overloaded server). The worker is terminated and the bridge attempts to reconnect; if reconnect fails, check the datastore and restart Relay. | Investigate PostgreSQL locks/load; raise `PG_BRIDGE_TIMEOUT_MS` if legitimate; ensure PostgreSQL is reachable. |
 | `/readyz` returns `503` with a PostgreSQL error | `SELECT 1` failed (connection lost/server down) or `BEGIN`/`ROLLBACK` failed (read-only server, permission, disk full, connection limit). | Check PostgreSQL logs, disk space, transaction_read_only, and `max_connections`; confirm the Relay role can create tables on startup and write. |
 | `POST /admin/backups` returns `501` "online SQLite backups are not available in PostgreSQL mode…" | Expected: the backup feature is SQLite-only. | Use `pg_dump`, a managed backup service, or PITR as shown above. |
 | `DATA_DIR is not writable` at startup | `config.ts` creates `DATA_DIR` even when PostgreSQL is selected. | Point `DATA_DIR` at a writable directory (Compose uses tmpfs `/data`) or mount it writable. |

@@ -90,13 +90,13 @@ For the full first-run walkthrough (provider → catalog → model exposure → 
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ROUTER_MASTER_KEY` | generated | API, bootstrap and admin-header key for `/v1/*` and `/admin/*` — sent as `x-api-key`/`Authorization: Bearer`. **Not** a dashboard browser login: the dashboard uses a local Relay account at `/login` (or external-IdP SSO), and `/admin/login` is disabled (`410`). |
+| `ROUTER_MASTER_KEY` | generated (non-production) | API, bootstrap and admin-header key for `/v1/*` and `/admin/*` — sent as `x-api-key`/`Authorization: Bearer`. Required when `NODE_ENV=production` (startup fails instead of rotating an ephemeral key). **Not** a dashboard browser login: the dashboard uses a local Relay account at `/login` (or external-IdP SSO), and `/admin/login` is disabled (`410`). |
 | `COMMANDCODE_API_KEY` | — | Seeds the default Command Code provider only when it has no stored key; dashboard credentials are never overwritten, and `user_…` session tokens are ignored. |
 | `PORT` | `4000` | HTTP port. |
 | `HOST` | `0.0.0.0` | Bind address. |
 | `DATA_DIR` | `./data` | SQLite location (`router.db`, plus `backups/`). Still created at startup in PostgreSQL mode, though it holds no database then. |
 | `DATABASE_URL` | — (SQLite) | Optional PostgreSQL URL (`postgres://user:pass@host:5432/relay`, libpq parameters such as `?sslmode=require` accepted). When set, Relay uses PostgreSQL instead of SQLite; schema/migrations/indexes are applied automatically on startup, `POST /admin/backups` is unavailable (use `pg_dump`/managed backup/PITR), `/readyz` probes `SELECT 1` + `BEGIN`/`ROLLBACK`, and SQLite PRAGMA/WAL maintenance is skipped. Password is redacted in startup logs. See [postgres.md](./postgres.md). |
-| `PG_BRIDGE_TIMEOUT_MS` | `120000` | Per-statement timeout for the synchronous PostgreSQL bridge worker. A timeout terminates the bridge; restart the process after investigating slow queries/locks. |
+| `PG_BRIDGE_TIMEOUT_MS` | `30000` | Per-statement timeout for the synchronous PostgreSQL bridge worker. On timeout the worker is terminated and the bridge attempts one quick reconnect. |
 | `COMMANDCODE_BASE_URL` | `https://api.commandcode.ai/provider/v1` | Command Code base URL. |
 | `MODEL_CACHE_TTL_MS` | `60000` | Catalog cache TTL. |
 | `MAX_BODY_BYTES` | `10485760` | Max request body size (10 MB). |
@@ -755,7 +755,7 @@ dashboard login — see [Admin authentication](#admin-authentication).
 - **Catalog** — every discovered model, grouped by provider; search, per-group **Show all / Hide all**, per-model visibility toggle, and inline **Test** ping.
 - **Logs** — live SSE stream (resumable: `after` / `Last-Event-ID` backfill, `ready` frame with a retry hint so reconnects are lossless) plus server-side search (model/error/key), provider and status filters, "include test traffic", cursor pagination ("Load older"), CSV export, keyboard-navigable detail view with the upstream error body.
 - **Analytics** — request/error volume and average latency charts over 24h / 7d / 30d (with accessible chart summaries), plus **Spend & blocked breakdown** (`GET /admin/stats/breakdown?hours=24&group_by=key|policy|model`).
-- **Settings** — reorderable fallback chain, editable model pricing (USD per 1M tokens, cache read/write tokens priced at 0.1× / 1.25× input by default), response-cache controls, request-class routing (auxiliary/compaction → cheap model), **Model request map** (`/admin/model-map`), **Web search** (provider backend + **Expose as enterprise MCP server** toggle with `/mcp/web-search` endpoint), and **Desktop setup config** (base64 bundle generator).
+- **Settings** — reorderable fallback chain, editable model pricing (USD per 1M tokens, cache read/write tokens priced at 0.1× / 1.25× input by default), response-cache controls, request-class routing (auxiliary/compaction → cheap model), **Model request map** (`/admin/model-map`), **Web search** (provider backend + **Expose as enterprise Web search** toggle syncing Claude Desktop's built-in Web Search connector and `/mcp/web-search` endpoint), and **Desktop setup config** (base64 bundle generator).
 - **Enterprise** — org-wide managed MCP servers (HTTP/SSE/stdio + tool policies), local-MCP restrictions, skill/plugin controls, advanced Claude Code managed settings, Desktop profile extras, derived preview, the `/managed/settings` endpoint URL, the **Access explainer** (`POST /admin/access/explain`), and the **Desktop bootstrap server (3P)** card (credential kind, models, base URL, token rotation, **Bootstrap OIDC client ID/scopes**, minimal local bootstrap snippet, **Test as device**).
 - Mobile-friendly: the sidebar collapses behind a menu toggle below 820px.
 
@@ -888,12 +888,13 @@ docker compose -f docker-compose.postgres.yml up --build
 ```
 
 - `postgres` service: `POSTGRES_USER`/`POSTGRES_PASSWORD`/`POSTGRES_DB` (defaults
-  `relay`/`relay`/`relay`), named volume `relay-pgdata` at
+  `relay` / **required** / `relay`), named volume `relay-pgdata` at
   `/var/lib/postgresql/data`, `pg_isready` health check, `no-new-privileges`,
   log rotation.
 - `relay` service: `depends_on: postgres: service_healthy`, receives
-  `DATABASE_URL` (default `postgres://relay:relay@postgres:5432/relay`) and the
-  documented tuning variables, keeps the hardened runtime (read-only root,
+  `DATABASE_URL` built from the `POSTGRES_*` values (override by setting
+  `DATABASE_URL` directly if needed) and the documented tuning variables,
+  including `PG_BRIDGE_TIMEOUT_MS`, keeps the hardened runtime (read-only root,
   `cap_drop: ALL`, `no-new-privileges`), and mounts tmpfs `/tmp` and `/data`
   (no database on disk; `/data` only satisfies startup's `DATA_DIR` creation).
   Its health check polls `/readyz` (PostgreSQL `BEGIN`/`ROLLBACK` probe).
@@ -1024,7 +1025,7 @@ src/
   enterprise-policy.ts central MCP/skills/plugins/Claude Code policy + derivation
   web-search-mcp.ts   web-search MCP server constants + enterprise-policy sync
   routes/managed.ts   /managed/settings + /managed/desktop-profile + /desktop/bootstrap
-  routes/mcp.ts       /mcp/web-search Streamable HTTP MCP endpoint (web_search tool)
+  routes/mcp.ts       /mcp/web-search MCP endpoint (web_search tool) + built-in Web Search custom-provider endpoint
   stream.ts         OpenAI SSE → Anthropic SSE + usage-aware passthrough
   core.ts           routing, dispatch, fallback, budgets, cache, logging
   routes/v1.ts      /v1/models, /v1/messages, count_tokens
@@ -1050,9 +1051,9 @@ Relay supports Anthropic `web_search` / `web_search_*` server tools in `/v1/mess
 
 ### Setup
 
-**Dashboard (preferred): Settings → Pricing & cache → Web search.** Pick the provider, fill the URL/keys, set max uses and cache TTL, and press **Save web search**. Changes apply immediately (no restart). Secrets are stored encrypted at rest (when `ROUTER_ENCRYPTION_KEY` is set) and never returned by the API — only `hasApiKey` / `hasBraveApiKey` / `hasTavilyApiKey` booleans are exposed; leaving a secret field blank keeps the existing value. Toggling **Expose as enterprise MCP server** reveals the relay MCP endpoint and registers/removes the managed `relay-web-search` MCP server in enterprise policy (see [MCP endpoint](#mcp-endpoint)).
+**Dashboard (preferred): Settings → Pricing & cache → Web search.** Pick the provider, fill the URL/keys, set max uses and cache TTL, and press **Save web search**. Changes apply immediately (no restart). Secrets are stored encrypted at rest (when `ROUTER_ENCRYPTION_KEY` is set) and never returned by the API — only `hasApiKey` / `hasBraveApiKey` / `hasTavilyApiKey` booleans are exposed; leaving a secret field blank keeps the existing value. Toggling **Expose as enterprise Web search** reveals the Relay endpoint and registers/removes Claude Desktop's built-in **Web search** connector (plus the derived managed HTTP MCP entry for Claude Code) in enterprise policy; see [Web search endpoint and enterprise connector](#web-search-endpoint-and-enterprise-connector).
 
-**Admin API:** `POST /admin/settings` with `web_search_config` (partial object; fields: `provider`, `endpoint`, `apiKey`, `searxngUrl`, `braveApiKey`, `tavilyApiKey`, `maxUses`, `cacheTtlMs`, `builtinEndpoint`, `builtinFallbackEndpoint`, `mcpEnabled`). `GET /admin/settings` returns the current `web_search` view (no secret values) plus `mcpServerName` and `mcpServerUrl`; setting `mcpEnabled` to a boolean syncs the enterprise MCP entry.
+**Admin API:** `POST /admin/settings` with `web_search_config` (partial object; fields: `provider`, `endpoint`, `apiKey`, `searxngUrl`, `braveApiKey`, `tavilyApiKey`, `maxUses`, `cacheTtlMs`, `builtinEndpoint`, `builtinFallbackEndpoint`, `mcpEnabled`). `GET /admin/settings` returns the current `web_search` view (no secret values) plus `mcpServerName`, `enterpriseConnectorName` and `mcpServerUrl`; setting `mcpEnabled` to a boolean syncs the managed Web Search connector.
 
 **Environment variables** remain supported as fallback: a stored setting wins when present, otherwise the env var is used. Dashboard/API changes apply immediately, no restart needed.
 
@@ -1098,11 +1099,16 @@ Accepted field aliases: `title`/`name`, `url`/`link`/`href`, `snippet`/`descript
 - Provider failures/rate limits surface as `web_search_tool_result_error` codes (`unavailable`, `too_many_requests`, `max_uses_exceeded`).
 - Search requests time out after 15 seconds. Outbound search fetches do not follow redirects.
 
-### MCP endpoint
+### Web search endpoint and enterprise connector
 
-When web search is enabled, Relay also hosts a stateless **Streamable HTTP MCP** server at `POST <origin>/mcp/web-search` exposing one tool, `web_search` (`query`, optional `allowed_domains` / `blocked_domains`), backed by the same configured search provider and domain filtering. It implements `initialize`, `notifications/initialized` (HTTP 202), `ping`, `tools/list`, and `tools/call` with JSON responses (GET/DELETE return `405`; no SSE stream or server-initiated requests). Authentication uses any active Relay credential via `x-api-key` or `Authorization: Bearer`, or the auto-generated managed-instance token embedded in the URL path `/mcp/web-search/<token>` (`401` + `WWW-Authenticate: Bearer` otherwise); calls are rate-limited per credential. Tool errors (missing query, invalid arguments, unavailable backend) return MCP tool results with `isError: true`; unknown tools/methods return JSON-RPC errors.
+When web search is enabled, Relay hosts one tokenized endpoint at `POST <origin>/mcp/web-search` / `<origin>/mcp/web-search/<token>` that speaks two protocols:
 
-Enabling **Expose as enterprise MCP server** in the Web search card (or `web_search_config.mcpEnabled: true`) upserts a managed HTTP MCP server named `relay-web-search` pointing at `<origin>/mcp/web-search/<token>` in enterprise policy, so it is delivered through `/managed/settings`, `/managed/desktop-profile`, and `/desktop/bootstrap` to managed users. The token is generated and stored encrypted automatically; no manual API key or `Authorization` header is needed. Existing policy entries are migrated to the tokenized URL on startup. Disabling removes the entry. Delivery caveats for Claude Desktop: a locally configured Desktop profile (interactive/static gateway settings) does **not** poll enterprise policy; it must either include `bootstrapUrl` pointing at `/desktop/bootstrap` (configure **Enterprise → Desktop bootstrap server (3P)** and apply the minimal local config) or be re-applied from a freshly generated Desktop setup bundle after policy changes. Managed MCP URLs must be **HTTPS** (Claude Code refuses plain HTTP, including localhost), so set `PUBLIC_URL` to the HTTPS origin. Existing headers and tool settings on the managed entry are preserved across web-search saves. Enabling requires a provider other than `none`; the MCP URL must satisfy enterprise-policy URL rules (HTTPS, or HTTP only for loopback hosts — but managed clients require HTTPS).
+- **MCP Streamable HTTP** (JSON-RPC): one `web_search` tool (`query`, optional `allowed_domains` / `blocked_domains`), backed by the configured search provider and domain filtering. Implements `initialize`, `notifications/initialized` (HTTP 202), `ping`, `tools/list`, `tools/call`; GET/DELETE return `405` (no SSE stream or server-initiated requests). Tool errors return MCP results with `isError: true`; unknown tools/methods return JSON-RPC errors.
+- **Claude Desktop built-in Web Search custom provider:** a JSON body `{"q":"<query>"}` (no `jsonrpc`) returns `{"results":[{"title","url","snippet"}]}` from the configured provider, max 10 results, snippets truncated to 600 characters. Errors return non-2xx JSON (`400` invalid/too long, `429` rate limit, `502` unavailable). This is what Claude Desktop's native `server: "websearch"`, `provider: "custom"` connector calls.
+
+Authentication uses any active Relay credential via `x-api-key` or `Authorization: Bearer`, or the auto-generated managed-instance token embedded in the URL path `<origin>/mcp/web-search/<token>` (`401` + `WWW-Authenticate: Bearer` otherwise); calls are rate-limited per credential. Managed URL-token requests default to 120 requests/minute per token (`WEB_SEARCH_MCP_RPM` overrides); the token is redacted from OTel `url.path` spans.
+
+Enabling **Expose as enterprise Web search** in the Web search card (or `web_search_config.mcpEnabled: true`) upserts a built-in Web Search connector named `Web search` in enterprise policy (`{"name":"Web search","server":"websearch","provider":"custom","customUrl":"<origin>/mcp/web-search/<token>","toolPolicy":{"web_search":"allow"},"defaultState":"on"}`), delivered through `/managed/settings`, `/managed/desktop-profile`, and `/desktop/bootstrap` to managed users. Claude Desktop receives the native built-in Web Search connector (not a generic custom MCP server); Claude Code receives the derived managed HTTP MCP entry from the same policy item. The token is generated and stored encrypted automatically; no manual API key or `Authorization` header is needed. Startup migration converts legacy `relay-web-search` MCP entries to this built-in connector, preserves non-credential headers/tool settings/timeout/state, and strips stored `Authorization`/`x-api-key` headers. Disabling removes the managed connector. Delivery caveats for Claude Desktop: a locally configured Desktop profile (interactive/static gateway settings) does **not** poll enterprise policy; it must either include `bootstrapUrl` pointing at `/desktop/bootstrap` (configure **Enterprise → Desktop bootstrap server (3P)** and apply the minimal local config) or be re-applied from a freshly generated Desktop setup bundle after policy changes. Managed connector URLs must be **HTTPS** (Claude Code refuses plain HTTP, including localhost), so set `PUBLIC_URL` to the HTTPS origin. Enabling requires a provider other than `none`; the URL must satisfy enterprise-policy URL rules (HTTPS, or HTTP only for loopback hosts — but managed clients require HTTPS).
 
 ## Notes
 

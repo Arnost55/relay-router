@@ -33,11 +33,17 @@ export interface DbStatement<T = unknown, P extends unknown[] = unknown[]> {
   run(...params: P): DbRunResult;
 }
 
+export interface DbBatchStatement {
+  sql: string;
+  params?: unknown[];
+}
+
 export interface DbFacade {
   readonly dialect: DbDialect;
   query<T = any, P extends unknown[] = any[]>(sql: string): DbStatement<T, P>;
   run(sql: string, params?: unknown[]): DbRunResult;
   exec(sql: string): void;
+  batch(statements: DbBatchStatement[]): DbRunResult[];
   transaction<Args extends unknown[], R>(
     fn: (...args: Args) => R,
   ): (...args: Args) => R;
@@ -268,6 +274,22 @@ function createSqliteDb(dbPath: string): DbFacade {
     enumerable: true,
     configurable: true,
   });
+  Object.defineProperty(sqlite, "batch", {
+    value: (statements: DbBatchStatement[]): DbRunResult[] => {
+      const runAll = sqlite.transaction(() =>
+        statements.map((statement) => {
+          const result = sqlite.run(statement.sql, (statement.params ?? []) as any[]);
+          return {
+            changes: Number(result.changes ?? 0),
+            lastInsertRowid: result.lastInsertRowid as number | bigint,
+          };
+        }),
+      );
+      return runAll();
+    },
+    enumerable: false,
+    configurable: true,
+  });
   return sqlite as unknown as DbFacade;
 }
 
@@ -306,6 +328,7 @@ function createPostgresDb(databaseUrl: string): DbFacade {
     run: (sql: string, params: unknown[] = []): DbRunResult =>
       bridge.run(sql, params),
     exec: (sql: string): void => bridge.exec(sql),
+    batch: (statements: DbBatchStatement[]): DbRunResult[] => bridge.batch(statements),
     transaction<Args extends unknown[], R>(
       fn: (...args: Args) => R,
     ): (...args: Args) => R {

@@ -348,7 +348,10 @@ export function resolveApiKey(secret: string): ResolvedAuth | null {
         "SELECT * FROM api_keys WHERE prefix = ? AND revoked_at IS NULL",
       )
       .all(prefix);
-    if (prefixCache.size >= MAX_KEY_CACHE) prefixCache.clear();
+    if (prefixCache.size >= MAX_KEY_CACHE) {
+      const oldest = prefixCache.keys().next().value;
+      if (oldest !== undefined) prefixCache.delete(oldest);
+    }
     entry = { rows, expiresAt: nowMs + KEY_CACHE_TTL_MS };
     prefixCache.set(prefix, entry);
   }

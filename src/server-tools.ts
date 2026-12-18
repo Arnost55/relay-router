@@ -166,16 +166,57 @@ export function saveWebSearchConfig(input: unknown): WebSearchPublicConfig {
   }
   const obj = input as Record<string, unknown>;
   const next: WebSearchStoredConfig = { ...getStoredWebSearchConfig() };
+  const validateSearchUrl = (value: unknown, field: string): string => {
+    const text = trimStr(value);
+    if (!text) return "";
+    let parsed: URL;
+    try {
+      parsed = new URL(text);
+    } catch {
+      throw new Error(`web_search_config.${field} must be a valid URL`);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error(`web_search_config.${field} must use http or https`);
+    }
+    if (parsed.username || parsed.password) {
+      throw new Error(`web_search_config.${field} must not include credentials`);
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (
+      host === "0.0.0.0" ||
+      host === "::" ||
+      host === "metadata.google.internal" ||
+      /^169\.254\./.test(host) ||
+      /^fe80:/.test(host) ||
+      host === "fd00:ec2::254"
+    ) {
+      throw new Error(
+        `web_search_config.${field} must not target link-local or metadata addresses`,
+      );
+    }
+    return text;
+  };
 
   if ("provider" in obj) {
     const p = trimStr(obj.provider).toLowerCase();
     if (!WEB_SEARCH_PROVIDERS.has(p)) throw new Error("web_search_config.provider is invalid");
     next.provider = p;
   }
-  if ("endpoint" in obj) next.endpoint = trimStr(obj.endpoint);
-  if ("searxngUrl" in obj) next.searxngUrl = trimStr(obj.searxngUrl);
-  if ("builtinEndpoint" in obj) next.builtinEndpoint = trimStr(obj.builtinEndpoint);
-  if ("builtinFallbackEndpoint" in obj) next.builtinFallbackEndpoint = trimStr(obj.builtinFallbackEndpoint);
+  if ("endpoint" in obj) {
+    next.endpoint = validateSearchUrl(obj.endpoint, "endpoint");
+  }
+  if ("searxngUrl" in obj) {
+    next.searxngUrl = validateSearchUrl(obj.searxngUrl, "searxngUrl");
+  }
+  if ("builtinEndpoint" in obj) {
+    next.builtinEndpoint = validateSearchUrl(obj.builtinEndpoint, "builtinEndpoint");
+  }
+  if ("builtinFallbackEndpoint" in obj) {
+    next.builtinFallbackEndpoint = validateSearchUrl(
+      obj.builtinFallbackEndpoint,
+      "builtinFallbackEndpoint",
+    );
+  }
   if ("maxUses" in obj) {
     const n = Number(obj.maxUses);
     if (!Number.isFinite(n) || n < 1 || n > MAX_USES_CAP) {
@@ -482,10 +523,20 @@ async function safeFetch(
   signal?: AbortSignal,
 ): Promise<Response | null> {
   try {
-    return await fetch(url, {
+    const res = await fetch(url, {
       ...init,
+      redirect: "manual",
       signal: searchSignal(signal),
     });
+    if (res.status >= 300 && res.status < 400) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        /* ignore */
+      }
+      return null;
+    }
+    return res;
   } catch {
     return null;
   }

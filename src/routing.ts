@@ -17,8 +17,10 @@ export function getRequestClassModels(): Record<string, string> {
   const raw = getSetting<Record<string, unknown>>("request_class_models", {});
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(raw)) {
+    const name = key.trim().toLowerCase();
+    if (!REQUEST_CLASSES.includes(name as RequestClass)) continue;
     if (typeof value === "string" && value.trim()) {
-      out[key.toLowerCase()] = value.trim();
+      out[name] = value.trim();
     }
   }
   cachedClasses = out;
@@ -50,7 +52,11 @@ export function routedModelForClass(
   requestClass?: string | null,
 ): string {
   if (!requestClass) return requested;
-  const target = getRequestClassModels()[requestClass.toLowerCase()];
+  const cls = String(requestClass).trim().toLowerCase();
+  if (!REQUEST_CLASSES.includes(cls as RequestClass)) return requested;
+  const classes = getRequestClassModels();
+  if (!Object.prototype.hasOwnProperty.call(classes, cls)) return requested;
+  const target = classes[cls];
   if (!target || target === requested) return requested;
   return target;
 }

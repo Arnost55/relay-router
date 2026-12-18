@@ -214,6 +214,68 @@ describe("enterprise policy validation", () => {
     }
   });
 
+  test("validates built-in Web Search connector entries", () => {
+    const valid = normalizeEnterprisePolicy({
+      mcp: {
+        servers: [
+          {
+            name: "Web search",
+            server: "websearch",
+            provider: "custom",
+            customUrl: "https://relay.example.com/mcp/web-search/token",
+            toolPolicy: { web_search: "allow" },
+            defaultState: "on",
+          },
+        ],
+      },
+    });
+    expect(valid.mcp.servers[0]).toEqual({
+      name: "Web search",
+      server: "websearch",
+      provider: "custom",
+      customUrl: "https://relay.example.com/mcp/web-search/token",
+      toolPolicy: { web_search: "allow" },
+      defaultState: "on",
+    });
+
+    const base = {
+      name: "Web search",
+      server: "websearch",
+      provider: "custom",
+      customUrl: "https://relay.example.com/mcp/web-search/token",
+    };
+    const badServers: unknown[] = [
+      { ...base, server: "other" },
+      { ...base, provider: "brave" },
+      { ...base, customUrl: "http://relay.example.com/mcp/web-search/token" },
+      { ...base, customUrl: "https://user:pass@relay.example.com/mcp/web-search/token" },
+      { ...base, customUrl: "" },
+      { ...base, transport: "http" },
+      { ...base, url: "https://relay.example.com/mcp/web-search/token" },
+      { ...base, command: "node" },
+      { name: "bad/name", server: "websearch", provider: "custom", customUrl: base.customUrl },
+      { ...base, provider: undefined },
+      { ...base, customUrl: undefined },
+      {
+        name: "custom",
+        transport: "http",
+        url: "https://mcp.example.com",
+        provider: "custom",
+      },
+      {
+        name: "custom",
+        transport: "http",
+        url: "https://mcp.example.com",
+        customUrl: base.customUrl,
+      },
+    ];
+    for (const server of badServers) {
+      expect(() =>
+        normalizeEnterprisePolicy({ mcp: { servers: [server] } }),
+      ).toThrow(EnterprisePolicyError);
+    }
+  });
+
   test("rejects duplicate MCP server names and too many servers", () => {
     expect(() =>
       normalizeEnterprisePolicy({
@@ -384,6 +446,39 @@ describe("derived managed settings", () => {
 
   test("buildClaudeCodeManagedSettings returns {} for an empty policy", () => {
     expect(buildClaudeCodeManagedSettings(normalizeEnterprisePolicy({}))).toEqual({});
+  });
+
+  test("built-in websearch derives Desktop native connector and Claude Code MCP entry", () => {
+    const policy = normalizeEnterprisePolicy({
+      mcp: {
+        servers: [
+          {
+            name: "Web search",
+            server: "websearch",
+            provider: "custom",
+            customUrl: "https://relay.example.com/mcp/web-search/token",
+            toolPolicy: { web_search: "allow" },
+            defaultState: "on",
+          },
+        ],
+      },
+    });
+    expect(buildDesktopManagedProfile(policy).managedMcpServers).toEqual([
+      {
+        name: "Web search",
+        server: "websearch",
+        provider: "custom",
+        customUrl: "https://relay.example.com/mcp/web-search/token",
+        toolPolicy: { web_search: "allow" },
+        defaultState: "on",
+      },
+    ]);
+    expect(buildClaudeCodeManagedSettings(policy).managedMcpServers).toEqual({
+      "Web search": {
+        type: "http",
+        url: "https://relay.example.com/mcp/web-search/token",
+      },
+    });
   });
 
   test("buildDesktopManagedProfile uses Desktop array shape and toggles", () => {

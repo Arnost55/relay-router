@@ -1,5 +1,6 @@
 import { breakerSnapshot } from "./breaker";
 import { cacheStats } from "./cache";
+import { sharedStateStatus } from "./state";
 
 interface Totals {
   requests: number;
@@ -429,6 +430,17 @@ export function renderMetrics(): string {
     lines.push(
       `relay_circuit_breaker_failures{provider="${provider}"} ${breaker.failures}`,
     );
+  }
+
+  try {
+    const state = sharedStateStatus();
+    lines.push("# HELP relay_shared_state_degraded Shared state fallback/degradation flag (0=ok, 1=degraded).");
+    lines.push("# TYPE relay_shared_state_degraded gauge");
+    lines.push(
+      `relay_shared_state_degraded{backend="${state.backend}"} ${state.degraded ? 1 : 0}`,
+    );
+  } catch {
+    /* state snapshot is best-effort */
   }
 
   return lines.join("\n") + "\n";

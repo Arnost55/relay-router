@@ -3,4 +3,5 @@
 # macOS/Linux (Desktop spawns the path; it cannot execute a bare .ts file).
 set -eu
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-exec bun "$DIR/credential-helper.ts" "$@"
+BUN_BIN="${RELAY_BUN_PATH:-bun}"
+exec "$BUN_BIN" "$DIR/credential-helper.ts" "$@"

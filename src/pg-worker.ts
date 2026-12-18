@@ -32,10 +32,17 @@ interface InitMessage {
   bigint?: boolean;
 }
 
-interface RequestMessage {
+interface BatchStatement {
   op: "all" | "run" | "exec";
   sql: string;
   params?: unknown[];
+}
+
+interface RequestMessage {
+  op: "all" | "run" | "exec" | "batch";
+  sql: string;
+  params?: unknown[];
+  statements?: BatchStatement[];
 }
 
 interface ErrorPayload {
@@ -101,6 +108,30 @@ async function execute(
   db: SQL,
   req: RequestMessage,
 ): Promise<Record<string, unknown>> {
+  if (req.op === "batch") {
+    const results: Record<string, unknown>[] = [];
+    await db.unsafe("BEGIN");
+    try {
+      for (const statement of req.statements ?? []) {
+        results.push(
+          await execute(db, {
+            op: statement.op,
+            sql: statement.sql,
+            params: statement.params ?? [],
+          }),
+        );
+      }
+      await db.unsafe("COMMIT");
+    } catch (err) {
+      try {
+        await db.unsafe("ROLLBACK");
+      } catch {
+        /* ignore rollback failure, rethrow original */
+      }
+      throw err;
+    }
+    return { ok: true, rows: results };
+  }
   if (req.op === "exec") {
     // No values => multi-statement simple query is allowed.
     const res = await db.unsafe(req.sql);

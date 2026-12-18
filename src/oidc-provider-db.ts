@@ -630,10 +630,18 @@ function normalizeStoredProviderConfig(raw: unknown): OidcProviderConfig {
   return out;
 }
 
+let lastProviderConfigRaw: unknown = undefined;
+let lastProviderConfig: OidcProviderConfig | null = null;
+
 export function getProviderConfig(): OidcProviderConfig {
-  return normalizeStoredProviderConfig(
-    getSetting<unknown>(OIDC_PROVIDER_CONFIG_KEY, {}),
-  );
+  const raw = getSetting<unknown>(OIDC_PROVIDER_CONFIG_KEY, {});
+  if (raw === lastProviderConfigRaw && lastProviderConfig) {
+    return lastProviderConfig;
+  }
+  const normalized = normalizeStoredProviderConfig(raw);
+  lastProviderConfigRaw = raw;
+  lastProviderConfig = normalized;
+  return normalized;
 }
 
 export function saveProviderConfig(input: unknown): OidcProviderConfig {

@@ -25,6 +25,7 @@ import {
 import { takeToken } from "../limits";
 import {
   exchangeProviderAuthorizationCode,
+  getContextLocalSession,
   getProviderIssuer,
   hasProviderRefreshToken,
   ProviderTokenError,
@@ -261,6 +262,12 @@ oauth.post("/oauth/token", async (c) => {
 });
 
 oauth.post("/oauth/revoke", async (c) => {
+  const ip = clientIp(c);
+  const rate = takeToken(`oauth:revoke:${ip}`, 120);
+  if (!rate.ok) {
+    c.header("retry-after", String(rate.retryAfter ?? 60));
+    return oauthError(c, 429, "slow_down", "too many revoke requests");
+  }
   const params = await readParams(c);
   if (params.token) {
     try {
@@ -269,7 +276,7 @@ oauth.post("/oauth/revoke", async (c) => {
         event: "oauth.revoke",
         outcome: "success",
         detail: "token",
-        ip: clientIp(c),
+        ip,
       });
     } catch {
       /* RFC 7009: always return 200 */
@@ -326,36 +333,68 @@ oauth.post("/oauth/device/approve", adminAuth, async (c) => {
         budgetUsd: auth.budgetUsd,
         budgetPeriod: auth.budgetPeriod,
         grantedBy: "oidc",
+        ...(auth.localUserId ? { localUserId: auth.localUserId } : {}),
+        scope: "inference",
+      };
+    } else if (auth?.isMaster) {
+      grant = {
+        sub: "admin",
+        name: "Admin device session",
+        groups: [],
+        allowedModels: [],
+        deniedModels: [],
+        budgetUsd: 0,
+        budgetPeriod: "total",
+        grantedBy: "master",
         scope: "inference",
       };
     } else {
-      const cookie = getCookie(c, SESSION_COOKIE_NAME);
-      const session = cookie ? resolveDashboardSession(cookie) : null;
-      if (session && session.principal !== "master") {
-        const access = resolveOidcAccess(session.groups, session.email ?? undefined);
+      const localSession = getContextLocalSession(c);
+      if (localSession) {
+        const view = localSession.view;
         grant = {
-          sub: session.principal,
-          name: session.email || session.principal,
-          email: session.email ?? undefined,
-          groups: session.groups,
-          allowedModels: access.allowedModels,
-          deniedModels: access.deniedModels,
-          budgetUsd: access.budgetUsd,
-          budgetPeriod: access.budgetPeriod,
-          grantedBy: "oidc",
-          scope: "inference",
-        };
-      } else {
-        grant = {
-          sub: "admin",
-          name: "Admin device session",
-          groups: [],
+          sub: `local:${view.id}`,
+          localUserId: view.id,
+          name: view.display_name || view.username || view.email,
+          email: view.email || undefined,
+          groups: Array.isArray(view.groups) ? view.groups : [],
           allowedModels: [],
           deniedModels: [],
           budgetUsd: 0,
-          grantedBy: "master",
+          budgetPeriod: "total",
+          grantedBy: "local",
           scope: "inference",
         };
+      } else {
+        const cookie = getCookie(c, SESSION_COOKIE_NAME);
+        const session = cookie ? resolveDashboardSession(cookie) : null;
+        if (session && session.principal !== "master") {
+          const access = resolveOidcAccess(session.groups, session.email ?? undefined);
+          grant = {
+            sub: session.principal,
+            name: session.email || session.principal,
+            email: session.email ?? undefined,
+            groups: session.groups,
+            allowedModels: access.allowedModels,
+            deniedModels: access.deniedModels,
+            budgetUsd: access.budgetUsd,
+            budgetPeriod: access.budgetPeriod,
+            grantedBy: "oidc",
+            scope: "inference",
+          };
+        } else {
+          grant = {
+            sub: "admin",
+            name: "Admin device session",
+            groups: [],
+            allowedModels: [],
+            deniedModels: [],
+            budgetUsd: 0,
+            budgetPeriod: "total",
+            grantedBy: "master",
+            scope: "inference",
+          };
+        }
       }
     }
     approveDevice(userCode, grant);

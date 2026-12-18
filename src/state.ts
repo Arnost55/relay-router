@@ -61,11 +61,12 @@ function withTimeout<T>(task: () => Promise<T>, timeoutMs: number): Promise<T> {
   });
 }
 
-let warned = false;
+let warnedAt = 0;
 
 function warnOnce(err: unknown): void {
-  if (warned) return;
-  warned = true;
+  const now = Date.now();
+  if (now - warnedAt < 60_000) return;
+  warnedAt = now;
   const message = err instanceof Error ? err.message : String(err);
   console.warn(
     `[state] shared backend unavailable, using per-instance memory: ${message}`,
@@ -322,8 +323,20 @@ export function getState(): SharedState {
   return current;
 }
 
+export function sharedStateStatus(): {
+  backend: "memory" | "redis";
+  degraded: boolean;
+} {
+  if (!current || currentUrl === "") {
+    return { backend: "memory", degraded: false };
+  }
+  const degraded =
+    current instanceof RedisState && Date.now() < (current as any).downUntil;
+  return { backend: "redis", degraded };
+}
+
 export function resetState(): void {
   current = null;
   currentUrl = null;
-  warned = false;
+  warnedAt = 0;
 }

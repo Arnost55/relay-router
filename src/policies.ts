@@ -103,9 +103,17 @@ function normalizePolicy(raw: unknown, index: number): OidcPolicy {
   return policy;
 }
 
+let lastOidcPoliciesRaw: unknown = undefined;
+let lastOidcPolicies: OidcPolicy[] = [];
+
 export function getOidcPolicies(): OidcPolicy[] {
   const raw = getSetting<unknown>("oidc_policies", []);
-  if (!Array.isArray(raw)) return [];
+  if (raw === lastOidcPoliciesRaw) return lastOidcPolicies;
+  if (!Array.isArray(raw)) {
+    lastOidcPoliciesRaw = raw;
+    lastOidcPolicies = [];
+    return lastOidcPolicies;
+  }
   const out: OidcPolicy[] = [];
   for (let i = 0; i < raw.length; i++) {
     try {
@@ -114,6 +122,8 @@ export function getOidcPolicies(): OidcPolicy[] {
       /* ignore invalid stored entries */
     }
   }
+  lastOidcPoliciesRaw = raw;
+  lastOidcPolicies = out;
   return out;
 }
 
