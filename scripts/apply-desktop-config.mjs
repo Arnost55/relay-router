@@ -114,6 +114,7 @@ export const DESKTOP_MANAGED_PROFILE_KEYS = [
   "claudeCodeProcessWrapperEnabled",
   "disableSideloadFlags",
   "disableCommandPluginSources",
+  "coworkEgressAllowedHosts",
 ];
 
 const ALLOWED_PROFILE_KEYS = new Set([
@@ -193,6 +194,7 @@ const MANAGED_STRING_ARRAY_KEYS = new Set([
   "allowedPluginMcpServers",
   "deniedPluginMcpServers",
   "skillScanningAllowedFingerprints",
+  "coworkEgressAllowedHosts",
 ]);
 
 const MANAGED_ANY_ARRAY_KEYS = new Set([

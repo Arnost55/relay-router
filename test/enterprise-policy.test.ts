@@ -16,6 +16,7 @@ import { admin } from "../src/routes/admin";
 import { managed } from "../src/routes/managed";
 import { createApiKey, revokeApiKey } from "../src/keys";
 import {
+  buildDesktopConfig,
   decodeDesktopConfig,
   encodeDesktopConfig,
   RELAY_DESKTOP_CONFIG_FORMAT,
@@ -338,6 +339,12 @@ describe("enterprise policy validation", () => {
       normalizeEnterprisePolicy({ desktopProfile: { allowedPluginMcpServers: [1] } }),
     ).toThrow(/string/);
     expect(() =>
+      normalizeEnterprisePolicy({ desktopProfile: { coworkEgressAllowedHosts: "*" } }),
+    ).toThrow(/array of strings/);
+    expect(() =>
+      normalizeEnterprisePolicy({ desktopProfile: { coworkEgressAllowedHosts: [1] } }),
+    ).toThrow(/must be a string/);
+    expect(() =>
       normalizeEnterprisePolicy({ desktopProfile: { allowedPluginMarketplaces: "x" } }),
     ).toThrow(/array/);
     expect(() =>
@@ -564,6 +571,16 @@ describe("derived managed settings", () => {
         desktopProfile: { overrideClaudeCodeSettings: true },
       }),
     ).toThrow(EnterprisePolicyError);
+  });
+
+  test("buildDesktopManagedProfile preserves coworkEgressAllowedHosts modes", () => {
+    for (const hosts of [["*"], [], ["api.github.com", "*.corp.com"]]) {
+      const policy = normalizeEnterprisePolicy({
+        desktopProfile: { coworkEgressAllowedHosts: hosts },
+      });
+      expect(policy.desktopProfile.coworkEgressAllowedHosts).toEqual(hosts);
+      expect(buildDesktopManagedProfile(policy).coworkEgressAllowedHosts).toEqual(hosts);
+    }
   });
 });
 
@@ -864,5 +881,18 @@ describe("desktop config integration", () => {
     const encoded = Buffer.from(JSON.stringify(config), "utf8").toString("base64");
     expect(() => decodeDesktopConfig(encoded)).toThrow(DesktopConfigError);
     expect(() => decodeDesktopConfig(encoded)).toThrow(/loopback|https/);
+  });
+
+  test("buildDesktopConfig preserves coworkEgressAllowedHosts in generated profile", async () => {
+    const hosts = ["api.github.com", "*.corp.com"];
+    setEnterprisePolicy({
+      desktopProfile: { coworkEgressAllowedHosts: hosts },
+    });
+    const config = await buildDesktopConfig(
+      { credential_kind: "interactive", models: ["claude-opus-4-6"] },
+      origin,
+    );
+    expect(config.profile.coworkEgressAllowedHosts).toEqual(hosts);
+    expect(decodeDesktopConfig(encodeDesktopConfig(config)).profile.coworkEgressAllowedHosts).toEqual(hosts);
   });
 });

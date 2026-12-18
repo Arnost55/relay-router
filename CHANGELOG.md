@@ -4,6 +4,11 @@ All notable changes to Relay are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow the
 `1.0.0` line in `package.json`.
 
+## [0.2.4] - 2026-12-18
+
+### Added
+- **Desktop website & network access policy (`coworkEgressAllowedHosts`):** Added `coworkEgressAllowedHosts` to `DESKTOP_MANAGED_PROFILE_KEYS` and `DESKTOP_STRING_ARRAY_KEYS` (`src/enterprise-policy.ts`, `scripts/apply-desktop-config.mjs`), and added a **Website & network access** (`Chat & Cowork`) control in the Dashboard (**Enterprise → Claude settings**) supporting **Default (not set)**, **Allow all websites (`*`)**, **Disable all websites**, and **Only allow certain websites** (resolving *"Your organization's network settings block this website"*).
+
 ## [0.2.3] - 2026-12-18
 
 ### Added

@@ -408,7 +408,8 @@ Configure org-wide controls in **Dashboard → Enterprise** or via `GET/POST/DEL
 - **Managed MCP servers** (`mcp.servers`): name, `transport` (`http`/`sse`/`stdio`), URL + headers or command + args/env, optional `toolTimeoutSec`, `toolPolicy` (`toolName → allow|ask|ask-session|blocked`), `defaultState` (`on`/`off`); plus `disableLocalMcpServers` and `allowManagedMcpServersOnly`.
 - **Skills**: `disableBundledSkills`, `disableSkillShellExecution`, `skillOverrides` (`on|name-only|user-invocable-only|off`).
 - **Plugins**: Desktop `userPluginMarketplacesEnabled` / `userPluginUploadsEnabled` toggles; advanced plugin/marketplace configuration goes in raw `claudeCodeSettings` / `desktopProfile` JSON.
-- **Advanced JSON**: `claudeCodeSettings` (Claude Code managed settings: permissions, env, hooks, enabledPlugins, extraKnownMarketplaces, allowedMcpServers/deniedMcpServers, strictPluginOnlyCustomization, …) and `desktopProfile` (whitelisted Desktop managed-profile keys such as `orgPluginSettings`, `allowedPluginMarketplaces`, `overrideClaudeCodeSettings`, `skillBundles`, …).
+- **Advanced JSON**: `claudeCodeSettings` (Claude Code managed settings: permissions, env, hooks, enabledPlugins, extraKnownMarketplaces, allowedMcpServers/deniedMcpServers, strictPluginOnlyCustomization, …) and `desktopProfile` (whitelisted Desktop managed-profile keys such as `orgPluginSettings`, `allowedPluginMarketplaces`, `overrideClaudeCodeSettings`, `skillBundles`, `coworkEgressAllowedHosts`, …).
+  - **Cowork web egress (`desktopProfile.coworkEgressAllowedHosts`)**: Controls website access in Cowork sessions (resolving *"Your organization's network settings block this website"*). Use `["*"]` to allow all websites, `[]` to disable all websites, or a host allowlist such as `["api.github.com", "*.corp.com"]`.
 
 Delivery:
 

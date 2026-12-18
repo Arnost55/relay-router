@@ -1340,6 +1340,25 @@
               <p class="muted" style="font-size:11px;margin:6px 0 0">Merged into the Desktop managed profile embedded in setup bundles (e.g. <span class="mono">orgPluginSettings</span>, <span class="mono">allowedPluginMarketplaces</span>). System keys such as <span class="mono">managedMcpServers</span>, <span class="mono">disableBundledSkills</span> and the toggles above are generated automatically from the controls and can be overridden here if needed.</p>
             </div>
           </div>
+
+          <div class="card" style="margin-top:18px">
+            <div class="card-title"><h3>Website &amp; network access</h3><span class="hint">Chat &amp; Cowork</span></div>
+            <div class="field" style="margin-bottom:0">
+              <label for="ent-network-mode">Allowed websites (egress)</label>
+              <select id="ent-network-mode">
+                <option value="">Default (not set)</option>
+                <option value="allow_all">Allow all websites (*)</option>
+                <option value="disable">Disable all websites (block external sites)</option>
+                <option value="allow_list">Only allow certain websites</option>
+              </select>
+              <p class="muted" style="font-size:11px;margin:6px 0 0">Sets <span class="mono">desktopProfile.coworkEgressAllowedHosts</span> to control outbound web access and resolve the <span class="mono">&ldquo;Your organization's network settings block this website&rdquo;</span> error.</p>
+            </div>
+            <div id="ent-network-hosts-wrap" class="field hidden" style="margin-top:14px;margin-bottom:0">
+              <label for="ent-network-hosts">Allowed hosts / domains</label>
+              <textarea id="ent-network-hosts" class="mono" rows="4" spellcheck="false" placeholder="api.github.com&#10;*.corp.com&#10;pypi.org:443"></textarea>
+              <p class="muted" style="font-size:11px;margin:6px 0 0">One domain or host per line (or comma-separated). Supports wildcards (e.g. <span class="mono">*.corp.com</span>) and optional ports (e.g. <span class="mono">pypi.org:443</span>).</p>
+            </div>
+          </div>
           </div>
 
           <div class="tab-panel" id="ent-panel-preview" data-tab-group="enterprise" role="tabpanel" aria-labelledby="ent-tab-preview" tabindex="0" hidden>
@@ -4550,6 +4569,13 @@ function renderEnterprisePreview(derived) {
   if (dpEl) dpEl.textContent = JSON.stringify(dp, null, 2);
 }
 
+function syncEntNetworkMode() {
+  const modeEl = $('#ent-network-mode');
+  const wrap = $('#ent-network-hosts-wrap');
+  if (!modeEl || !wrap) return;
+  wrap.classList.toggle('hidden', modeEl.value !== 'allow_list');
+}
+
 function applyEnterpriseResponse(data) {
   const payload = data && typeof data === 'object' ? data : {};
   const policy = normalizeEnterprisePolicy(payload.policy || {});
@@ -4576,6 +4602,27 @@ function applyEnterpriseResponse(data) {
   $('#ent-skill-overrides').value = entJsonValue(policy.skills.skillOverrides);
   $('#ent-claude-settings').value = entJsonValue(policy.claudeCodeSettings);
   $('#ent-desktop-profile').value = entJsonValue(policy.desktopProfile);
+  const netModeEl = $('#ent-network-mode');
+  const netHostsEl = $('#ent-network-hosts');
+  if (netModeEl && netHostsEl) {
+    const egress = policy.desktopProfile && policy.desktopProfile.coworkEgressAllowedHosts;
+    if (Array.isArray(egress)) {
+      if (egress.length === 0) {
+        netModeEl.value = 'disable';
+        netHostsEl.value = '';
+      } else if (egress.length === 1 && egress[0] === '*') {
+        netModeEl.value = 'allow_all';
+        netHostsEl.value = '';
+      } else {
+        netModeEl.value = 'allow_list';
+        netHostsEl.value = egress.map((h) => String(h)).join('\n');
+      }
+    } else {
+      netModeEl.value = '';
+      netHostsEl.value = '';
+    }
+    syncEntNetworkMode();
+  }
   renderEnterpriseServers(policy.mcp.servers);
   renderEnterprisePreview(enterpriseDerived);
   const mcpErr = $('#ent-mcp-error');
@@ -4739,6 +4786,32 @@ function buildEnterprisePolicyPayload() {
     desktopProfile = parseJsonInput($('#ent-desktop-profile').value, 'Desktop managed profile', 'object') || {};
   } catch (e) { errors.push(e.message); }
 
+  const netModeEl = $('#ent-network-mode');
+  const netMode = netModeEl ? netModeEl.value : '';
+  if (netMode === 'allow_all') {
+    desktopProfile.coworkEgressAllowedHosts = ['*'];
+  } else if (netMode === 'disable') {
+    desktopProfile.coworkEgressAllowedHosts = [];
+  } else if (netMode === 'allow_list') {
+    const rawHosts = ($('#ent-network-hosts') ? $('#ent-network-hosts').value : '') || '';
+    const seenHosts = new Set();
+    const hosts = [];
+    for (const part of rawHosts.split(/[\r\n,]+/)) {
+      const h = part.trim();
+      if (h && !seenHosts.has(h)) {
+        seenHosts.add(h);
+        hosts.push(h);
+      }
+    }
+    if (!hosts.length) {
+      errors.push("Enter at least one allowed website/host, or select 'Disable all websites'.");
+    } else {
+      desktopProfile.coworkEgressAllowedHosts = hosts;
+    }
+  } else {
+    delete desktopProfile.coworkEgressAllowedHosts;
+  }
+
   if (errors.length) throw new Error(errors.join(' · '));
 
   return {
@@ -4763,6 +4836,10 @@ function buildEnterprisePolicyPayload() {
 }
 
 $('#ent-reload-btn').innerHTML = svg('refresh', 15) + '<span>Reload</span>';
+
+if ($('#ent-network-mode')) {
+  $('#ent-network-mode').addEventListener('change', syncEntNetworkMode);
+}
 
 $('#ent-add-server').addEventListener('click', () => {
   const row = appendEntServerRow({});

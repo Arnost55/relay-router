@@ -506,6 +506,7 @@ export const DESKTOP_MANAGED_PROFILE_KEYS = [
   "claudeCodeProcessWrapperEnabled",
   "disableSideloadFlags",
   "disableCommandPluginSources",
+  "coworkEgressAllowedHosts",
 ] as const;
 
 const DESKTOP_MANAGED_PROFILE_KEY_SET = new Set<string>(
@@ -544,6 +545,7 @@ const DESKTOP_STRING_ARRAY_KEYS = new Set<string>([
   "allowedPluginMcpServers",
   "deniedPluginMcpServers",
   "skillScanningAllowedFingerprints",
+  "coworkEgressAllowedHosts",
 ]);
 
 const DESKTOP_ANY_ARRAY_KEYS = new Set<string>([
