@@ -4,6 +4,23 @@ All notable changes to Relay are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow the
 `1.0.0` line in `package.json`.
 
+## [0.2.3] - 2026-12-18
+
+### Added
+- **Remote `/mcp/memory` MCP server:** Added a Streamable HTTP MCP server at `POST /mcp/memory` (`MEMORY_TOOLS`: `memory_add`, `memory_delete`, `memory_list`, `instructions_set`, etc.) authenticated with provider Bearer tokens and `account_sync` write-scope enforcement.
+- **Passive tool-action memory capture:** Added passive memory capture for `/v1/messages` deferred to non-error `tool_result` blocks, scanning consecutive user turns after the last assistant `tool_use` with a fast-path check before DB lookup.
+- **Graceful shutdown SSE termination:** Added `src/shutdown-stream.ts` (`closeShutdownStreams()`) to emit a terminal `overloaded_error` SSE frame and close active streams cleanly during shutdown, plus cached writable DB probing in `/health` and `/readyz`.
+- **Web-search MCP rate limiting & non-RPC support:** Added SHA-256 URL-token rate limiting (`WEB_SEARCH_MCP_RPM`, default 120 RPM) and custom `{ q }` non-RPC handling on `/mcp/web-search`.
+
+### Changed
+- **Native web-search connector & enterprise policy:** Migrated Desktop managed web search from the legacy `relay-web-search` HTTP MCP entry to the native built-in `websearch` connector (`Web search`) for Desktop while deriving the HTTP MCP entry for Claude Code `/managed/settings` (`migrateWebSearchEnterpriseConnector` on startup).
+- **PostgreSQL sync bridge & auth/device-flow hardening:** Added query/reconnect timeouts and recovery handling in `PgSyncBridge` and `pg-worker`, `revokeDeviceFlowFamiliesForUser`, active local-user checks, periodic cleanup (`CLEANUP_INTERVAL_MS`), `getProviderConfig` memoization, and stricter `/desktop/bootstrap` authorization (`static` credential profiles require a bootstrap token or admin credential).
+- **Docs, Docker & UI:** Updated Docker/compose configs, credential helpers, dashboard UI, and docs (`claude-desktop-mdm.md`, `postgres.md`, `reference.md`, `troubleshooting.md`, `planned-features.md`).
+- **Package versions:** Bumped `@arnost55/relay-router` and `relay-apply-desktop-config` to `0.2.3`.
+
+### Fixed
+- Cancelled `countTokens` response bodies on 3xx redirects or error responses to prevent leaked connections.
+
 ## [0.2.1] - 2026-12-17
 
 ### Changed
