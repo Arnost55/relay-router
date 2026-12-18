@@ -877,6 +877,44 @@ describe("account sync tool-action capture", () => {
     expect(res!.memories).toEqual(["Fresh fact"]);
     expect(res!.revision).toBe(saved.revision + 1);
   });
+
+  test("captures tool_result followed by a trailing user text message", async () => {
+    const { user } = await createUserAndLogin("trailing-user@example.com");
+
+    const res = sync.captureToolActionsFromRequestBody(user.id, {
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "tu_trailing_1",
+              name: "mcp__memory__memory_add",
+              input: { text: "Captured despite trailing user message" },
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "tu_trailing_1",
+              is_error: false,
+              content: "ok",
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: "continue",
+        },
+      ],
+    });
+
+    expect(res).not.toBeNull();
+    expect(res!.memories).toEqual(["Captured despite trailing user message"]);
+  });
 });
 
 /* -------------------------------------------------------------------------- */

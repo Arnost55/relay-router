@@ -1990,42 +1990,48 @@ export function captureToolActionsFromRequestBody(
   const { profile, capturedToolIds } = getUserSyncProfileWithMeta(userId);
   if (!profile.auto_capture) return null;
 
-  let lastUserMsg: Record<string, unknown> | null = null;
+  let lastAssistantIdx = -1;
   for (let i = body.messages.length - 1; i >= 0; i--) {
     const msg = body.messages[i];
-    if (isPlainObject(msg) && msg.role === "user") {
-      lastUserMsg = msg;
+    if (
+      isPlainObject(msg) &&
+      msg.role === "assistant" &&
+      Array.isArray(msg.content) &&
+      msg.content.some((block) => extractToolUseBlock(block) !== null)
+    ) {
+      lastAssistantIdx = i;
       break;
     }
   }
-  if (!lastUserMsg || !Array.isArray(lastUserMsg.content)) return null;
+  if (lastAssistantIdx === -1) return null;
 
   const toolResults = new Map<string, { isError: boolean; text: string }>();
-  for (const block of lastUserMsg.content) {
-    if (
-      isPlainObject(block) &&
-      block.type === "tool_result" &&
-      typeof block.tool_use_id === "string" &&
-      block.tool_use_id
-    ) {
-      toolResults.set(block.tool_use_id, {
-        isError: block.is_error === true,
-        text: extractToolResultText(block.content),
-      });
+  for (let i = lastAssistantIdx + 1; i < body.messages.length; i++) {
+    const msg = body.messages[i];
+    if (!isPlainObject(msg) || msg.role !== "user") break;
+    if (!Array.isArray(msg.content)) continue;
+    for (const block of msg.content) {
+      if (
+        isPlainObject(block) &&
+        block.type === "tool_result" &&
+        typeof block.tool_use_id === "string" &&
+        block.tool_use_id
+      ) {
+        toolResults.set(block.tool_use_id, {
+          isError: block.is_error === true,
+          text: extractToolResultText(block.content),
+        });
+      }
     }
   }
   if (toolResults.size === 0) return null;
 
   const toolUses: CapturedToolUseBlock[] = [];
-  for (const msg of body.messages) {
-    if (!isPlainObject(msg) || msg.role !== "assistant" || !Array.isArray(msg.content)) {
-      continue;
-    }
-    for (const block of msg.content) {
-      const parsed = extractToolUseBlock(block);
-      if (parsed && parsed.id && toolResults.has(parsed.id)) {
-        toolUses.push(parsed);
-      }
+  const lastAssistantMsg = body.messages[lastAssistantIdx] as Record<string, unknown>;
+  for (const block of lastAssistantMsg.content as unknown[]) {
+    const parsed = extractToolUseBlock(block);
+    if (parsed && parsed.id && toolResults.has(parsed.id)) {
+      toolUses.push(parsed);
     }
   }
 
