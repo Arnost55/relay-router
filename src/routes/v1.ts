@@ -20,7 +20,6 @@ import { matchesAnyModel, type ResolvedAuth } from "../keys";
 import {
   captureMemoriesFromRequestBody,
   captureToolActionsFromRequestBody,
-  captureToolActionsFromResponseContent,
 } from "../account-sync";
 import type { CatalogModel } from "../types";
 
@@ -223,15 +222,6 @@ v1.post("/messages", async (c) => {
       c.req.header("x-claude-code-request-class") ||
       c.req.header("x-request-class") ||
       undefined,
-    onToolUseBlocks: auth?.localUserId
-      ? (blocks) => {
-          try {
-            captureToolActionsFromResponseContent(auth.localUserId!, blocks);
-          } catch {
-            /* tool capture must never break inference */
-          }
-        }
-      : undefined,
   });
 });
 

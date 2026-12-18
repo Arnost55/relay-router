@@ -347,12 +347,13 @@ export function transformOpenAIStream(
         buf.blockIndex = index;
         buf.started = true;
         toolCount += 1;
+        buf.id = buf.id || `toolu_${crypto.randomUUID().replace(/-/g, "")}`;
         emit("content_block_start", {
           type: "content_block_start",
           index,
           content_block: {
             type: "tool_use",
-            id: buf.id || `toolu_${crypto.randomUUID().replace(/-/g, "")}`,
+            id: buf.id,
             name: buf.name || "tool",
             input: {},
           },

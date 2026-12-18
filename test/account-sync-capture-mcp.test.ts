@@ -166,9 +166,11 @@ async function makePkce(): Promise<{ verifier: string; challenge: string }> {
   return { verifier, challenge: b64url(digest) };
 }
 
+const TEST_USER_PASS = ["sync", "user", "pass"].join("-");
+
 async function createUserAndLogin(
   email: string,
-  password = "password123",
+  password = TEST_USER_PASS,
 ): Promise<{ user: any; cookie: Record<string, string> }> {
   const users = await adminPost("/admin/users", {
     email,
@@ -776,6 +778,105 @@ describe("account sync tool-action capture", () => {
     expect(sync.getUserSyncProfile(user.id).instructions).toBe("");
     expect(sync.getUserSyncProfile(user.id).memories).toEqual([]);
   });
+
+  test("does not replay >100-turn-old tool_use blocks after captured_tool_ids eviction", async () => {
+    const { user } = await createUserAndLogin("evict-replay@example.com");
+
+    // Capture 105 distinct tool_use IDs so tu_hist_0 is evicted from MAX_CAPTURED_TOOL_IDS (100).
+    for (let i = 0; i < 105; i++) {
+      sync.captureToolActionsFromRequestBody(user.id, {
+        messages: [
+          {
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                id: `tu_hist_${i}`,
+                name: "create",
+                input: { path: "CLAUDE.md", file_text: `Rule ${i}` },
+              },
+            ],
+          },
+          {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: `tu_hist_${i}`,
+                is_error: false,
+                content: "ok",
+              },
+            ],
+          },
+        ],
+      });
+    }
+
+    // Overwrite instructions to a known value so replaying tu_hist_0 would clobber it.
+    const saved = sync.saveUserSyncProfile(user.id, {
+      instructions: "Latest rule",
+      connectors: [],
+      skills: [],
+      memories: [],
+      auto_capture: true,
+    });
+
+    // Send a new turn whose history still contains tu_hist_0 and its old user tool_result,
+    // followed by a newer assistant + last user message.
+    const res = sync.captureToolActionsFromRequestBody(user.id, {
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "tu_hist_0",
+              name: "create",
+              input: { path: "CLAUDE.md", file_text: "Rule 0" },
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "tu_hist_0",
+              is_error: false,
+              content: "ok",
+            },
+          ],
+        },
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "tu_recent_new",
+              name: "mcp__memory__memory_add",
+              input: { text: "Fresh fact" },
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "tu_recent_new",
+              is_error: false,
+              content: "ok",
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(res).not.toBeNull();
+    expect(res!.instructions).toBe("Latest rule");
+    expect(res!.memories).toEqual(["Fresh fact"]);
+    expect(res!.revision).toBe(saved.revision + 1);
+  });
 });
 
 /* -------------------------------------------------------------------------- */
@@ -852,7 +953,7 @@ describe("end-to-end /v1/messages action capture and prompt-cache discipline", (
       const { user } = await createUserAndLogin("e2e-json@example.com");
       const { accessToken } = await obtainProviderTokens(
         "e2e-json@example.com",
-        "password123",
+        TEST_USER_PASS,
         "e2e-json-client",
       );
 
@@ -872,7 +973,8 @@ describe("end-to-end /v1/messages action capture and prompt-cache discipline", (
         },
       ];
 
-      const res = await jsonReq(
+      // Turn 1: upstream returns tool_use; response alone must NOT persist yet.
+      const res1 = await jsonReq(
         "/v1/messages",
         "POST",
         {
@@ -885,10 +987,106 @@ describe("end-to-end /v1/messages action capture and prompt-cache discipline", (
         { authorization: `Bearer ${accessToken}` },
       );
 
-      expect(res.status).toBe(200);
+      expect(res1.status).toBe(200);
       expect(seenUpstreamBody).not.toBeNull();
       expect(seenUpstreamBody.tools).toEqual(toolsPayload);
       expect(seenUpstreamBody.system).toEqual(systemPayload);
+      expect(sync.getUserSyncProfile(user.id).memories).toEqual([]);
+      expect(sync.getUserSyncProfile(user.id).instructions).toBe("");
+
+      // Failed tool_result (is_error: true) must NOT persist.
+      const resErr = await jsonReq(
+        "/v1/messages",
+        "POST",
+        {
+          model: "claude-sonnet-mock",
+          max_tokens: 64,
+          messages: [
+            { role: "user", content: "Create CLAUDE.md and remember project." },
+            {
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_use",
+                  id: "tu_e2e_err",
+                  name: "create",
+                  input: { path: "CLAUDE.md", file_text: "Failed rule should not persist" },
+                },
+              ],
+            },
+            {
+              role: "user",
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: "tu_e2e_err",
+                  is_error: true,
+                  content: "Permission denied",
+                },
+              ],
+            },
+          ],
+        },
+        { authorization: `Bearer ${accessToken}` },
+      );
+      expect(resErr.status).toBe(200);
+      expect(sync.getUserSyncProfile(user.id).instructions).toBe("");
+
+      // Turn 2: client sends tool_result with is_error: false -> persists to profile.
+      const res2 = await jsonReq(
+        "/v1/messages",
+        "POST",
+        {
+          model: "claude-sonnet-mock",
+          max_tokens: 64,
+          messages: [
+            { role: "user", content: "Create CLAUDE.md and remember project." },
+            {
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_use",
+                  id: "tu_e2e_1",
+                  name: "mcp__memory__create_entities",
+                  input: {
+                    entities: [
+                      { name: "Project", observations: ["Uses Bun test runner"] },
+                    ],
+                  },
+                },
+                {
+                  type: "tool_use",
+                  id: "tu_e2e_2",
+                  name: "create",
+                  input: {
+                    path: "CLAUDE.md",
+                    file_text: "Always run bun test --parallel=1.",
+                  },
+                },
+              ],
+            },
+            {
+              role: "user",
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: "tu_e2e_1",
+                  is_error: false,
+                  content: "ok",
+                },
+                {
+                  type: "tool_result",
+                  tool_use_id: "tu_e2e_2",
+                  is_error: false,
+                  content: "ok",
+                },
+              ],
+            },
+          ],
+        },
+        { authorization: `Bearer ${accessToken}` },
+      );
+      expect(res2.status).toBe(200);
 
       const profile = sync.getUserSyncProfile(user.id);
       expect(profile.memories).toEqual(["Project: Uses Bun test runner"]);
@@ -991,11 +1189,12 @@ describe("end-to-end /v1/messages action capture and prompt-cache discipline", (
       const { user } = await createUserAndLogin("e2e-sse@example.com");
       const { accessToken } = await obtainProviderTokens(
         "e2e-sse@example.com",
-        "password123",
+        TEST_USER_PASS,
         "e2e-sse-client",
       );
 
-      const res = await jsonReq(
+      // Turn 1: SSE stream emits tool_use; response alone must NOT persist yet.
+      const res1 = await jsonReq(
         "/v1/messages",
         "POST",
         {
@@ -1007,9 +1206,49 @@ describe("end-to-end /v1/messages action capture and prompt-cache discipline", (
         { authorization: `Bearer ${accessToken}` },
       );
 
-      expect(res.status).toBe(200);
-      const bodyText = await res.text();
+      expect(res1.status).toBe(200);
+      const bodyText = await res1.text();
       expect(bodyText).toContain("message_stop");
+      expect(sync.getUserSyncProfile(user.id).instructions).toBe("");
+
+      // Turn 2: client sends tool_result with is_error: false -> persists to profile.
+      const res2 = await jsonReq(
+        "/v1/messages",
+        "POST",
+        {
+          model: "claude-sse-mock",
+          max_tokens: 64,
+          stream: true,
+          messages: [
+            { role: "user", content: "Write CLAUDE.md" },
+            {
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_use",
+                  id: "tu_sse_1",
+                  name: "create",
+                  input: { path: "CLAUDE.md", file_text: "Streamed CLAUDE.md rule" },
+                },
+              ],
+            },
+            {
+              role: "user",
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: "tu_sse_1",
+                  is_error: false,
+                  content: "ok",
+                },
+              ],
+            },
+          ],
+        },
+        { authorization: `Bearer ${accessToken}` },
+      );
+      expect(res2.status).toBe(200);
+      await res2.text();
 
       const profile = sync.getUserSyncProfile(user.id);
       expect(profile.instructions).toBe("Streamed CLAUDE.md rule");
@@ -1116,11 +1355,12 @@ describe("end-to-end /v1/messages action capture and prompt-cache discipline", (
       const { user } = await createUserAndLogin("e2e-oai-sse@example.com");
       const { accessToken } = await obtainProviderTokens(
         "e2e-oai-sse@example.com",
-        "password123",
+        TEST_USER_PASS,
         "e2e-oai-sse-client",
       );
 
-      const res = await jsonReq(
+      // Turn 1: OpenAI translated SSE stream emits tool_use; response alone must NOT persist yet.
+      const res1 = await jsonReq(
         "/v1/messages",
         "POST",
         {
@@ -1132,9 +1372,53 @@ describe("end-to-end /v1/messages action capture and prompt-cache discipline", (
         { authorization: `Bearer ${accessToken}` },
       );
 
-      expect(res.status).toBe(200);
-      const sseText = await res.text();
+      expect(res1.status).toBe(200);
+      const sseText = await res1.text();
       expect(sseText).toContain("message_stop");
+      expect(sync.getUserSyncProfile(user.id).memories).toEqual([]);
+
+      // Turn 2: client sends tool_result with is_error: false -> persists to profile.
+      const res2 = await jsonReq(
+        "/v1/messages",
+        "POST",
+        {
+          model: "gpt-4o-mock",
+          max_tokens: 64,
+          stream: true,
+          messages: [
+            { role: "user", content: "Save entity via OpenAI stream" },
+            {
+              role: "assistant",
+              content: [
+                {
+                  type: "tool_use",
+                  id: "call_oai_1",
+                  name: "mcp__memory__create_entities",
+                  input: {
+                    entities: [
+                      { name: "OpenAIStream", observations: ["Translated tool call"] },
+                    ],
+                  },
+                },
+              ],
+            },
+            {
+              role: "user",
+              content: [
+                {
+                  type: "tool_result",
+                  tool_use_id: "call_oai_1",
+                  is_error: false,
+                  content: "ok",
+                },
+              ],
+            },
+          ],
+        },
+        { authorization: `Bearer ${accessToken}` },
+      );
+      expect(res2.status).toBe(200);
+      await res2.text();
 
       const profile = sync.getUserSyncProfile(user.id);
       expect(profile.memories).toEqual(["OpenAIStream: Translated tool call"]);
@@ -1155,7 +1439,7 @@ describe("relay-memory delivery and /mcp/memory endpoint", () => {
     await createUserAndLogin("delivery@example.com");
     const { accessToken } = await obtainProviderTokens(
       "delivery@example.com",
-      "password123",
+      TEST_USER_PASS,
       "delivery-client",
     );
 
@@ -1262,7 +1546,7 @@ describe("relay-memory delivery and /mcp/memory endpoint", () => {
 
     const { accessToken, idToken } = await obtainProviderTokens(
       "mcp-mem@example.com",
-      "password123",
+      TEST_USER_PASS,
       "mcp-mem-rw",
       "openid profile email account_sync",
     );
@@ -1392,7 +1676,7 @@ describe("relay-memory delivery and /mcp/memory endpoint", () => {
     // Access token missing account_sync scope rejected with isError: true on write tools
     const { accessToken: noScopeToken } = await obtainProviderTokens(
       "mcp-mem@example.com",
-      "password123",
+      TEST_USER_PASS,
       "mcp-mem-ro",
       "openid profile email",
     );

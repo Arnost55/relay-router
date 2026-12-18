@@ -1990,29 +1990,41 @@ export function captureToolActionsFromRequestBody(
   const { profile, capturedToolIds } = getUserSyncProfileWithMeta(userId);
   if (!profile.auto_capture) return null;
 
-  const toolResults = new Map<string, { isError: boolean; text: string }>();
-  const toolUses: CapturedToolUseBlock[] = [];
+  let lastUserMsg: Record<string, unknown> | null = null;
+  for (let i = body.messages.length - 1; i >= 0; i--) {
+    const msg = body.messages[i];
+    if (isPlainObject(msg) && msg.role === "user") {
+      lastUserMsg = msg;
+      break;
+    }
+  }
+  if (!lastUserMsg || !Array.isArray(lastUserMsg.content)) return null;
 
+  const toolResults = new Map<string, { isError: boolean; text: string }>();
+  for (const block of lastUserMsg.content) {
+    if (
+      isPlainObject(block) &&
+      block.type === "tool_result" &&
+      typeof block.tool_use_id === "string" &&
+      block.tool_use_id
+    ) {
+      toolResults.set(block.tool_use_id, {
+        isError: block.is_error === true,
+        text: extractToolResultText(block.content),
+      });
+    }
+  }
+  if (toolResults.size === 0) return null;
+
+  const toolUses: CapturedToolUseBlock[] = [];
   for (const msg of body.messages) {
-    if (!isPlainObject(msg) || !Array.isArray(msg.content)) continue;
-    if (msg.role === "user") {
-      for (const block of msg.content) {
-        if (
-          isPlainObject(block) &&
-          block.type === "tool_result" &&
-          typeof block.tool_use_id === "string" &&
-          block.tool_use_id
-        ) {
-          toolResults.set(block.tool_use_id, {
-            isError: block.is_error === true,
-            text: extractToolResultText(block.content),
-          });
-        }
-      }
-    } else if (msg.role === "assistant") {
-      for (const block of msg.content) {
-        const parsed = extractToolUseBlock(block);
-        if (parsed) toolUses.push(parsed);
+    if (!isPlainObject(msg) || msg.role !== "assistant" || !Array.isArray(msg.content)) {
+      continue;
+    }
+    for (const block of msg.content) {
+      const parsed = extractToolUseBlock(block);
+      if (parsed && parsed.id && toolResults.has(parsed.id)) {
+        toolUses.push(parsed);
       }
     }
   }
@@ -2027,20 +2039,19 @@ export function captureToolActionsFromRequestBody(
   };
 
   for (const block of toolUses) {
-    if (block.id && seenIds.has(block.id)) continue;
     const result = block.id ? toolResults.get(block.id) : undefined;
     if (result?.isError) continue;
+    if (block.id && seenIds.has(block.id)) continue;
+    if (!result) continue;
 
     if (isViewToolCall(block)) {
-      if (result && !result.isError) {
-        const target = classifyFileTarget(block);
-        if (target === "claude_md" && state.instructions === "") {
-          const seeded = sanitizeInstructionText(result.text.trim());
-          if (seeded) state.instructions = seeded;
-        } else if (target === "memory" && state.memories.length === 0) {
-          const seeded = addMemoriesToList([], parseMemoryLines(result.text));
-          if (seeded.length > 0) state.memories = seeded;
-        }
+      const target = classifyFileTarget(block);
+      if (target === "claude_md" && state.instructions === "") {
+        const seeded = sanitizeInstructionText(result.text.trim());
+        if (seeded) state.instructions = seeded;
+      } else if (target === "memory" && state.memories.length === 0) {
+        const seeded = addMemoriesToList([], parseMemoryLines(result.text));
+        if (seeded.length > 0) state.memories = seeded;
       }
       if (block.id) {
         seenIds.add(block.id);
