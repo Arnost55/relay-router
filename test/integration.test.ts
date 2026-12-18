@@ -1067,6 +1067,12 @@ describe("wire fidelity integration", () => {
       expect(decryptSecret(store.getProvider(provider.id)!.api_key)).toBe(
         "new-env-key",
       );
+
+      store.updateProvider(provider.id, { api_key: "" });
+      store.seedDefaultProvider("user_dashboard_key");
+      expect(decryptSecret(store.getProvider(provider.id)!.api_key)).toBe(
+        "user_dashboard_key",
+      );
     } finally {
       (config as any).commandCodeKey = "";
       store.deleteProvider(provider.id);

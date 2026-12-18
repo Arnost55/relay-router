@@ -45,6 +45,7 @@ interface ApiKeyRow {
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
+  local_user_id?: string | null;
 }
 
 export interface PublicApiKey {
@@ -151,6 +152,7 @@ export interface CreateKeyInput {
   budgetPeriod?: string;
   configDelivery?: boolean;
   rpm?: number;
+  localUserId?: string | null;
 }
 
 const MAX_RPM = 1_000_000;
@@ -294,8 +296,8 @@ export function createApiKey(input: CreateKeyInput): {
 
   db.run(
     `INSERT INTO api_keys
-       (id, name, prefix, hash, scope, allowed_models, denied_models, budget_usd, budget_period, config_delivery, rpm, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, name, prefix, hash, scope, allowed_models, denied_models, budget_usd, budget_period, config_delivery, rpm, expires_at, created_at, local_user_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       id,
       name,
@@ -310,6 +312,7 @@ export function createApiKey(input: CreateKeyInput): {
       rpm,
       input.expiresAt ?? null,
       now,
+      input.localUserId ?? null,
     ],
   );
 
@@ -387,6 +390,7 @@ export function resolveApiKey(secret: string): ResolvedAuth | null {
     budgetPeriod: row.budget_period ?? "monthly",
     rpm: row.rpm ?? 0,
     configDelivery: Boolean(row.config_delivery),
+    ...(row.local_user_id ? { localUserId: row.local_user_id } : {}),
   };
 }
 

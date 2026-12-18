@@ -4,6 +4,19 @@ All notable changes to Relay are documented here. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow the
 `1.0.0` line in `package.json`.
 
+## [0.3.0] - 2026-12-18
+
+### Added
+- **Experimental chat-based account sync toggle (`chat_sync_enabled`):** Added a **Settings → Experimental** tab in the dashboard and `chat_sync_enabled` in `/admin/settings` (default `false`) to opt in to chat-based memory capture, passive `CLAUDE.md`/`MEMORY.md` tool-action capture, and the `relay-memory` (`/mcp/memory`) MCP server.
+
+### Fixed
+- **Chat-based account sync end-to-end:**
+  - Propagated `local_user_id` from device-flow grants into `api_keys` / `resolveApiKey()` so device-flow clients trigger chat capture and can read/write `/mcp/memory`.
+  - Added `account_sync` to `DEFAULT_BOOTSTRAP_OIDC_SCOPES` (and dashboard defaults) so `bootstrap_oidc` tokens have write access on `/mcp/memory`.
+  - Supported provider JWTs sent via `x-api-key` on `/v1/*` (while keeping `/account-sync/*`, `/desktop/bootstrap`, and `/managed/*` strictly `Authorization: Bearer`-only and preserving `account_sync` write-scope checks on `/mcp/memory`).
+  - Prevented `captureToolActionsFromRequestBody` from replaying `mcp__relay-memory__*` calls (avoiding double-application and resurrection of deleted memories), and allowed conversational prefixes before `remember that ...`, `remember: ...`, and `memory: ...`.
+- **Command Code `user_…` API keys:** Removed the `user_…` prefix warning/exclusion in `seedDefaultProvider()` so Command Code dashboard/CLI keys (`user_…`) seed and work without warnings.
+
 ## [0.2.4] - 2026-12-18
 
 ### Added

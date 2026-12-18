@@ -14,6 +14,7 @@ import {
   clearLogs,
   createProvider,
   deleteProvider,
+  getChatSyncEnabled,
   getFallbackChain,
   getHiddenModels,
   getKeyUsageMap,
@@ -28,6 +29,7 @@ import {
   PROVIDER_TYPES,
   queryLogs,
   reorderProviders,
+  setChatSyncEnabled,
   setFallbackChain,
   setModelVisibility,
   setModelsVisibility,
@@ -1942,6 +1944,7 @@ admin.get("/settings", (c) => {
     oidc: oidcPublicInfo(),
     oidc_policies: getOidcPolicies(),
     web_search: webSearchAdminView(c),
+    chat_sync_enabled: getChatSyncEnabled(),
     generated_master_key: config.generatedMasterKey,
   });
 });
@@ -1956,6 +1959,7 @@ admin.post("/settings", async (c) => {
     oidc_config?: unknown;
     oidc_policies?: unknown;
     web_search_config?: unknown;
+    chat_sync_enabled?: unknown;
   } | null;
   if (!body) return c.json({ error: { message: "invalid body" } }, 400);
   if (Array.isArray(body.fallback_chain)) {
@@ -1977,6 +1981,9 @@ admin.post("/settings", async (c) => {
   }
   if (typeof body.claude_alias_tier === "string") {
     setAliasTier(body.claude_alias_tier);
+  }
+  if (typeof body.chat_sync_enabled === "boolean") {
+    setChatSyncEnabled(body.chat_sync_enabled);
   }
   try {
     if (body.oidc_config !== undefined) {
@@ -2022,6 +2029,7 @@ admin.post("/settings", async (c) => {
     oidc: oidcPublicInfo(),
     oidc_policies: getOidcPolicies(),
     web_search: webSearchAdminView(c),
+    chat_sync_enabled: getChatSyncEnabled(),
   });
 });
 

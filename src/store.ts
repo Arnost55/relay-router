@@ -175,20 +175,12 @@ export function reorderProviders(ids: string[]): void {
  *
  * The environment key is only used when the provider has no stored key. A
  * dashboard-managed credential always wins, so restarting the server can never
- * silently replace it with a stale/misconfigured env value. CLI/session tokens
- * (`user_…`) are not Provider API keys and are ignored for seeding.
+ * silently replace it with a stale/misconfigured env value.
  */
 export function seedDefaultProvider(envKey: string = config.commandCodeKey): void {
   const providers = listProviders();
   const rawEnvKey = (envKey || "").trim();
-  const usableEnvKey =
-    rawEnvKey && !rawEnvKey.startsWith("user_") ? rawEnvKey : "";
-
-  if (rawEnvKey.startsWith("user_")) {
-    console.warn(
-      "[router] COMMANDCODE_API_KEY looks like a CLI/session token (user_…), not a Provider API key; ignoring it for provider seeding.",
-    );
-  }
+  const usableEnvKey = rawEnvKey;
 
   if (providers.length === 0) {
     createProvider({
@@ -204,11 +196,6 @@ export function seedDefaultProvider(envKey: string = config.commandCodeKey): voi
   const seeded = providers.find(
     (p) => p.type === "commandcode" && p.name === "Command Code",
   );
-  if (seeded?.api_key && decryptSecret(seeded.api_key).startsWith("user_")) {
-    console.warn(
-      "[router] Command Code provider is using a CLI/session token (user_…). Replace it with a Provider API key in the dashboard.",
-    );
-  }
   if (!seeded || seeded.api_key || !usableEnvKey) return;
 
   updateProvider(seeded.id, { api_key: usableEnvKey, enabled: true });
@@ -295,6 +282,16 @@ export function setFallbackChain(chain: string[]): void {
     "fallback_chain",
     Array.from(new Set(chain.map((s) => s.trim()).filter(Boolean))),
   );
+}
+
+const CHAT_SYNC_SETTING_KEY = "chat_sync_enabled";
+
+export function getChatSyncEnabled(): boolean {
+  return getSetting<boolean>(CHAT_SYNC_SETTING_KEY, false) === true;
+}
+
+export function setChatSyncEnabled(enabled: boolean): void {
+  setSetting(CHAT_SYNC_SETTING_KEY, enabled);
 }
 
 /* -------------------------------------------------------------------------- */

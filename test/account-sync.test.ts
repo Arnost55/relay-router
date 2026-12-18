@@ -20,6 +20,7 @@ const { setOidcPolicies } = await import("../src/policies");
 const dbm = await import("../src/oidc-provider-db");
 const prov = await import("../src/oidc-provider");
 const store = await import("../src/store");
+const { getChatSyncEnabled, setChatSyncEnabled } = store;
 const limits = await import("../src/limits");
 const deviceFlow = await import("../src/device-flow");
 const sync = await import("../src/account-sync");
@@ -62,6 +63,7 @@ const TABLES = [
 ];
 
 const originalPublicUrl = process.env.PUBLIC_URL;
+let prevChatSync = false;
 
 function resetAll(): void {
   for (const table of TABLES) {
@@ -81,6 +83,8 @@ function resetAll(): void {
 
 beforeAll(() => {
   delete process.env.PUBLIC_URL;
+  prevChatSync = getChatSyncEnabled();
+  setChatSyncEnabled(true);
 });
 
 beforeEach(() => {
@@ -93,6 +97,7 @@ afterEach(() => {
 
 afterAll(() => {
   resetAll();
+  setChatSyncEnabled(prevChatSync);
   if (originalPublicUrl === undefined) delete process.env.PUBLIC_URL;
   else process.env.PUBLIC_URL = originalPublicUrl;
 });
@@ -1139,15 +1144,20 @@ describe("bidirectional account sync and automatic memory capture", () => {
       sync.extractMemoryCommands(
         [
           "Remember that I prefer TypeScript.",
+          "Hey Claude, remember that I use Bun.",
           "Please remember: use tabs for indentation.",
+          "Can you please remember: use tabs",
           "Memory: deploy uses bun",
+          "Create CLAUDE.md and remember project.",
           "remember what the user asked?",
           "No memory command here",
         ].join("\n"),
       ),
     ).toEqual([
       "I prefer TypeScript.",
+      "I use Bun.",
       "use tabs for indentation.",
+      "use tabs",
       "deploy uses bun",
     ]);
 

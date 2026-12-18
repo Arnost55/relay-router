@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import type { Context } from "hono";
 import { config } from "./config";
 import { db } from "./db";
+import { getChatSyncEnabled } from "./store";
 import * as dbm from "./oidc-provider-db";
 import {
   getProviderIssuer,
@@ -877,7 +878,8 @@ export function applyUserSyncToDesktopProfile(
     profile.claudeCodeSettings = settings;
   }
 
-  if ((sync.connectors && sync.connectors.length > 0) || token) {
+  const injectMemoryMcp = !!token && getChatSyncEnabled();
+  if ((sync.connectors && sync.connectors.length > 0) || injectMemoryMcp) {
     const existing = Array.isArray(profile.managedMcpServers)
       ? (profile.managedMcpServers as unknown[])
       : [];
@@ -893,7 +895,7 @@ export function applyUserSyncToDesktopProfile(
       names.add(server.name);
       merged.push(desktopMcpEntry(server));
     }
-    if (token && !names.has(MEMORY_MCP_SERVER_NAME)) {
+    if (injectMemoryMcp && token && !names.has(MEMORY_MCP_SERVER_NAME)) {
       names.add(MEMORY_MCP_SERVER_NAME);
       merged.push(desktopMcpEntry(memoryMcpServer(origin, token)));
     }
@@ -941,7 +943,8 @@ export function applyUserSyncToClaudeCodeSettings(
     settings.claudeMd = combineText(settings.claudeMd, syncText);
   }
 
-  if ((sync.connectors && sync.connectors.length > 0) || token) {
+  const injectMemoryMcp = !!token && getChatSyncEnabled();
+  if ((sync.connectors && sync.connectors.length > 0) || injectMemoryMcp) {
     const rawManaged = settings.managedMcpServers;
     const managed = isPlainObject(rawManaged) ? rawManaged : {};
     for (const server of sync.connectors ?? []) {
@@ -954,7 +957,7 @@ export function applyUserSyncToClaudeCodeSettings(
         writable: true,
       });
     }
-    if (token && !hasOwn(managed, MEMORY_MCP_SERVER_NAME)) {
+    if (injectMemoryMcp && token && !hasOwn(managed, MEMORY_MCP_SERVER_NAME)) {
       const entry = claudeCodeMcpEntry(memoryMcpServer(origin, token));
       Object.defineProperty(managed, MEMORY_MCP_SERVER_NAME, {
         value: entry,
@@ -1042,14 +1045,14 @@ export function providerBearerToken(c: Context): string | null {
 }
 
 /**
- * Resolve an active local user from a Relay OIDC Provider bearer token
+ * Resolve an active local user from a Relay OIDC Provider JWT
  * (access or id token). Returns null on any failure; never logs the token.
  */
-export async function resolveProviderBearerUser(
+export async function resolveProviderJwtUser(
   c: Context,
+  token: string,
 ): Promise<ProviderBearerUser | null> {
   try {
-    const token = providerBearerToken(c);
     if (!token || !looksLikeJwt(token)) return null;
     if (!dbm.getProviderConfig().enabled) return null;
     // Without any signing key no provider token could have been issued.
@@ -1084,6 +1087,19 @@ export async function resolveProviderBearerUser(
   } catch {
     return null;
   }
+}
+
+/**
+ * Resolve an active local user from a Relay OIDC Provider bearer token
+ * (access or id token) in the Authorization header. Returns null on any
+ * failure; never logs the token.
+ */
+export async function resolveProviderBearerUser(
+  c: Context,
+): Promise<ProviderBearerUser | null> {
+  const token = providerBearerToken(c);
+  if (!token) return null;
+  return resolveProviderJwtUser(c, token);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1169,6 +1185,21 @@ function normalizeCapturedMemory(raw: string): string | null {
   return text;
 }
 
+const MEMORY_PREFIX_RE =
+  "(?:^|^.*?[,.;:!?—-]\\s+)(?:(?:also|can\\s+you|could\\s+you|would\\s+you|please)\\s+)*";
+const REMEMBER_THAT_RE = new RegExp(
+  `${MEMORY_PREFIX_RE}remember\\s+that\\s+(.+)$`,
+  "i",
+);
+const REMEMBER_PUNCT_RE = new RegExp(
+  `${MEMORY_PREFIX_RE}remember\\s*[:—-]\\s*(.+)$`,
+  "i",
+);
+const MEMORY_COLON_RE = new RegExp(
+  `${MEMORY_PREFIX_RE}(?:relay-)?memory\\s*:\\s*(.+)$`,
+  "i",
+);
+
 /** Extract explicit memory commands from free-form text (max 5). */
 export function extractMemoryCommands(text: string): string[] {
   const out: string[] = [];
@@ -1179,16 +1210,16 @@ export function extractMemoryCommands(text: string): string[] {
     if (!trimmed) continue;
     let captured: string | null = null;
 
-    let match = /^(?:please\s+)?remember\s+that\s+(.+)$/i.exec(trimmed);
+    let match = REMEMBER_THAT_RE.exec(trimmed);
     if (match) {
       captured = match[1]!;
     }
     if (!match) {
-      match = /^(?:please\s+)?remember\s*[:—-]\s*(.+)$/i.exec(trimmed);
+      match = REMEMBER_PUNCT_RE.exec(trimmed);
       if (match) captured = match[1]!;
     }
     if (!match) {
-      match = /^(?:relay-)?memory\s*:\s*(.+)$/i.exec(trimmed);
+      match = MEMORY_COLON_RE.exec(trimmed);
       if (match) captured = match[1]!;
     }
     if (!match) {
@@ -1226,6 +1257,7 @@ export function captureMemoriesFromRequestBody(
   userId: string,
   body: unknown,
 ): CaptureMemoriesResult {
+  if (!getChatSyncEnabled()) return { added: [] };
   if (!userId) return { added: [] };
   const latestUserText = extractLatestUserText(body);
   if (
@@ -1246,7 +1278,7 @@ export function captureMemoriesFromRequestBody(
 /* Structured tool-action capture (MCP memory, CLAUDE.md, MEMORY.md)          */
 /* -------------------------------------------------------------------------- */
 
-const MCP_MEMORY_PREFIXES = ["mcp__memory__", "mcp__relay-memory__"] as const;
+const MCP_MEMORY_PREFIXES = ["mcp__memory__"] as const;
 const READ_ONLY_MEMORY_ACTIONS = new Set([
   "read_graph",
   "search_nodes",
@@ -1946,6 +1978,7 @@ export function captureToolActionsFromResponseContent(
   userId: string,
   content: unknown,
 ): UserSyncProfileView | null {
+  if (!getChatSyncEnabled()) return null;
   if (!userId) return null;
   const { profile, capturedToolIds } = getUserSyncProfileWithMeta(userId);
   if (!profile.auto_capture) return null;
@@ -1989,6 +2022,7 @@ export function captureToolActionsFromRequestBody(
   userId: string,
   body: unknown,
 ): UserSyncProfileView | null {
+  if (!getChatSyncEnabled()) return null;
   if (!userId || !isPlainObject(body) || !Array.isArray(body.messages)) {
     return null;
   }

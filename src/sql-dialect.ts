@@ -205,7 +205,8 @@ export const POSTGRES_SCHEMA_SQL = `
     expires_at     TEXT,
     created_at     TEXT NOT NULL,
     last_used_at   TEXT,
-    revoked_at     TEXT
+    revoked_at     TEXT,
+    local_user_id  TEXT
   );
 
   CREATE TABLE IF NOT EXISTS logs (
@@ -326,6 +327,7 @@ export const POSTGRES_COLUMN_MIGRATIONS: readonly string[] = [
   "ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS budget_period TEXT NOT NULL DEFAULT 'monthly'",
   "ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS config_delivery INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS rpm INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS local_user_id TEXT",
 ];
 
 /** Same selective index set as the SQLite path (all valid PostgreSQL DDL). */

@@ -9,6 +9,7 @@ import {
 } from "bun:test";
 import { Hono } from "hono";
 
+const { admin } = await import("../src/routes/admin");
 const { adminOidc } = await import("../src/routes/admin-oidc");
 const { oidcProvider } = await import("../src/routes/oidc-provider");
 const { oauth } = await import("../src/routes/oauth");
@@ -20,7 +21,9 @@ const { setOidcPolicies } = await import("../src/policies");
 const dbm = await import("../src/oidc-provider-db");
 const prov = await import("../src/oidc-provider");
 const store = await import("../src/store");
+const { getChatSyncEnabled, setChatSyncEnabled } = store;
 const limits = await import("../src/limits");
+const keys = await import("../src/keys");
 const deviceFlow = await import("../src/device-flow");
 const sync = await import("../src/account-sync");
 const {
@@ -36,6 +39,7 @@ const db = (await import("../src/db")).db as any;
 
 const app = new Hono();
 app.route("/admin", adminOidc);
+app.route("/admin", admin);
 app.route("/", oidcProvider);
 app.route("/", oauth);
 app.route("/", managed);
@@ -65,6 +69,7 @@ const TABLES = [
 
 const originalPublicUrl = process.env.PUBLIC_URL;
 const originalPolicy = getEnterprisePolicy();
+let prevChatSync = false;
 
 function resetAll(): void {
   for (const table of TABLES) {
@@ -85,6 +90,8 @@ function resetAll(): void {
 
 beforeAll(() => {
   delete process.env.PUBLIC_URL;
+  prevChatSync = getChatSyncEnabled();
+  setChatSyncEnabled(true);
 });
 
 beforeEach(() => {
@@ -97,6 +104,7 @@ afterEach(() => {
 
 afterAll(() => {
   resetAll();
+  setChatSyncEnabled(prevChatSync);
   setEnterprisePolicy(originalPolicy);
   if (originalPublicUrl === undefined) delete process.env.PUBLIC_URL;
   else process.env.PUBLIC_URL = originalPublicUrl;
@@ -914,6 +922,75 @@ describe("account sync tool-action capture", () => {
 
     expect(res).not.toBeNull();
     expect(res!.memories).toEqual(["Captured despite trailing user message"]);
+  });
+
+  test("ignores mcp__relay-memory__* tool_use blocks so deleted memories are not resurrected", async () => {
+    const { user, cookie } = await createUserAndLogin("relay-mem-ignore@example.com");
+
+    // Seed a memory, then delete it via /account/sync (simulating user deletion in UI).
+    sync.saveUserSyncProfile(user.id, {
+      instructions: "",
+      connectors: [],
+      skills: [],
+      memories: ["Old memory to delete"],
+    });
+    const delRes = await jsonReq(
+      "/account/sync",
+      "POST",
+      {
+        instructions: "",
+        connectors: [],
+        skills: [],
+        memories: [],
+      },
+      cookie,
+    );
+    expect(delRes.status).toBe(200);
+    expect(sync.getUserSyncProfile(user.id).memories).toEqual([]);
+
+    // Next /v1/messages turn replays an earlier mcp__relay-memory__memory_add tool_use.
+    const captured = sync.captureToolActionsFromRequestBody(user.id, {
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "tu_relay_mem_1",
+              name: "mcp__relay-memory__memory_add",
+              input: { text: "Old memory to delete" },
+            },
+            {
+              type: "tool_use",
+              id: "tu_relay_mem_2",
+              name: "mcp__relay-memory__instructions_set",
+              input: { instructions: "Should not be captured passively" },
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "tu_relay_mem_1",
+              is_error: false,
+              content: "ok",
+            },
+            {
+              type: "tool_result",
+              tool_use_id: "tu_relay_mem_2",
+              is_error: false,
+              content: "ok",
+            },
+          ],
+        },
+      ],
+    });
+    expect(captured).toBeNull();
+    const after = sync.getUserSyncProfile(user.id);
+    expect(after.memories).toEqual([]);
+    expect(after.instructions).toBe("");
   });
 });
 
@@ -1733,6 +1810,327 @@ describe("relay-memory delivery and /mcp/memory endpoint", () => {
       expect(res.status).toBe(200);
       const result = ((await res.json()) as any).result;
       expect(result.isError).toBe(true);
+    }
+
+    // ID token / access token without account_sync sent via x-api-key stays read-only
+    for (const roToken of [idToken, noScopeToken]) {
+      const roListRes = await mcpRpc(
+        "tools/call",
+        { name: "memory_list", arguments: {} },
+        { "x-api-key": roToken },
+        12,
+      );
+      expect(roListRes.status).toBe(200);
+      expect(((await roListRes.json()) as any).result.isError).toBeUndefined();
+
+      const roAddRes = await mcpRpc(
+        "tools/call",
+        { name: "memory_add", arguments: { text: "nope" } },
+        { "x-api-key": roToken },
+        13,
+      );
+      expect(roAddRes.status).toBe(200);
+      const roAddResult = ((await roAddRes.json()) as any).result;
+      expect(roAddResult.isError).toBe(true);
+      expect(roAddResult.content[0].text).toContain("account_sync write scope required");
+    }
+  });
+
+  test("device-flow API key resolves localUserId for /v1/messages capture and /mcp/memory, and rejects disabled users", async () => {
+    const upstream = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/v1/models") {
+          return Response.json({
+            data: [{ id: "acme/claude-sonnet-mock", name: "Claude Sonnet Mock" }],
+          });
+        }
+        if (url.pathname === "/v1/messages") {
+          return Response.json({
+            id: "msg_devkey",
+            type: "message",
+            role: "assistant",
+            model: "claude-sonnet-mock",
+            content: [{ type: "text", text: "ok" }],
+            stop_reason: "end_turn",
+            stop_sequence: null,
+            usage: { input_tokens: 2, output_tokens: 1 },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    const provider = store.createProvider({
+      name: "DeviceKey mock",
+      type: "commandcode",
+      base_url: `http://127.0.0.1:${upstream.port}/v1`,
+      api_key: "mock-key",
+      enabled: true,
+    });
+    invalidateCatalog();
+
+    const { user } = await createUserAndLogin("device-key-sync@example.com");
+    const created = keys.createApiKey({
+      name: "device-flow-key",
+      scope: "inference",
+      localUserId: user.id,
+      allowedModels: [],
+    });
+
+    try {
+      await getCatalog(true);
+
+      const msgRes = await jsonReq(
+        "/v1/messages",
+        "POST",
+        {
+          model: "claude-sonnet-mock",
+          max_tokens: 16,
+          messages: [
+            { role: "user", content: "Hey Claude, remember that I use device flow." },
+          ],
+        },
+        { "x-api-key": created.secret },
+      );
+      expect(msgRes.status).toBe(200);
+      expect(sync.getUserSyncProfile(user.id).memories).toEqual([
+        "I use device flow.",
+      ]);
+
+      const keyHeaders = { authorization: `Bearer ${created.secret}` };
+      const addRes = await mcpRpc(
+        "tools/call",
+        { name: "memory_add", arguments: { text: "Added via device key" } },
+        keyHeaders,
+        20,
+      );
+      expect(addRes.status).toBe(200);
+      const addResult = ((await addRes.json()) as any).result;
+      expect(addResult.isError).toBeUndefined();
+      expect(JSON.parse(addResult.content[0].text).added).toEqual([
+        "Added via device key",
+      ]);
+
+      const listRes = await mcpRpc(
+        "tools/call",
+        { name: "memory_list", arguments: {} },
+        keyHeaders,
+        21,
+      );
+      expect(listRes.status).toBe(200);
+      const listData = JSON.parse(
+        ((await listRes.json()) as any).result.content[0].text,
+      );
+      expect(listData.memories).toEqual([
+        "I use device flow.",
+        "Added via device key",
+      ]);
+
+      // Disabling the local user rejects /mcp/memory calls for that device-flow key.
+      const disableRes = await jsonReq(
+        `/admin/users/${user.id}`,
+        "PATCH",
+        { status: "disabled" },
+        master,
+      );
+      expect(disableRes.status).toBe(200);
+
+      const disabledMcp = await mcpRpc(
+        "tools/call",
+        { name: "memory_list", arguments: {} },
+        keyHeaders,
+        22,
+      );
+      expect(disabledMcp.status).toBe(401);
+    } finally {
+      keys.revokeApiKey(created.key.id);
+      store.deleteProvider(provider.id);
+      invalidateCatalog();
+      upstream.stop(true);
+    }
+  });
+
+  test("provider JWT via x-api-key authenticates /v1/messages and captures memories, while /account-sync/profile still rejects x-api-key", async () => {
+    const upstream = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/v1/models") {
+          return Response.json({
+            data: [{ id: "acme/claude-sonnet-mock", name: "Claude Sonnet Mock" }],
+          });
+        }
+        if (url.pathname === "/v1/messages") {
+          return Response.json({
+            id: "msg_xapikey_jwt",
+            type: "message",
+            role: "assistant",
+            model: "claude-sonnet-mock",
+            content: [{ type: "text", text: "ok" }],
+            stop_reason: "end_turn",
+            stop_sequence: null,
+            usage: { input_tokens: 2, output_tokens: 1 },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    const provider = store.createProvider({
+      name: "JwtXApiKey mock",
+      type: "commandcode",
+      base_url: `http://127.0.0.1:${upstream.port}/v1`,
+      api_key: "mock-key",
+      enabled: true,
+    });
+    invalidateCatalog();
+
+    try {
+      await getCatalog(true);
+      setOidcPolicies([
+        {
+          name: "members",
+          email_domains: ["example.com"],
+          allowed_models: ["*"],
+        },
+      ]);
+      const { user } = await createUserAndLogin("jwt-xapikey@example.com");
+      const { accessToken } = await obtainProviderTokens(
+        "jwt-xapikey@example.com",
+        TEST_USER_PASS,
+        "jwt-xapikey-client",
+      );
+
+      const msgRes = await jsonReq(
+        "/v1/messages",
+        "POST",
+        {
+          model: "claude-sonnet-mock",
+          max_tokens: 16,
+          messages: [
+            { role: "user", content: "Can you please remember: sent via x-api-key" },
+          ],
+        },
+        { "x-api-key": accessToken },
+      );
+      expect(msgRes.status).toBe(200);
+      expect(sync.getUserSyncProfile(user.id).memories).toEqual([
+        "sent via x-api-key",
+      ]);
+
+      const profileRes = await app.request("/account-sync/profile", {
+        headers: { "x-api-key": accessToken },
+      });
+      expect(profileRes.status).toBe(401);
+    } finally {
+      store.deleteProvider(provider.id);
+      invalidateCatalog();
+      upstream.stop(true);
+    }
+  });
+
+  test("chat_sync_enabled defaults to false, toggles via /admin/settings, and disables capture/delivery/MCP when false", async () => {
+    const { user } = await createUserAndLogin("chat-sync-disabled@example.com");
+    const { accessToken } = await obtainProviderTokens(
+      "chat-sync-disabled@example.com",
+      TEST_USER_PASS,
+      "chat-sync-disabled-client",
+      "openid profile email account_sync",
+    );
+
+    try {
+      // Unset -> defaults to false
+      store.setSetting("chat_sync_enabled", null);
+      const getDefaultRes = await app.request("/admin/settings", {
+        headers: master,
+      });
+      expect(getDefaultRes.status).toBe(200);
+      expect(((await getDefaultRes.json()) as any).chat_sync_enabled).toBe(false);
+
+      // Enable via POST /admin/settings
+      const postEnableRes = await jsonReq(
+        "/admin/settings",
+        "POST",
+        { chat_sync_enabled: true },
+        master,
+      );
+      expect(postEnableRes.status).toBe(200);
+      expect(((await postEnableRes.json()) as any).chat_sync_enabled).toBe(true);
+
+      const getEnabledRes = await app.request("/admin/settings", {
+        headers: master,
+      });
+      expect(getEnabledRes.status).toBe(200);
+      expect(((await getEnabledRes.json()) as any).chat_sync_enabled).toBe(true);
+
+      // Disable chat sync and verify capture, delivery, and /mcp/memory behavior
+      setChatSyncEnabled(false);
+
+      const memCapture = sync.captureMemoriesFromRequestBody(user.id, {
+        messages: [
+          { role: "user", content: "Please remember: should not be captured" },
+        ],
+      });
+      expect(memCapture).toEqual({ added: [] });
+
+      const toolCapture = sync.captureToolActionsFromRequestBody(user.id, {
+        messages: [
+          {
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                id: "tu_disabled_1",
+                name: "mcp__memory__add_observations",
+                input: {
+                  observations: [
+                    { entityName: "Relay", contents: ["Should not capture"] },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      });
+      expect(toolCapture).toBeNull();
+
+      const profile = sync.getUserSyncProfile(user.id);
+      const desktopProfile = sync.applyUserSyncToDesktopProfile(
+        {},
+        profile,
+        "http://localhost",
+        accessToken,
+      ) as any;
+      const desktopMcpNames = Array.isArray(desktopProfile.managedMcpServers)
+        ? desktopProfile.managedMcpServers.map((s: any) => s.name)
+        : [];
+      expect(desktopMcpNames).not.toContain("relay-memory");
+
+      const claudeSettings = sync.applyUserSyncToClaudeCodeSettings(
+        {},
+        profile,
+        "http://localhost",
+        accessToken,
+      ) as any;
+      expect(claudeSettings.managedMcpServers?.["relay-memory"]).toBeUndefined();
+
+      const authHeader = { authorization: `Bearer ${accessToken}` };
+      const listRes = await mcpRpc("tools/list", {}, authHeader, 1);
+      expect(listRes.status).toBe(200);
+      expect(((await listRes.json()) as any).result).toEqual({ tools: [] });
+
+      const callRes = await mcpRpc(
+        "tools/call",
+        { name: "memory_list", arguments: {} },
+        authHeader,
+        2,
+      );
+      expect(callRes.status).toBe(200);
+      const callResult = ((await callRes.json()) as any).result;
+      expect(callResult.isError).toBe(true);
+      expect(callResult.content?.[0]?.text).toContain("Chat sync is disabled");
+    } finally {
+      setChatSyncEnabled(true);
     }
   });
 });

@@ -12,6 +12,7 @@ import {
 import {
   getEmailMatchedLocalUserId,
   resolveProviderBearerUser,
+  resolveProviderJwtUser,
 } from "./account-sync";
 import { timingSafeEqualString } from "./constant-time";
 
@@ -82,8 +83,13 @@ async function authenticateOidc(token: string): Promise<ResolvedAuth | null> {
   }
 }
 
-async function authenticateProviderToken(c: Context): Promise<ResolvedAuth | null> {
-  const provider = await resolveProviderBearerUser(c);
+async function authenticateProviderToken(
+  c: Context,
+  token?: string,
+): Promise<ResolvedAuth | null> {
+  const provider = token
+    ? await resolveProviderJwtUser(c, token)
+    : await resolveProviderBearerUser(c);
   if (!provider) return null;
   const access = resolveOidcAccess(provider.view.groups, provider.view.email);
   // Local accounts get admin only from their local Relay role, and only with
@@ -123,7 +129,7 @@ export async function authenticate(c: Context): Promise<ResolvedAuth | null> {
   if (looksLikeJwt(key)) {
     const oidc = await authenticateOidc(key);
     if (oidc) return oidc;
-    return authenticateProviderToken(c);
+    return authenticateProviderToken(c, key);
   }
   return null;
 }

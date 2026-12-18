@@ -753,6 +753,7 @@
           <button type="button" role="tab" id="settings-tab-pricing" aria-controls="settings-panel-pricing" aria-selected="false" tabindex="-1">Pricing &amp; cache</button>
           <button type="button" role="tab" id="settings-tab-access" aria-controls="settings-panel-access" aria-selected="false" tabindex="-1">Access &amp; SSO</button>
           <button type="button" role="tab" id="settings-tab-connection" aria-controls="settings-panel-connection" aria-selected="false" tabindex="-1">Connection</button>
+          <button type="button" role="tab" id="settings-tab-experimental" aria-controls="settings-panel-experimental" aria-selected="false" tabindex="-1">Experimental</button>
         </div>
 
         <div class="tab-panel" id="settings-panel-routing" data-tab-group="settings" role="tabpanel" aria-labelledby="settings-tab-routing" tabindex="0">
@@ -1007,6 +1008,18 @@
             <div id="settings-meta" class="muted" style="font-size:13px;display:flex;flex-direction:column;gap:10px"></div>
           </div>
         </div>
+
+        <div class="tab-panel" id="settings-panel-experimental" data-tab-group="settings" role="tabpanel" aria-labelledby="settings-tab-experimental" tabindex="0" hidden>
+          <div class="card" id="settings-experimental-chat-sync" style="max-width:720px">
+            <div class="card-title"><h3>Chat-based account sync</h3><span class="hint">experimental</span></div>
+            <div class="check-row" style="gap:10px;align-items:center">
+              <label class="switch"><input id="chat-sync-enabled" type="checkbox" aria-label="Enable experimental chat-based account sync"><span class="slider"></span></label>
+              <label for="chat-sync-enabled" style="font-size:13px;cursor:pointer">Enable chat-based memory &amp; instruction syncing</label>
+              <span class="muted" id="chat-sync-status" style="font-size:12px" aria-live="polite"></span>
+            </div>
+            <p class="muted" style="font-size:12px;margin:10px 0 0">Enables experimental chat-based memory &amp; instruction syncing: automatic <span class="mono">"remember ..."</span> capture, passive <span class="mono">CLAUDE.md</span> / <span class="mono">MEMORY.md</span> tool-action capture, and the <span class="mono">/mcp/memory</span> MCP server for local users.</p>
+          </div>
+        </div>
       </section>
 
       <!-- Enterprise -->
@@ -1189,8 +1202,8 @@
               </div>
               <div class="field">
                 <label for="boots-bootstrap-oidc-scopes">Bootstrap OIDC scopes (optional)</label>
-                <input id="boots-bootstrap-oidc-scopes" type="text" class="mono" placeholder="openid profile email offline_access" autocomplete="off" spellcheck="false" aria-describedby="boots-bootstrap-oidc-scopes-note" />
-                <p class="muted" id="boots-bootstrap-oidc-scopes-note" style="font-size:11px;margin:6px 0 0">Default <span class="mono">openid profile email offline_access</span> is used when blank.</p>
+                <input id="boots-bootstrap-oidc-scopes" type="text" class="mono" placeholder="openid profile email offline_access account_sync" autocomplete="off" spellcheck="false" aria-describedby="boots-bootstrap-oidc-scopes-note" />
+                <p class="muted" id="boots-bootstrap-oidc-scopes-note" style="font-size:11px;margin:6px 0 0">Default <span class="mono">openid profile email offline_access account_sync</span> is used when blank.</p>
               </div>
             </div>
             <p class="muted" style="font-size:11px;margin:0 0 14px">User sync profiles are edited at <a href="/account/sync">/account/sync</a> (local account page) or via the Users <strong>Sync</strong> action below. No per-user secrets are exposed here.</p>
@@ -3790,6 +3803,7 @@ async function loadSettings() {
     });
     $('#claude-tier').value = settings.claude_alias_tier || 'none';
     syncClaudeExposureFields();
+    $('#chat-sync-enabled').checked = settings.chat_sync_enabled === true;
 
     const oidc = settings.oidc || {};
     $('#oidc-issuer').value = oidc.issuer || '';
@@ -3977,6 +3991,28 @@ $('#dc-download').addEventListener('click', () => {
 $('#claude-mode').addEventListener('change', syncClaudeExposureFields);
 $('#ws-provider').addEventListener('change', syncWebSearchFields);
 $('#ws-mcp-enabled').addEventListener('change', syncWebSearchFields);
+$('#chat-sync-enabled').addEventListener('change', async () => {
+  const el = $('#chat-sync-enabled');
+  const status = $('#chat-sync-status');
+  const checked = el.checked;
+  el.disabled = true;
+  status.textContent = 'Saving...';
+  try {
+    await api('/admin/settings', {
+      method: 'POST',
+      body: { chat_sync_enabled: checked },
+    });
+    status.textContent = 'Saved';
+    toast('Experimental chat-based account sync ' + (checked ? 'enabled' : 'disabled'));
+    setTimeout(() => { if (status.textContent === 'Saved') status.textContent = ''; }, 2500);
+  } catch (e) {
+    el.checked = !checked;
+    status.textContent = e?.message || 'Save failed';
+    toast(e?.message || 'Save failed', true);
+  } finally {
+    el.disabled = false;
+  }
+});
 $('#ws-mcp-copy').addEventListener('click', async () => {
   const el = $('#ws-mcp-url');
   const ok = await copyToClipboard(el.value, el);
@@ -5262,7 +5298,7 @@ function renderBootstrapMinimal() {
     minimal.bootstrapOidc = {
       clientId: oidcClientId,
       issuer,
-      scopes: oidcScopes || 'openid profile email offline_access',
+      scopes: oidcScopes || 'openid profile email offline_access account_sync',
     };
     delete minimal.bootstrapHeaders;
   } else {

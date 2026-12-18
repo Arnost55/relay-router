@@ -112,7 +112,7 @@ const BOOTSTRAP_OIDC_KEYS: ReadonlySet<string> = new Set([
   "scopes",
 ]);
 
-const DEFAULT_BOOTSTRAP_OIDC_SCOPES = "openid profile email offline_access";
+const DEFAULT_BOOTSTRAP_OIDC_SCOPES = "openid profile email offline_access account_sync";
 
 const INPUT_KEYS: ReadonlySet<string> = new Set([
   "base_url",

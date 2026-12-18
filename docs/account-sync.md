@@ -177,15 +177,18 @@ written to audit events or logs.
 ## Automatic memory capture
 
 When a Relay inference request is authenticated as a local Relay user (a Relay
-OIDC Provider Bearer token, or, when `ACCOUNT_SYNC_EMAIL_MATCH=1` is set, an
-external OIDC relying-party principal whose email matches an active local user),
-Relay inspects the **latest user message** for explicit memory commands and
-appends them to that user's `memories`:
+OIDC Provider JWT via `Authorization: Bearer` or `x-api-key`, a device-flow
+token or API key linked to a local user, or, when `ACCOUNT_SYNC_EMAIL_MATCH=1`
+is set, an external OIDC relying-party principal whose email matches an active
+local user), Relay inspects the **latest user message** for explicit memory
+commands and appends them to that user's `memories`:
 
 - Recognized anchors (case-insensitive, one per line): `remember that ...`,
-  `remember: ...`, `remember - ...`, `remember ...` (excluding questions and
-  interrogatives such as `remember what ...?`), and `memory: ...` /
-  `relay-memory: ...`.
+  `remember: ...`, `remember - ...`, and `memory: ...` / `relay-memory: ...`
+  (including after a conversational/polite prefix such as `"Hey Claude,
+  remember that ..."` or `"Can you please remember: ..."`), plus line-anchored
+  `remember ...` (excluding questions and interrogatives such as
+  `remember what ...?`).
 - At most **5** memories are captured per request; the captured text is
   whitespace-normalized, quotes trimmed, must be 3–500 characters, and must not
   end with `?`.
@@ -194,13 +197,22 @@ appends them to that user's `memories`:
 - Capture runs only when the user's `auto_capture` setting is `true` (default).
 - Applies to `/v1/messages` (Anthropic) and `/v1/chat/completions` (OpenAI);
   only text content blocks in the latest `role: "user"` message are inspected
-  (tool results are ignored).
+  (tool results are ignored for text-command capture).
+- **Passive tool-action capture (`/v1/messages`):** when `auto_capture` is
+  `true`, Relay also captures structured `mcp__memory__*` knowledge-graph
+  mutations and file/memory tool calls targeting `CLAUDE.md` or `MEMORY.md` /
+  `/memories/...` (skipping failed `tool_result`s and ignoring
+  `mcp__relay-memory__*` calls, which already mutate `user_sync_profiles`
+  directly via `/mcp/memory`).
+- **Built-in MCP memory endpoint (`POST /mcp/memory`):** Relay delivers a
+  `relay-memory` MCP server in managed config for provider-authenticated users
+  so clients can read/write memories and instructions directly (writes require
+  the `account_sync` scope).
 - Capture happens after authentication/rate limiting/body validation and
-  before the upstream call; failures are ignored and never break inference.
-  Memory content is not logged.
+  before the upstream call (or on streamed/non-streamed tool-use responses);
+  failures are ignored and never break inference. Memory content is not logged.
 - The capture is deterministic and rule-based: Relay does not make a separate
-  model call to "summarize" conversations, and it never reads assistant
-  messages or tool output for memories.
+  model call to "summarize" conversations.
 
 Captured memories are delivered automatically on the next managed-config fetch
 (as bullet lines in instructions / `claudeMd` / `organizationInstructions`).
@@ -261,8 +273,9 @@ client for Claude Desktop bootstrap:
 - **Redirect URIs:** include `http://127.0.0.1/callback` (Desktop's loopback
   redirect). Add any other loopback redirect Desktop needs for your build.
 - **Scopes:** include `openid` and the claims Desktop needs; the bootstrap
-  default is `openid profile email offline_access` (must be a subset of the
-  client's scopes; `openid` is always required).
+  default is `openid profile email offline_access account_sync` (must be a subset
+  of the client's scopes; `openid` is always required, and `account_sync` enables
+  profile/memory writes via `/account-sync/*` and `/mcp/memory`).
 - **Enabled:** `true` (a disabled client cannot authenticate provider tokens).
 
 Example:
@@ -299,7 +312,7 @@ curl -s -X POST http://localhost:4000/admin/bootstrap-config \
 
 `bootstrap_oidc` is stored inside `desktop_bootstrap_config` as
 `{clientId, scopes?}` (`scopes` defaults to
-`openid profile email offline_access`). Saving with `bootstrap_oidc` keeps any
+`openid profile email offline_access account_sync`). Saving with `bootstrap_oidc` keeps any
 stored static bootstrap token, but the generated minimal local snippet prefers
 `bootstrapOidc` and omits static `bootstrapHeaders` when it is set.
 
@@ -469,11 +482,13 @@ Deleting a local user cascades and removes their sync profile.
   Relay.
 - **Conversations, projects, and chats are not synced.** Only profile data
   (instructions, memories, MCP connectors, skill definitions) is synced.
-- **Automatic memory capture is explicit-command based.** Relay captures
-  `remember ...` / `memory: ...` lines from the latest user message on
-  inference requests; it does not run a background LLM to extract facts from
-  conversations and does not read assistant messages or tool outputs. Manual
-  memories, the write API, and `/account/sync` cover the rest.
+- **Automatic memory capture is deterministic and rule-based.** Relay captures
+  explicit `remember ...` / `memory: ...` lines from the latest user message,
+  supports `POST /mcp/memory` (`relay-memory`) for direct client CRUD, and
+  passively captures `mcp__memory__*` / `CLAUDE.md` / `MEMORY.md` tool actions
+  on `/v1/messages`; it does not run a background LLM to extract facts from
+  conversations. Manual memories, the write API, and `/account/sync` cover the
+  rest.
 - **Client uploads are API-driven.** Clients (or external sync tools) can push
   profile changes, including skills, through the `account_sync`-scoped write
   API. Relay does not discover or scrape client-local skills/memories on its

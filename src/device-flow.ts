@@ -494,6 +494,7 @@ function issueTokens(
     budgetUsd: grant.budgetUsd,
     budgetPeriod: grant.budgetPeriod,
     expiresAt: new Date(now + TOKEN_TTL_SECONDS * 1000).toISOString(),
+    localUserId: grant.localUserId ?? null,
   });
 
   const familyId = existingFamilyId ?? randomToken(16);

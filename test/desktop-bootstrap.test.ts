@@ -314,6 +314,25 @@ describe("admin bootstrap-config API", () => {
     expect(clearedBody.minimalConfig.bootstrapHeaders).toBeDefined();
   });
 
+  test("bootstrap_oidc without explicit scopes defaults to openid profile email offline_access account_sync", async () => {
+    const data = await configure({
+      base_url: origin,
+      bootstrap_oidc: {
+        clientId: "relay-desktop-default-scopes",
+      },
+    });
+    expect(data.config.bootstrap_oidc).toEqual({
+      clientId: "relay-desktop-default-scopes",
+      scopes: "openid profile email offline_access account_sync",
+    });
+    expect(data.minimalConfig.bootstrapHeaders).toBeUndefined();
+    expect(data.minimalConfig.bootstrapOidc).toEqual({
+      clientId: "relay-desktop-default-scopes",
+      issuer: "http://localhost",
+      scopes: "openid profile email offline_access account_sync",
+    });
+  });
+
   test("require_token false omits bootstrapHeaders and allows unauthenticated fetch", async () => {
     const data = await configure({
       base_url: origin,

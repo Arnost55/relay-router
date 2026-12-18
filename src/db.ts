@@ -102,7 +102,8 @@ function createSqliteDb(dbPath: string): DbFacade {
     expires_at     TEXT,
     created_at     TEXT NOT NULL,
     last_used_at   TEXT,
-    revoked_at     TEXT
+    revoked_at     TEXT,
+    local_user_id  TEXT
   );
 
   CREATE TABLE IF NOT EXISTS logs (
@@ -245,6 +246,7 @@ function createSqliteDb(dbPath: string): DbFacade {
     "config_delivery INTEGER NOT NULL DEFAULT 0",
   );
   ensureColumn("api_keys", "rpm", "rpm INTEGER NOT NULL DEFAULT 0");
+  ensureColumn("api_keys", "local_user_id", "local_user_id TEXT");
 
   // Indexes must come after column migrations so older databases don't fail on
   // missing columns. Keep only selective indexes (each costs a write per row).

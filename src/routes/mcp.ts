@@ -1,10 +1,12 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { authenticate } from "../auth";
+import { authenticate, presentedKey } from "../auth";
 import { config } from "../config";
 import { timingSafeEqualString } from "../constant-time";
 import { bodyLimitMiddleware, MAX_PUBLIC_JSON_BYTES } from "../body-limit";
 import { checkRateLimitShared } from "../limits";
+import { getChatSyncEnabled } from "../store";
+import * as dbm from "../oidc-provider-db";
 import {
   MEMORY_MCP_PATH,
   MEMORY_MCP_SERVER_NAME,
@@ -12,6 +14,7 @@ import {
   appendUserMemories,
   getUserSyncProfile,
   resolveProviderBearerUser,
+  resolveProviderJwtUser,
   saveUserSyncProfile,
 } from "../account-sync";
 import {
@@ -430,9 +433,23 @@ async function resolveMemoryMcpAuth(c: Context): Promise<MemoryMcpAuth | null> {
   }
   const auth = await authenticate(c);
   if (auth?.localUserId) {
+    if (auth.id.startsWith("local:")) {
+      const token = presentedKey(c);
+      const provider = token ? await resolveProviderJwtUser(c, token) : null;
+      if (!provider) return null;
+      return {
+        userId: provider.user.id,
+        canWrite: provider.canWrite,
+        rateKey: auth.id,
+        rpm: auth.rpm ?? 0,
+      };
+    }
+    if (dbm.getUserRowById(auth.localUserId)?.status !== "active") {
+      return null;
+    }
     return {
       userId: auth.localUserId,
-      canWrite: auth.scope === "admin",
+      canWrite: auth.id.startsWith("oidc:") ? auth.scope === "admin" : true,
       rateKey: auth.id,
       rpm: auth.rpm ?? 0,
     };
@@ -631,10 +648,15 @@ async function handleMemoryRpcRequest(
   if (method === "ping") return {};
 
   if (method === "tools/list") {
-    return { tools: MEMORY_TOOLS };
+    return { tools: getChatSyncEnabled() ? MEMORY_TOOLS : [] };
   }
 
   if (method === "tools/call") {
+    if (!getChatSyncEnabled()) {
+      return toolError(
+        "Chat sync is disabled (enable in Settings → Experimental)",
+      );
+    }
     return handleMemoryToolCall(params, auth);
   }
 
